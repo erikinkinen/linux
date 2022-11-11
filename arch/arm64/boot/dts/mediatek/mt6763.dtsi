@@ -163,6 +163,31 @@
 			#clock-cells = <1>;
 		};
 
+		pio: pinctrl@10005000 {
+			compatible = "mediatek,mt6763-pinctrl";
+			reg = <0 0x10005000 0 0x1000>,
+			      <0 0x11f20000 0 0x1000>,
+			      <0 0x11e80000 0 0x1000>,
+			      <0 0x11e70000 0 0x1000>,
+			      <0 0x11e90000 0 0x1000>,
+			      <0 0x11d30000 0 0x1000>,
+			      <0 0x11d20000 0 0x1000>,
+			      <0 0x11c50000 0 0x1000>,
+			      <0 0x11f30000 0 0x1000>,
+			      <0 0x1000b000 0 0x1000>;
+			reg-names = "gpio", "iocfg_lt", "iocfg_lm",
+				    "iocfg_lb", "iocfg_bl", "iocfg_rb",
+				    "iocfg_rm", "iocfg_rt", "iocfg_tl",
+				    "eint";
+
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 164>;
+			interrupt-controller;
+			interrupts = <GIC_SPI 167 IRQ_TYPE_LEVEL_HIGH>;
+			#interrupt-cells = <2>;
+		};
+
 		watchdog@10007000 {
 			compatible = "mediatek,mt6763-wdt", "mediatek,mt6589-wdt";
 			reg = <0 0x10007000 0 0x1000>;
