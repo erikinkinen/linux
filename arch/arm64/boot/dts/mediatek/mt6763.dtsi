@@ -4,6 +4,7 @@
 #include <dt-bindings/clock/mediatek,mt6763-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/phy/phy.h>
 
 / {
 	compatible = "mediatek,mt6763";
@@ -197,6 +198,59 @@
 			compatible = "mediatek,mt6763-apmixedsys", "syscon";
 			reg = <0 0x1000c000 0 0x1000>;
 			#clock-cells = <1>;
+		};
+
+		usb2: usb@11200000 {
+			compatible = "mediatek,mt6763-musb", "mediatek,mtk-musb";
+			reg = <0 0x11200000 0 0x1000>;
+			interrupts = <GIC_SPI 73 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "mc";
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_ICUSB_CG>,
+				 <&system_clk>,
+				 <&topckgen CLK_TOP_UNIVPLL_D26>;
+			clock-names = "main", "mcu", "univpll";
+			phys = <&usb2port0 PHY_TYPE_USB2>;
+			dr_mode = "otg";
+
+			status = "disabled";
+		};
+
+		usb2phy: t-phy@11f40000 {
+			compatible = "mediatek,mt6763-tphy", "mediatek,generic-tphy-v1";
+			reg = <0 0x11f40000 0 0x800>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+
+			status = "disabled";
+
+			usb2port0: usb-phy@11f40800 {
+				reg = <0 0x11f40800 0 0x100>;
+				clocks = <&infracfg_ao CLK_INFRACFG_AO_ICUSB_CG>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+
+			usb2port1: usb-phy@11f40900 {
+				reg = <0 0x11f40900 0 0x100>;
+				clocks = <&infracfg_ao CLK_INFRACFG_AO_ICUSB_CG>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+
+			usb2port2: usb-phy@11f40a00 {
+				reg = <0 0x11f40a00 0 0x100>;
+				clocks = <&infracfg_ao CLK_INFRACFG_AO_ICUSB_CG>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+
+			usb2port3: usb-phy@11f40b00 {
+				reg = <0 0x11f40b00 0 0x100>;
+				clocks = <&infracfg_ao CLK_INFRACFG_AO_ICUSB_CG>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
 		};
 
 		gic: interrupt-controller@c000000 {
