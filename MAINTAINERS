@@ -30780,6 +30780,7 @@ F:	include/dt-bindings/clock/mediatek,mt6763-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6789-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6877-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6878-clock.h
+F:	include/dt-bindings/pinctrl/mediatek,mt6763-pinfunc.h
 F:	include/dt-bindings/reset/mediatek,mt6763-wdt.h
 F:	include/dt-bindings/reset/mediatek,mt6789-resets.h
 
