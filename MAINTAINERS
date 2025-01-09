@@ -30741,6 +30741,9 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6789-clock.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6789-sys-clock.yaml
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
+F:	drivers/clk/mediatek/clk-mt6789-apmixed.c
+F:	drivers/clk/mediatek/clk-mt6789-infra_ao.c
+F:	drivers/clk/mediatek/clk-mt6789-topckgen.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
 F:	drivers/video/console/earlycon.c
 F:	include/dt-bindings/clock/mediatek,mt6763-clk.h
