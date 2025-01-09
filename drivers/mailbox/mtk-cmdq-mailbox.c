@@ -875,6 +875,15 @@ static const struct gce_plat gce_plat_mt6779 = {
 	.gce_num = 1
 };
 
+static const struct gce_plat gce_plat_mt6789 = {
+	.thread_nr = 24,
+	.shift = 3,
+	.has_timer_clk = true,
+	.control_by_sw = false,
+	.sw_ddr_en = false,
+	.gce_num = 1
+};
+
 static const struct gce_plat gce_plat_mt8173 = {
 	.thread_nr = 16,
 	.shift = 0,
@@ -932,6 +941,7 @@ static const struct of_device_id cmdq_of_ids[] = {
 	{.compatible = "mediatek,mt6572-gce", .data = (void *)&gce_plat_mt6572},
 	{.compatible = "mediatek,mt6768-gce", .data = &gce_plat_mt6768},
 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
+	{.compatible = "mediatek,mt6789-gce", .data = (void *)&gce_plat_mt6789},
 	{.compatible = "mediatek,mt8173-gce", .data = (void *)&gce_plat_mt8173},
 	{.compatible = "mediatek,mt8183-gce", .data = (void *)&gce_plat_mt8183},
 	{.compatible = "mediatek,mt8186-gce", .data = (void *)&gce_plat_mt8186},
