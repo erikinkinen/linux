@@ -30745,6 +30745,7 @@ F:	drivers/clk/mediatek/clk-mt6789-apmixed.c
 F:	drivers/clk/mediatek/clk-mt6789-imp_iic_wrap.c
 F:	drivers/clk/mediatek/clk-mt6789-infra_ao.c
 F:	drivers/clk/mediatek/clk-mt6789-mcu.c
+F:	drivers/clk/mediatek/clk-mt6789-mdp.c
 F:	drivers/clk/mediatek/clk-mt6789-topckgen.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
 F:	drivers/video/console/earlycon.c
