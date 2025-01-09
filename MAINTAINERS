@@ -30743,6 +30743,7 @@ F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
 F:	drivers/clk/mediatek/clk-mt6789-apmixed.c
 F:	drivers/clk/mediatek/clk-mt6789-audiosys.c
+F:	drivers/clk/mediatek/clk-mt6789-cam.c
 F:	drivers/clk/mediatek/clk-mt6789-img.c
 F:	drivers/clk/mediatek/clk-mt6789-imp_iic_wrap.c
 F:	drivers/clk/mediatek/clk-mt6789-infra_ao.c
