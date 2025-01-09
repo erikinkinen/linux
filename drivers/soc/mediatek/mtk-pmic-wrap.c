@@ -2578,12 +2578,13 @@ static int pwrap_probe(struct platform_device *pdev)
 		pwrap_writel(wrp, 0, PWRAP_DCM_DBC_PRD);
 	}
 
-	/*
-	 * The PMIC could already be initialized by the bootloader.
-	 * Skip initialization here in this case.
-	 */
-	if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB) &&
-	    !pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
+	/* Require a valid firmware handoff on these masters. */
+	if (wrp->master->type == PWRAP_MT6789) {
+		if (!pwrap_readl(wrp, PWRAP_INIT_DONE2))
+			return dev_err_probe(wrp->dev, -ENODEV,
+					     "firmware must initialize pwrap\n");
+	} else if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB) &&
+		   !pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
 		ret = pwrap_init(wrp);
 		if (ret)
 			return dev_err_probe(wrp->dev, ret, "init failed\n");
@@ -2599,6 +2600,20 @@ static int pwrap_probe(struct platform_device *pdev)
 	if (!(pwrap_readl(wrp, PWRAP_WACS2_RDATA) & mask_done))
 		return dev_err_probe(wrp->dev, -ENODEV,
 				     "initialization isn't finished\n");
+
+	if (wrp->master->type == PWRAP_MT6789) {
+		u32 test;
+
+		/* Validate the inherited serial link before exposing PMIC children. */
+		if (!wrp->slave->dew_regs)
+			return -EINVAL;
+		ret = pwrap_read(wrp, wrp->slave->dew_regs[PWRAP_DEW_READ_TEST],
+				 &test);
+		if (ret)
+			return ret;
+		if (test != PWRAP_DEW_READ_TEST_VAL)
+			return dev_err_probe(wrp->dev, -EIO, "PMIC read test failed\n");
+	}
 
 	/* Initialize watchdog, may not be done by the bootloader */
 	if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB)) {
