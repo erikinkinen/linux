@@ -426,6 +426,15 @@ config COMMON_CLK_MT6789_MDPSYS
 	  Enable this driver when using that hardware on this SoC.
 	  The driver can also be built as a loadable module.
 
+config COMMON_CLK_MT6789_MFGCFG
+	tristate "Clock driver for Mediatek MT6789 mfgcfg clocks"
+	depends on COMMON_CLK_MT6789
+	help
+	  Provide the graphics subsystem clocks on MediaTek MT6789.
+	  These clocks supply the graphics processor.
+	  Enable this driver when using that hardware on this SoC.
+	  The driver can also be built as a loadable module.
+
 config COMMON_CLK_MT6795
 	tristate "Clock driver for MediaTek MT6795"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
