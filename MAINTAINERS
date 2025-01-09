@@ -30750,6 +30750,7 @@ F:	drivers/clk/mediatek/clk-mt6789-mfgcfg.c
 F:	drivers/clk/mediatek/clk-mt6789-mm.c
 F:	drivers/clk/mediatek/clk-mt6789-topckgen.c
 F:	drivers/clk/mediatek/clk-mt6789-vdec.c
+F:	drivers/clk/mediatek/clk-mt6789-venc.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
 F:	drivers/video/console/earlycon.c
 F:	include/dt-bindings/clock/mediatek,mt6763-clk.h
