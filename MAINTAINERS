@@ -30778,7 +30778,9 @@ F:	drivers/clk/mediatek/clk-mt6878-top.c
 F:	drivers/clk/mediatek/clk-mt6878-vlp.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6763.c
+F:	drivers/pinctrl/mediatek/pinctrl-mt6789.c
 F:	drivers/pinctrl/mediatek/pinctrl-mtk-mt6763.h
+F:	drivers/pinctrl/mediatek/pinctrl-mtk-mt6789.h
 F:	drivers/video/console/earlycon.c
 F:	include/dt-bindings/clock/mediatek,mt6763-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6789-clk.h

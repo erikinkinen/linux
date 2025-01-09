@@ -23,6 +23,7 @@ obj-$(CONFIG_PINCTRL_MT6763)		+= pinctrl-mt6763.o
 obj-$(CONFIG_PINCTRL_MT6765)		+= pinctrl-mt6765.o
 obj-$(CONFIG_PINCTRL_MT6768)		+= pinctrl-mt6768.o
 obj-$(CONFIG_PINCTRL_MT6779)		+= pinctrl-mt6779.o
+obj-$(CONFIG_PINCTRL_MT6789)		+= pinctrl-mt6789.o
 obj-$(CONFIG_PINCTRL_MT6795)		+= pinctrl-mt6795.o
 obj-$(CONFIG_PINCTRL_MT6797)		+= pinctrl-mt6797.o
 obj-$(CONFIG_PINCTRL_MT6858)		+= pinctrl-mt6858.o
