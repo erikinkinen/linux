@@ -30742,6 +30742,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6789-sys-clock.yaml
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
 F:	drivers/clk/mediatek/clk-mt6789-apmixed.c
+F:	drivers/clk/mediatek/clk-mt6789-audiosys.c
 F:	drivers/clk/mediatek/clk-mt6789-img.c
 F:	drivers/clk/mediatek/clk-mt6789-imp_iic_wrap.c
 F:	drivers/clk/mediatek/clk-mt6789-infra_ao.c
