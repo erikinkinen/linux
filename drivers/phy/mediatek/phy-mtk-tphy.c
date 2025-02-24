@@ -1015,6 +1015,10 @@ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
 		mtk_phy_set_bits(com + U3P_U2PHYDTM0, P2C_RG_SUSPENDM | P2C_FORCE_SUSPENDM);
 	}
 
+	mtk_phy_set_bits(com + U3P_U2PHYDTM1,
+			 P2C_FORCE_AVALID | P2C_FORCE_VBUSVALID |
+			 P2C_FORCE_SESSEND);
+
 	if (instance->software_role_switch) {
 		/* Set FORCE modes for manual role switching */
 		mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_FORCE_IDPULLUP
