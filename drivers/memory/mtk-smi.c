@@ -139,6 +139,8 @@ struct mtk_smi_larb_gen {
 	unsigned int			flags_general;
 	const u8			(*ostd)[SMI_LARB_PORT_NR_MAX];
 	const u8			*clamp_port;
+	const char			*optional_clk_name;
+	bool				has_dual_gals;
 };
 
 struct mtk_smi {
@@ -786,6 +788,8 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
 {
 	struct mtk_smi_larb *larb;
 	struct device *dev = &pdev->dev;
+	const char *clks[MTK_SMI_CLK_NR_MAX];
+	unsigned int clk_nr_optional = MTK_SMI_LARB_OPT_CLK_NR;
 	int ret;
 
 	larb = devm_kzalloc_obj(dev, *larb);
@@ -798,8 +802,16 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
 	if (IS_ERR(larb->base))
 		return PTR_ERR(larb->base);
 
-	ret = mtk_smi_dts_clk_init(dev, &larb->smi, mtk_smi_larb_clks,
-				   MTK_SMI_LARB_REQ_CLK_NR, MTK_SMI_LARB_OPT_CLK_NR);
+	memcpy(clks, mtk_smi_larb_clks, sizeof(mtk_smi_larb_clks));
+	if (larb->larb_gen->has_dual_gals) {
+		clks[MTK_SMI_LARB_REQ_CLK_NR] = "gals0";
+		clks[MTK_SMI_LARB_REQ_CLK_NR + 1] = "gals1";
+		clk_nr_optional = 2;
+	} else if (larb->larb_gen->optional_clk_name) {
+		clks[MTK_SMI_LARB_REQ_CLK_NR] = larb->larb_gen->optional_clk_name;
+	}
+	ret = mtk_smi_dts_clk_init(dev, &larb->smi, clks,
+				   MTK_SMI_LARB_REQ_CLK_NR, clk_nr_optional);
 	if (ret)
 		return ret;
 
