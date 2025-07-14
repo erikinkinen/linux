@@ -1,0 +1,945 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device Tree Source for Mediatek MT6789
+ *
+ * Copyright (c) 2025 Arseniy Velikanov <me@adomerle.pw>
+ */
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/phy/phy.h>
+
+#include <dt-bindings/clock/mediatek,mt6789-clk.h>
+#include <dt-bindings/power/mediatek,mt6789-power.h>
+#include <dt-bindings/reset/mediatek,mt6789-resets.h>
+#include <dt-bindings/gce/mediatek,mt6789-gce.h>
+#include <dt-bindings/memory/mediatek,mt6789-memory-port.h>
+#include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/thermal/mediatek,lvts-thermal.h>
+
+/ {
+	compatible = "mediatek,mt6789";
+	interrupt-parent = <&gic>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x000>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x100>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x200>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x300>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu4: cpu@400 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x400>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu5: cpu@500 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x500>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+			capacity-dmips-mhz = <578>;
+			performance-domains = <&performance 0>;
+			i-cache-size = <32768>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <128>;
+			d-cache-size = <32768>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <128>;
+			next-level-cache = <&l2_0>;
+			#cooling-cells = <2>;
+		};
+
+		cpu6: cpu@600 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x600>;
+			enable-method = "psci";
+			clock-frequency = <2200000000>;
+			capacity-dmips-mhz = <1024>;
+			performance-domains = <&performance 1>;
+			i-cache-size = <65536>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <256>;
+			d-cache-size = <65536>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <256>;
+			next-level-cache = <&l2_1>;
+			#cooling-cells = <2>;
+		};
+
+		cpu7: cpu@700 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x700>;
+			enable-method = "psci";
+			clock-frequency = <2200000000>;
+			capacity-dmips-mhz = <1024>;
+			performance-domains = <&performance 1>;
+			i-cache-size = <65536>;
+			i-cache-line-size = <64>;
+			i-cache-sets = <256>;
+			d-cache-size = <65536>;
+			d-cache-line-size = <64>;
+			d-cache-sets = <256>;
+			next-level-cache = <&l2_1>;
+			#cooling-cells = <2>;
+		};
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+
+				core1 {
+					cpu = <&cpu1>;
+				};
+
+				core2 {
+					cpu = <&cpu2>;
+				};
+
+				core3 {
+					cpu = <&cpu3>;
+				};
+
+				core4 {
+					cpu = <&cpu4>;
+				};
+
+				core5 {
+					cpu = <&cpu5>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu6>;
+				};
+
+				core1 {
+					cpu = <&cpu7>;
+				};
+			};
+		};
+
+		l2_0: l2-cache0 {
+			compatible = "cache";
+			cache-level = <2>;
+			cache-size = <131072>;
+			cache-line-size = <64>;
+			cache-sets = <512>;
+			next-level-cache = <&l3_0>;
+			cache-unified;
+		};
+
+		l2_1: l2-cache1 {
+			compatible = "cache";
+			cache-level = <2>;
+			cache-size = <262144>;
+			cache-line-size = <64>;
+			cache-sets = <512>;
+			next-level-cache = <&l3_0>;
+			cache-unified;
+		};
+
+		l3_0: l3-cache {
+			compatible = "cache";
+			cache-level = <3>;
+			cache-size = <1048576>;
+			cache-line-size = <64>;
+			cache-sets = <1024>;
+			cache-unified;
+		};
+	};
+
+	dsu-pmu {
+		compatible = "arm,dsu-pmu";
+		interrupts = <GIC_SPI 18 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+		cpus = <&cpu0>, <&cpu1>, <&cpu2>, <&cpu3>,
+		       <&cpu4>, <&cpu5>, <&cpu6>, <&cpu7>;
+	};
+
+	clk13m: fixed-factor-clock-13m {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&clk26m>;
+		clock-div = <2>;
+		clock-mult = <1>;
+		clock-output-names = "clk13m";
+	};
+
+	clk26m: oscillator-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "clk26m";
+	};
+
+	ulposc: oscillator-ulposc {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <260000000>;
+		clock-output-names = "ulposc";
+	};
+
+	clk32k: oscillator-32k {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <32768>;
+		clock-output-names = "clk32k";
+	};
+
+	pmu-a55 {
+		compatible = "arm,cortex-a55-pmu";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+	};
+
+	/*
+	 * pmu-a76 {
+	 * compatible = "arm,cortex-a76-pmu";
+	 * interrupt-parent = <&gic>;
+	 * interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_HIGH &ppi_cluster1>;
+	 * };
+	 */
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	timer: timer {
+		compatible = "arm,armv8-timer";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+	};
+
+	soc {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		compatible = "simple-bus";
+		ranges;
+
+		lpm: power-management@11b000 {
+			compatible = "mediatek,mt6789-lpm";
+			reg = <0 0x0011b000 0 0x500>;
+			interrupts = <GIC_SPI 255 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 128 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 185 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 110 IRQ_TYPE_EDGE_RISING &ppi_cluster0>,
+				     <GIC_SPI 106 IRQ_TYPE_EDGE_RISING &ppi_cluster0>;
+			interrupt-names = "spm", "usb", "btif-rx", "btif-tx",
+					  "modem", "keypad";
+			wakeup-source;
+
+			status = "disabled";
+		};
+
+		performance: performance-controller@11bc10 {
+			compatible = "mediatek,mt6789-cpufreq-hw";
+			reg = <0 0x0011bc10 0 0x120>, <0 0x0011bd30 0 0x120>;
+			#performance-domain-cells = <1>;
+		};
+
+		gic: interrupt-controller@c000000 {
+			compatible = "arm,gic-v3";
+			#interrupt-cells = <4>;
+			#redistributor-regions = <1>;
+			interrupt-parent = <&gic>;
+			interrupt-controller;
+			reg = <0 0x0c000000 0 0x40000>,
+			      <0 0x0c040000 0 0x200000>;
+			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+
+			ppi-partitions {
+				ppi_cluster0: interrupt-partition-0 {
+					affinity = <&cpu0 &cpu1 &cpu2 &cpu3 &cpu4 &cpu5>;
+				};
+
+				ppi_cluster1: interrupt-partition-1 {
+					affinity = <&cpu6 &cpu7>;
+				};
+			};
+		};
+
+		keypad: keyboard@10010000 {
+			compatible = "mediatek,mt6789-keypad", "mediatek,mt6779-keypad";
+			reg = <0 0x10010000 0 0x1000>;
+			interrupts = <GIC_SPI 106 IRQ_TYPE_EDGE_RISING &ppi_cluster0>;
+			clocks = <&clk26m>;
+			clock-names = "kpd";
+
+			status = "disabled";
+		};
+
+		systimer: systimer@10017000 {
+			compatible = "mediatek,mt6789-timer",
+				     "mediatek,mt6765-timer";
+			reg = <0 0x10017000 0 0x1000>;
+			interrupts = <GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+			clocks = <&clk13m>;
+		};
+
+		scpsys: syscon@10006000 {
+			compatible = "mediatek,mt6789-scpsys", "syscon", "simple-mfd";
+			reg = <0 0x10006000 0 0x1000>;
+
+			/* System Power Manager */
+			spm: power-controller {
+				compatible = "mediatek,mt6789-power-controller";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				/* power domain of the SoC */
+				power-domain@MT6789_POWER_DOMAIN_AUDIO {
+					reg = <MT6789_POWER_DOMAIN_AUDIO>;
+					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+						 <&infracfg_ao CLK_IFRAO_AUDIO_26M_BCLK>,
+						 <&infracfg_ao CLK_IFRAO_AUDIO>;
+					clock-names = "audio", "audio1", "audio2";
+					mediatek,infracfg = <&infracfg_ao>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6789_POWER_DOMAIN_MD {
+					reg = <MT6789_POWER_DOMAIN_MD>;
+					mediatek,infracfg = <&infracfg_ao>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+				};
+
+				power-domain@MT6789_POWER_DOMAIN_CONN {
+					reg = <MT6789_POWER_DOMAIN_CONN>;
+					mediatek,infracfg = <&infracfg_ao>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+				};
+
+				mfg0: power-domain@MT6789_POWER_DOMAIN_MFG0 {
+					reg = <MT6789_POWER_DOMAIN_MFG0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					mfg1: power-domain@MT6789_POWER_DOMAIN_MFG1 {
+						reg = <MT6789_POWER_DOMAIN_MFG1>;
+						clocks = <&topckgen CLK_TOP_MFG_PLL_SEL>,
+							 <&topckgen CLK_TOP_MFG_REF_SEL>;
+						clock-names = "mfg", "alt";
+						mediatek,infracfg = <&infracfg_ao>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+
+						power-domain@MT6789_POWER_DOMAIN_MFG2 {
+							reg = <MT6789_POWER_DOMAIN_MFG2>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6789_POWER_DOMAIN_MFG3 {
+							reg = <MT6789_POWER_DOMAIN_MFG3>;
+							#power-domain-cells = <0>;
+						};
+					};
+				};
+
+				disp: power-domain@MT6789_POWER_DOMAIN_DISP {
+					reg = <MT6789_POWER_DOMAIN_DISP>;
+					clocks = <&topckgen CLK_TOP_DISP_SEL>,
+						 <&topckgen CLK_TOP_MDP_SEL>,
+						 <&mdpsys CLK_MDP_SMI0>,
+						 <&mmsys CLK_MM_SMI_INFRA>,
+						 <&mmsys CLK_MM_SMI_COMMON>,
+						 <&mmsys CLK_MM_SMI_GALS>,
+						 <&mmsys CLK_MM_SMI_IOMMU>;
+					clock-names = "disp", "mdp", "disp-0", "disp-1",
+						      "disp-2", "disp-3", "disp-4";
+					mediatek,infracfg = <&infracfg_ao>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					power-domain@MT6789_POWER_DOMAIN_IPE {
+						reg = <MT6789_POWER_DOMAIN_IPE>;
+						clocks = <&topckgen CLK_TOP_IPE_SEL>,
+							 <&ipesys CLK_IPE_SMI_SUBCOM>,
+							 <&ipesys CLK_IPE_GALS>,
+							 <&ipesys CLK_IPE_LARB19>,
+							 <&ipesys CLK_IPE_LARB20>;
+						clock-names = "ipe", "ipe-0", "ipe-1", "ipe-2",
+							      "ipe-3";
+						mediatek,infracfg = <&infracfg_ao>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@MT6789_POWER_DOMAIN_ISP {
+						reg = <MT6789_POWER_DOMAIN_ISP>;
+						clocks = <&topckgen CLK_TOP_IMG1_SEL>,
+							 <&imgsys CLK_IMGSYS_GALS>,
+							 <&imgsys CLK_IMGSYS_LARB9>;
+						clock-names = "isp", "isp-0", "isp-1";
+						mediatek,infracfg = <&infracfg_ao>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@MT6789_POWER_DOMAIN_VENC {
+						reg = <MT6789_POWER_DOMAIN_VENC>;
+						clocks = <&topckgen CLK_TOP_VENC_SEL>,
+							 <&vencsys CLK_VEN1_CKE1_VENC>;
+						clock-names = "venc", "venc-0";
+						mediatek,infracfg = <&infracfg_ao>;
+						#power-domain-cells = <0>;
+					};
+
+					power-domain@MT6789_POWER_DOMAIN_VDEC {
+						reg = <MT6789_POWER_DOMAIN_VDEC>;
+						clocks = <&topckgen CLK_TOP_VDEC_SEL>,
+							 <&vdecsys CLK_VDE2_VDEC_CKEN>,
+							 <&vdecsys CLK_VDE2_LARB1_CKEN>;
+						clock-names = "vdec", "vdec-0", "vdec-1";
+						mediatek,infracfg = <&infracfg_ao>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+					};
+
+					power-domain@MT6789_POWER_DOMAIN_CAM {
+						reg = <MT6789_POWER_DOMAIN_CAM>;
+						clocks = <&topckgen CLK_TOP_CAM_SEL>,
+							 <&camsys CLK_CAM_M_LARB13>,
+							 <&camsys CLK_CAM_M_LARB14>;
+						clock-names = "cam", "cam-0", "cam-1";
+						mediatek,infracfg = <&infracfg_ao>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+
+						power-domain@MT6789_POWER_DOMAIN_CAM_RAWA {
+							reg = <MT6789_POWER_DOMAIN_CAM_RAWA>;
+							clocks = <&camsys_raw_a CLK_CAM_RA_LARBX>;
+							clock-names = "cam_rawa-0";
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6789_POWER_DOMAIN_CAM_RAWB {
+							reg = <MT6789_POWER_DOMAIN_CAM_RAWB>;
+							clocks = <&camsys_raw_b CLK_CAM_RB_LARBX>;
+							clock-names = "cam_rawb-0";
+							#power-domain-cells = <0>;
+						};
+					};
+				};
+			};
+		};
+
+		toprgu: watchdog@10007000 {
+			compatible = "mediatek,mt6789-wdt",
+				     "mediatek,mt6589-wdt", "syscon", "simple-mfd";
+			reg = <0 0x10007000 0 0x100>;
+
+			reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x24>;
+				mask = <0xf>;
+				mode-recovery = <2>;
+				mode-bootloader = <3>;
+			};
+		};
+
+		mcusys: syscon@c53a000 {
+			compatible = "mediatek,mt6789-mcusys", "syscon";
+			reg = <0 0xc53a000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		topckgen: clock-controller@10000000 {
+			compatible = "mediatek,mt6789-topckgen", "syscon";
+			reg = <0 0x10000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		infracfg_ao: syscon@10001000 {
+			compatible = "mediatek,mt6789-infracfg_ao", "syscon";
+			reg = <0 0x10001000 0 0x1000>;
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+
+		apmixedsys: syscon@1000c000 {
+			compatible = "mediatek,mt6789-apmixedsys", "syscon";
+			reg = <0 0x1000c000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		mdpsys: syscon@1f000000 {
+			compatible = "mediatek,mt6789-mdpsys", "syscon";
+			reg = <0 0x1f000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		efuse: efuse@11c10000 {
+			compatible = "mediatek,mt6789-efuse", "mediatek,efuse";
+			reg = <0 0x11c10000 0 0x1000>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				lvts_efuse_data1: lvts1-calib@1a4 {
+					reg = <0x1a4 0x2c>;
+				};
+
+				lvts_efuse_data2: lvts2-calib@1d0 {
+					reg = <0x1d0 0x8>;
+				};
+			};
+		};
+
+		mmsys: syscon@14000000 {
+			compatible = "mediatek,mt6789-mmsys", "syscon";
+			reg = <0 0x14000000 0 0x1000>;
+			#clock-cells = <1>;
+
+		};
+
+		imgsys: syscon@15020000 {
+			compatible = "mediatek,mt6789-imgsys", "syscon";
+			reg = <0 0x15020000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		ipesys: syscon@1b000000 {
+			compatible = "mediatek,mt6789-ipesys", "syscon";
+			reg = <0 0x1b000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		vdecsys: syscon@1602f000 {
+			compatible = "mediatek,mt6789-vdecsys", "syscon";
+			reg = <0 0x1602f000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		vencsys: syscon@17000000 {
+			compatible = "mediatek,mt6789-vencsys", "syscon";
+			reg = <0 0x17000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		camsys: syscon@1a000000 {
+			compatible = "mediatek,mt6789-camsys", "syscon";
+			reg = <0 0x1a000000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		camsys_raw_a: syscon@1a04f000 {
+			compatible = "mediatek,mt6789-camsys-rawa", "syscon";
+			reg = <0 0x1a04f000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		camsys_raw_b: syscon@1a06f000 {
+			compatible = "mediatek,mt6789-camsys-rawb", "syscon";
+			reg = <0 0x1a06f000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		afe: syscon@11210000 {
+			compatible = "mediatek,mt6789-afe", "syscon";
+			reg = <0 0x11210000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		mfgcfg: syscon@13fbf000 {
+			compatible = "mediatek,mt6789-mfgcfg", "syscon";
+			reg = <0 0x13fbf000 0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_MFG1>;
+		};
+
+		imp_iic_wrap_w: clock-controller@11e02000 {
+			compatible = "mediatek,mt6789-imp-iic-wrap-w";
+			reg = <0 0x11e02000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		imp_iic_wrap_n: clock-controller@11f01000 {
+			compatible = "mediatek,mt6789-imp-iic-wrap-n";
+			reg = <0 0x11f01000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		imp_iic_wrap_c: clock-controller@1101b000 {
+			compatible = "mediatek,mt6789-imp-iic-wrap-c";
+			reg = <0 0x1101b000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		imp_iic_wrap_en: clock-controller@11eb4000 {
+			compatible = "mediatek,mt6789-imp-iic-wrap-en";
+			reg = <0 0x11eb4000 0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		smi_sub_comm_disp0: smi@1401b000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1401b000 0 0x1000>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			mediatek,smi = <&smi_common_disp>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_sub_comm_disp1: smi@1401c000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1401c000 0 0x1000>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			mediatek,smi = <&smi_common_disp>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_common_disp: smi@14002000 {
+			compatible = "mediatek,mt6789-smi-common";
+			reg = <0 0x14002000 0 0x1000>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+		};
+
+		smi_sub_comm_img1: smi@1401e000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1401e000 0 0x1000>;
+			mediatek,smi = <&smi_common_disp>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_sub_comm_img0: smi@1502f000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1502f000 0 0x1000>;
+			mediatek,smi = <&smi_sub_comm_img1>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_ISP>;
+			clocks = <&imgsys CLK_IMGSYS_LARB9>,
+				 <&imgsys CLK_IMGSYS_LARB10>,
+				 <&imgsys CLK_IMGSYS_DIP>,
+				 <&imgsys CLK_IMGSYS_GALS>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_sub_comm_ipe: smi@1b00e000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1b00e000 0 0x1000>;
+			mediatek,smi = <&smi_sub_comm_img1>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_IPE>;
+			clocks = <&ipesys CLK_IPE_SMI_SUBCOM>,
+				 <&ipesys CLK_IPE_SMI_SUBCOM>,
+				 <&ipesys CLK_IPE_SMI_SUBCOM>,
+				 <&ipesys CLK_IPE_SMI_SUBCOM>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_sub_comm_cam1: smi@1a00c000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1a00c000 0 0x1000>;
+			mediatek,smi = <&smi_common_disp>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;
+			clocks = <&camsys CLK_CAM_M_LARB14>,
+				 <&camsys CLK_CAM_M_CAM>,
+				 <&camsys CLK_CAM_M_LARB14>,
+				 <&camsys CLK_CAM_M_CAM>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		smi_sub_comm_cam0: smi@1a00d000 {
+			compatible = "mediatek,mt6789-smi-sub-common";
+			reg = <0 0x1a00d000 0 0x1000>;
+			mediatek,smi = <&smi_common_disp>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;
+			clocks = <&camsys CLK_CAM_M_LARB13>,
+				 <&camsys CLK_CAM_M_CAM>,
+				 <&camsys CLK_CAM_M_LARB13>,
+				 <&camsys CLK_CAM_M_CAM>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		larb0: smi@14003000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_common_disp>;
+			reg = <0 0x14003000 0 0x1000>;
+			mediatek,larb-id = <0>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		iommu0: iommu@14016000 {
+			compatible = "mediatek,mt6789-m4u";
+			reg = <0 0x14016000 0 0x1000>;
+			interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+			mediatek,larbs = <&larb0>, <&larb1>, <&larb2>,
+					 <&larb4>, <&larb7>, <&larb9>,
+					 <&larb13>, <&larb14>, <&larb16>,
+					 <&larb17>, <&larb20>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "bclk";
+			#iommu-cells = <1>;
+		};
+
+		larb1: smi@14004000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_common_disp>;
+			reg = <0 0x14004000 0 0x1000>;
+			mediatek,larb-id = <1>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+		};
+
+		larb2: smi@1f002000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_common_disp>;
+			reg = <0 0x1f002000 0 0x1000>;
+			mediatek,larb-id = <2>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_DISP>;
+			clocks = <&mdpsys CLK_MDP_SMI0>,
+				 <&mdpsys CLK_MDP_SMI0>;
+			clock-names = "apb","smi";
+		};
+
+		larb4: smi@1602e000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_common_disp>;
+			reg = <0 0x1602e000 0 0x1000>;
+			mediatek,larb-id = <4>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_VDEC>;
+			clocks = <&vdecsys CLK_VDE2_LARB1_CKEN>,
+				 <&vdecsys CLK_VDE2_VDEC_CKEN>;
+			clock-names = "apb", "smi";
+		};
+
+		larb7: smi@17010000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			reg = <0 0x17010000 0 0x1000>;
+			mediatek,smi = <&smi_common_disp>;
+			mediatek,larb-id = <7>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_VENC>;
+			clocks = <&vencsys CLK_VEN1_CKE0_LARB>,
+				 <&vencsys CLK_VEN1_CKE2_JPGENC>;
+			clock-names = "apb", "smi";
+		};
+
+		larb9: smi@1502e000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_sub_comm_img0>;
+			reg = <0 0x1502e000 0 0x1000>;
+			mediatek,larb-id = <9>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_ISP>;
+			clocks = <&imgsys CLK_IMGSYS_LARB9>,
+				 <&imgsys CLK_IMGSYS_LARB9>;
+			clock-names = "apb", "smi";
+		};
+
+		larb20: smi@1b00f000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			reg = <0 0x1b00f000 0 0x1000>;
+			mediatek,smi = <&smi_sub_comm_ipe>;
+			mediatek,larb-id = <20>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_IPE>;
+			clocks = <&ipesys CLK_IPE_LARB20>,
+				 <&ipesys CLK_IPE_LARB20>;
+			clock-names = "apb", "smi";
+		};
+
+		larb13: smi@1a001000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_sub_comm_cam0>;
+			reg = <0 0x1a001000 0 0x1000>;
+			mediatek,larb-id = <13>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;
+			clocks = <&camsys CLK_CAM_M_LARB13>,
+				 <&camsys CLK_CAM_M_LARB13>;
+			clock-names = "apb", "smi";
+		};
+
+		larb14: smi@1a002000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_sub_comm_cam1>;
+			reg = <0 0x1a002000 0 0x1000>;
+			mediatek,larb-id = <14>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM>;
+			clocks = <&camsys CLK_CAM_M_LARB14>,
+				 <&camsys CLK_CAM_M_LARB14>;
+			clock-names = "apb", "smi";
+		};
+
+		larb16: smi@1a00f000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_sub_comm_cam1>;
+			reg = <0 0x1a00f000 0 0x1000>;
+			mediatek,larb-id = <16>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM_RAWA>;
+			clocks = <&camsys_raw_a CLK_CAM_RA_LARBX>,
+				 <&camsys_raw_a CLK_CAM_RA_CAM>;
+			clock-names = "apb", "smi";
+		};
+
+		larb17: smi@1a010000 {
+			compatible = "mediatek,mt6789-smi-larb";
+			mediatek,smi = <&smi_sub_comm_cam0>;
+			reg = <0 0x1a010000 0 0x1000>;
+			mediatek,larb-id = <17>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_CAM_RAWB>;
+			clocks = <&camsys_raw_b CLK_CAM_RB_LARBX>,
+				 <&camsys_raw_b CLK_CAM_RB_CAM>;
+			clock-names = "apb", "smi";
+		};
+
+		pio: pinctrl@10005000 {
+			compatible = "mediatek,mt6789-pinctrl";
+			reg = <0 0x10005000 0 0x1000>,
+			      <0 0x11c30000 0 0x1000>,
+			      <0 0x11d10000 0 0x1000>,
+			      <0 0x11d40000 0 0x1000>,
+			      <0 0x11e20000 0 0x1000>,
+			      <0 0x11e60000 0 0x1000>,
+			      <0 0x11ea0000 0 0x1000>,
+			      <0 0x1000b000 0 0x1000>;
+			reg-names = "base", "rb",  "bm", "br", "lm", "bl",
+				    "rt", "eint";
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 188>;
+			interrupt-controller;
+			interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+			#interrupt-cells = <2>;
+		};
+
+		pwrap: pmic-wrapper@10026000 {
+			compatible = "mediatek,mt6789-pwrap", "syscon";
+			reg = <0 0x10026000 0 0x1000>;
+			reg-names = "pwrap";
+			interrupts = <GIC_SPI 252 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+			clocks = <&infracfg_ao CLK_IFRAO_PMIC_AP>,
+				 <&infracfg_ao CLK_IFRAO_PMIC_TMR>;
+			clock-names = "spi", "wrap";
+			assigned-clocks = <&topckgen CLK_TOP_PWRAP_ULPOSC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_OSC_D10>;
+		};
+
+	};
+};
