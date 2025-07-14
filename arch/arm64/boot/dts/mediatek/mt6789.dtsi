@@ -275,6 +275,191 @@
 		clock-output-names = "clk32k";
 	};
 
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-390000000 {
+			opp-hz = /bits/ 64 <390000000>;
+			opp-microvolt = <675000>;
+		};
+
+		opp-467000000 {
+			opp-hz = /bits/ 64 <467000000>;
+			opp-microvolt = <681250>;
+		};
+
+		opp-545000000 {
+			opp-hz = /bits/ 64 <545000000>;
+			opp-microvolt = <687500>;
+		};
+
+		opp-622000000 {
+			opp-hz = /bits/ 64 <622000000>;
+			opp-microvolt = <693750>;
+		};
+
+		opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+			opp-microvolt = <700000>;
+		};
+
+		opp-711000000 {
+			opp-hz = /bits/ 64 <711000000>;
+			opp-microvolt = <706250>;
+		};
+
+		opp-722000000 {
+			opp-hz = /bits/ 64 <722000000>;
+			opp-microvolt = <712500>;
+		};
+
+		opp-733000000 {
+			opp-hz = /bits/ 64 <733000000>;
+			opp-microvolt = <718750>;
+		};
+
+		opp-745000000 {
+			opp-hz = /bits/ 64 <745000000>;
+			opp-microvolt = <725000>;
+		};
+
+		opp-756000000 {
+			opp-hz = /bits/ 64 <756000000>;
+			opp-microvolt = <731250>;
+		};
+
+		opp-767000000 {
+			opp-hz = /bits/ 64 <767000000>;
+			opp-microvolt = <737500>;
+		};
+
+		opp-778000000 {
+			opp-hz = /bits/ 64 <778000000>;
+			opp-microvolt = <743750>;
+		};
+
+		opp-790000000 {
+			opp-hz = /bits/ 64 <790000000>;
+			opp-microvolt = <750000>;
+		};
+
+		opp-812000000 {
+			opp-hz = /bits/ 64 <812000000>;
+			opp-microvolt = <756250>;
+		};
+
+		opp-823000000 {
+			opp-hz = /bits/ 64 <823000000>;
+			opp-microvolt = <762500>;
+		};
+
+		opp-835000000 {
+			opp-hz = /bits/ 64 <835000000>;
+			opp-microvolt = <768750>;
+		};
+
+		opp-846000000 {
+			opp-hz = /bits/ 64 <846000000>;
+			opp-microvolt = <775000>;
+		};
+
+		opp-857000000 {
+			opp-hz = /bits/ 64 <857000000>;
+			opp-microvolt = <781250>;
+		};
+
+		opp-868000000 {
+			opp-hz = /bits/ 64 <868000000>;
+			opp-microvolt = <787500>;
+		};
+
+		opp-880000000 {
+			opp-hz = /bits/ 64 <880000000>;
+			opp-microvolt = <793750>;
+		};
+
+		opp-893000000 {
+			opp-hz = /bits/ 64 <893000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-907000000 {
+			opp-hz = /bits/ 64 <907000000>;
+			opp-microvolt = <806250>;
+		};
+
+		opp-921000000 {
+			opp-hz = /bits/ 64 <921000000>;
+			opp-microvolt = <812500>;
+		};
+
+		opp-935000000 {
+			opp-hz = /bits/ 64 <935000000>;
+			opp-microvolt = <818750>;
+		};
+
+		opp-948000000 {
+			opp-hz = /bits/ 64 <948000000>;
+			opp-microvolt = <825000>;
+		};
+
+		opp-962000000 {
+			opp-hz = /bits/ 64 <962000000>;
+			opp-microvolt = <831250>;
+		};
+
+		opp-976000000 {
+			opp-hz = /bits/ 64 <976000000>;
+			opp-microvolt = <843750>;
+		};
+
+		opp-990000000 {
+			opp-hz = /bits/ 64 <990000000>;
+			opp-microvolt = <850000>;
+		};
+
+		opp-1003000000 {
+			opp-hz = /bits/ 64 <1003000000>;
+			opp-microvolt = <856250>;
+		};
+
+		opp-1017000000 {
+			opp-hz = /bits/ 64 <1017000000>;
+			opp-microvolt = <862500>;
+		};
+
+		opp-1031000000 {
+			opp-hz = /bits/ 64 <1031000000>;
+			opp-microvolt = <868750>;
+		};
+
+		opp-1045000000 {
+			opp-hz = /bits/ 64 <1045000000>;
+			opp-microvolt = <875000>;
+		};
+
+		opp-1058000000 {
+			opp-hz = /bits/ 64 <1058000000>;
+			opp-microvolt = <881250>;
+		};
+
+		opp-1072000000 {
+			opp-hz = /bits/ 64 <1072000000>;
+			opp-microvolt = <887500>;
+		};
+
+		opp-1086000000 {
+			opp-hz = /bits/ 64 <1086000000>;
+			opp-microvolt = <893750>;
+		};
+
+		opp-1100000000 {
+			opp-hz = /bits/ 64 <1100000000>;
+			opp-microvolt = <900000>;
+		};
+	};
+
 	pmu-a55 {
 		compatible = "arm,cortex-a55-pmu";
 		interrupt-parent = <&gic>;
@@ -936,6 +1121,24 @@
 			clocks = <&camsys_raw_b CLK_CAM_RB_LARBX>,
 				 <&camsys_raw_b CLK_CAM_RB_CAM>;
 			clock-names = "apb", "smi";
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6789-mali", "arm,mali-valhall-jm";
+			reg = <0 0x13000000 0 0x4000>;
+
+			clocks = <&mfgcfg CLK_MFGCFG_BG3D>;
+			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>,
+				     <GIC_SPI 396 IRQ_TYPE_LEVEL_HIGH &ppi_cluster0>;
+			interrupt-names = "job", "mmu", "gpu";
+			operating-points-v2 = <&gpu_opp_table>;
+			power-domains = <&spm MT6789_POWER_DOMAIN_MFG2>,
+					<&spm MT6789_POWER_DOMAIN_MFG3>;
+			power-domain-names = "core0", "core1";
+			#cooling-cells = <2>;
+
+			status = "disabled";
 		};
 
 		pio: pinctrl@10005000 {
