@@ -30818,6 +30818,7 @@ F:	drivers/soc/mediatek/mt6763-sspm-protocol.h
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.c
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.h
 F:	drivers/soc/mediatek/mt6763-sspm.c
+F:	drivers/soc/mediatek/mt6789-mmsys.h
 F:	drivers/soc/mediatek/mtk-mt6763-smp.c
 F:	drivers/soc/mediatek/mtk-mt6768-smp.c
 F:	drivers/soc/mediatek/mtk-mt6768-suspend.c
