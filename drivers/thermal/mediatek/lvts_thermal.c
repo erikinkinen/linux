@@ -19,6 +19,7 @@
 #include <linux/reset.h>
 #include <linux/spinlock.h>
 #include <linux/thermal.h>
+#include <linux/unaligned.h>
 #include <dt-bindings/thermal/mediatek,lvts-thermal.h>
 
 #include "../thermal_hwmon.h"
@@ -42,6 +43,7 @@
 #define LVTS_CALSCALE(__base)	(__base + 0x0048)
 #define LVTS_ID(__base)			(__base + 0x004C)
 #define LVTS_CONFIG(__base)		(__base + 0x0050)
+#define LVTS_RDATA(__base)		((__base) + 0x00B0)
 #define LVTS_EDATA00(__base)	(__base + 0x0054)
 #define LVTS_EDATA01(__base)	(__base + 0x0058)
 #define LVTS_EDATA02(__base)	(__base + 0x005C)
@@ -65,10 +67,6 @@
 #define LVTS_PROTTC(__base)		(__base + 0x00CC)
 #define LVTS_CLKEN(__base)		(__base + 0x00E4)
 
-#define LVTS_PERIOD_UNIT			0
-#define LVTS_GROUP_INTERVAL			0
-#define LVTS_FILTER_INTERVAL		0
-#define LVTS_SENSOR_INTERVAL		0
 #define LVTS_HW_FILTER				0x0
 #define LVTS_TSSEL_CONF				0x13121110
 #define LVTS_CALSCALE_CONF			0x300
@@ -129,6 +127,7 @@ struct lvts_ctrl_data {
 	u8 valid_sensor_mask;
 	int offset;
 	enum lvts_msr_mode mode;
+	u8 rck_offset;
 };
 
 #define VALID_SENSOR_MAP(s0, s1, s2, s3) \
@@ -161,6 +160,13 @@ struct lvts_data {
 	int temp_offset;
 	int gt_calib_bit_offset;
 	unsigned int def_calibration;
+	u8 default_golden_temp;
+	bool manual_rck;
+	u64 calibration_mask;
+	u16 period_unit;
+	u16 group_interval;
+	u16 filter_interval;
+	u16 sensor_interval;
 	u16 msr_offset;
 };
 
@@ -178,6 +184,8 @@ struct lvts_ctrl {
 	struct lvts_sensor sensors[LVTS_SENSOR_MAX];
 	const struct lvts_data *lvts_data;
 	u32 calibration[LVTS_SENSOR_MAX];
+	u32 rck_calibration;
+	u32 saved_monitor[5];
 	u8 valid_sensor_mask;
 	int mode;
 	void __iomem *base;
@@ -194,6 +202,8 @@ struct lvts_domain {
 	void __iomem *base;
 	size_t calib_len;
 	u8 *calib;
+	int irq;
+	bool irq_disabled;
 #ifdef CONFIG_DEBUG_FS
 	struct dentry *dom_dentry;
 #endif
@@ -798,6 +808,19 @@ static int lvts_decode_sensor_calibration(const struct lvts_sensor_data *sensor,
 	return 0;
 }
 
+static bool lvts_calibration_present(const struct lvts_data *data,
+				     const u8 *calib, size_t len)
+{
+	size_t i;
+
+	/* Only inspect bytes containing calibration, not reserved fuse bits. */
+	for (i = 0; i < min_t(size_t, len, 64); i++)
+		if ((data->calibration_mask & BIT_ULL(i)) && calib[i])
+			return true;
+
+	return false;
+}
+
 /*
  * The efuse blob values follows the sensor enumeration per thermal
  * controller. The decoding of the stream is as follow:
@@ -899,9 +922,22 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
 	int i, ret;
 	u32 gt;
+	bool use_default;
 
 	/* A zero value for gt means that device has invalid efuse data */
 	gt = (((u32 *)efuse_calibration)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
+	use_default = !gt;
+	if (lvts_data->manual_rck) {
+		u8 offset = lvts_ctrl_data->rck_offset;
+
+		use_default = !lvts_calibration_present(lvts_data, efuse_calibration, calib_len);
+		if (offset + sizeof(u32) > calib_len)
+			return -EINVAL;
+		lvts_ctrl->rck_calibration = use_default ? 2750 :
+			get_unaligned_le32(efuse_calibration + offset) & GENMASK(23, 0);
+		if (!lvts_ctrl->rck_calibration)
+			return -ENODATA;
+	}
 
 	lvts_for_each_valid_sensor(i, lvts_ctrl_data) {
 		const struct lvts_sensor_data *sensor =
@@ -915,7 +951,7 @@ static int lvts_calibration_init(struct device *dev, struct lvts_ctrl *lvts_ctrl
 		if (ret)
 			return ret;
 
-		if (gt) {
+		if (!use_default) {
 			lvts_ctrl->calibration[i] = calib;
 			if (lvts_ctrl->lvts_data->msr_offset)
 				lvts_ctrl->calibration[i] += lvts_ctrl->lvts_data->msr_offset;
@@ -980,7 +1016,7 @@ static int lvts_calibration_read(struct device *dev, struct lvts_domain *lvts_td
 	return 0;
 }
 
-static int lvts_golden_temp_init(struct device *dev, u8 *calib,
+static int lvts_golden_temp_init(struct device *dev, u8 *calib, size_t calib_len,
 				 const struct lvts_data *lvts_data)
 {
 	u32 gt;
@@ -992,8 +1028,12 @@ static int lvts_golden_temp_init(struct device *dev, u8 *calib,
 	gt = (((u32 *)calib)[0] >> lvts_data->gt_calib_bit_offset) & 0xff;
 
 	/* A zero value for gt means that device has invalid efuse data */
-	if (gt && gt < LVTS_GOLDEN_TEMP_MAX)
+	if (lvts_data->manual_rck && lvts_calibration_present(lvts_data, calib, calib_len))
 		golden_temp = gt;
+	else if (gt && gt < LVTS_GOLDEN_TEMP_MAX)
+		golden_temp = gt;
+	else
+		golden_temp = lvts_data->default_golden_temp ?: LVTS_GOLDEN_TEMP_DEFAULT;
 
 	golden_temp_offset = golden_temp * 500 + lvts_data->temp_offset;
 
@@ -1016,7 +1056,7 @@ static int lvts_ctrl_init(struct device *dev, struct lvts_domain *lvts_td,
 	if (ret)
 		return ret;
 
-	ret = lvts_golden_temp_init(dev, lvts_td->calib, lvts_data);
+	ret = lvts_golden_temp_init(dev, lvts_td->calib, lvts_td->calib_len, lvts_data);
 	if (ret)
 		return ret;
 
@@ -1095,17 +1135,28 @@ static void lvts_ctrl_monitor_enable(struct device *dev, struct lvts_ctrl *lvts_
  * each write in the configuration register must be separated by a
  * delay of 2 us.
  */
-static void lvts_write_config(struct lvts_ctrl *lvts_ctrl, const u32 *cmds, int nr_cmds)
+static int lvts_write_config(struct lvts_ctrl *lvts_ctrl, const u32 *cmds, int nr_cmds)
 {
-	int i;
+	u32 value;
+	int i, ret;
 
 	/*
 	 * Configuration register
 	 */
 	for (i = 0; i < nr_cmds; i++) {
 		writel(cmds[i], LVTS_CONFIG(lvts_ctrl->base));
-		usleep_range(2, 4);
+		if (lvts_ctrl->lvts_data->manual_rck) {
+			usleep_range(5, 10);
+			ret = readl_poll_timeout(LVTS_CONFIG(lvts_ctrl->base), value,
+						 !(value & BIT(24)), 2, 200);
+			if (ret)
+				return ret;
+		} else {
+			usleep_range(2, 4);
+		}
 	}
+
+	return 0;
 }
 
 static int lvts_irq_init(struct lvts_ctrl *lvts_ctrl)
@@ -1180,8 +1231,11 @@ static int lvts_ctrl_connect(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 {
 	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
 	u32 id;
+	int ret;
 
-	lvts_write_config(lvts_ctrl, lvts_data->conn_cmd, lvts_data->num_conn_cmd);
+	ret = lvts_write_config(lvts_ctrl, lvts_data->conn_cmd, lvts_data->num_conn_cmd);
+	if (ret)
+		return ret;
 
 	/*
 	 * LVTS_ID : Get ID and status of the thermal controller
@@ -1202,12 +1256,67 @@ static int lvts_ctrl_initialize(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 {
 	const struct lvts_data *lvts_data = lvts_ctrl->lvts_data;
 
-	lvts_write_config(lvts_ctrl, lvts_data->init_cmd, lvts_data->num_init_cmd);
-
-	return 0;
+	return lvts_write_config(lvts_ctrl, lvts_data->init_cmd, lvts_data->num_init_cmd);
 }
 
-static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+static u32 lvts_manual_rck_edata(u32 measured, u32 reference, u32 count_r)
+{
+	u32 lower = min(measured, reference);
+	u32 upper = max(measured, reference);
+
+	/* Reject a missing count or a deviation greater than 6.1 percent. */
+	if (!lower || div_u64((u64)upper * 1000, lower) > 1061)
+		measured = reference;
+
+	return ((u64)measured * count_r) >> 14;
+}
+
+static int lvts_ctrl_manual_rck(struct lvts_ctrl *ctrl)
+{
+	static const u32 manual_mode[] = { 0xC1030E00 };
+	static const u32 count_cmds[] = {
+		0xC10306F8, 0xC1030500, 0xC1030420, 0xC1030302,
+	};
+	static const u32 normal_mode[] = { 0xC1030D10, 0xC10306B8 };
+	u32 value, command;
+	int i, ret, restore_ret;
+
+	ret = lvts_write_config(ctrl, manual_mode, ARRAY_SIZE(manual_mode));
+	if (ret)
+		goto restore;
+	lvts_for_each_valid_sensor(i, ctrl) {
+		command = 0xC1030D00 | i;
+		ret = lvts_write_config(ctrl, &command, 1);
+		if (ret)
+			break;
+		ret = lvts_write_config(ctrl, count_cmds, ARRAY_SIZE(count_cmds));
+		if (ret)
+			break;
+		usleep_range(50, 60);
+		ret = readl_poll_timeout(LVTS_CONFIG(ctrl->base), value,
+					 !(value & BIT(25)), 2, 200);
+		if (ret)
+			break;
+
+		/* Read the device RC counter, then wait for the read to finish. */
+		writel(0xC1020000, LVTS_CONFIG(ctrl->base));
+		ret = readl_poll_timeout(LVTS_CONFIG(ctrl->base), value,
+					 !(value & BIT(24)), 2, 200);
+		if (ret)
+			break;
+		value = readl(LVTS_RDATA(ctrl->base)) & GENMASK(23, 0);
+		usleep_range(5, 10);
+		ctrl->calibration[i] =
+			lvts_manual_rck_edata(value, ctrl->rck_calibration, ctrl->calibration[i]);
+	}
+
+	/* Restore normal sensor access even if a measurement timed out. */
+restore:
+	restore_ret = lvts_write_config(ctrl, normal_mode, ARRAY_SIZE(normal_mode));
+	return ret ?: restore_ret;
+}
+
+static void lvts_ctrl_write_calibration(struct lvts_ctrl *lvts_ctrl)
 {
 	int i;
 	void __iomem *lvts_edata[] = {
@@ -1237,12 +1346,25 @@ static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 	if (lvts_ctrl->lvts_data->msr_offset)
 		writel(lvts_ctrl->lvts_data->msr_offset,
 		       LVTS_MSROFT(lvts_ctrl->base));
+}
+
+static int lvts_ctrl_calibrate(struct device *dev, struct lvts_ctrl *lvts_ctrl)
+{
+	int ret;
+
+	if (lvts_ctrl->lvts_data->manual_rck) {
+		ret = lvts_ctrl_manual_rck(lvts_ctrl);
+		if (ret)
+			return ret;
+	}
+	lvts_ctrl_write_calibration(lvts_ctrl);
 
 	return 0;
 }
 
 static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 {
+	const struct lvts_data *data = lvts_ctrl->lvts_data;
 	u32 value;
 
 	/*
@@ -1327,7 +1449,7 @@ static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 	 *       9 - 0  : Period unit
 	 *
 	 */
-	value = LVTS_GROUP_INTERVAL << 20 | LVTS_PERIOD_UNIT;
+	value = (u32)data->group_interval << 20 | data->period_unit;
 	writel(value, LVTS_MONCTL1(lvts_ctrl->base));
 
 	/*
@@ -1340,7 +1462,7 @@ static int lvts_ctrl_configure(struct device *dev, struct lvts_ctrl *lvts_ctrl)
 	 *       9-0  : Interval unit in PERIOD_UNIT between each sensor
 	 *
 	 */
-	value = LVTS_FILTER_INTERVAL << 16 | LVTS_SENSOR_INTERVAL;
+	value = (u32)data->filter_interval << 16 | data->sensor_interval;
 	writel(value, LVTS_MONCTL2(lvts_ctrl->base));
 
 	return lvts_irq_init(lvts_ctrl);
@@ -1554,6 +1676,7 @@ static int lvts_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	lvts_td->irq = irq;
 
 	golden_temp_offset = lvts_data->temp_offset;
 
@@ -1631,12 +1754,81 @@ static const struct lvts_ctrl_data mt7988_lvts_ap_data_ctrl[] = {
 	}
 };
 
+/* MONCTL0, MSRCTL1, OFFSETL, OFFSETH, MONINT (interrupt enable restored last). */
+static const u16 lvts_monitor_offsets[] = { 0x0, 0x3c, 0x34, 0x30, 0xc };
+
+static int lvts_ctrl_restart(struct device *dev, struct lvts_ctrl *ctrl)
+{
+	static const u32 manual_mode[] = { 0xC1030E00, 0xC1030D10, 0xC10306F8 };
+	static const u32 low_power_mode[] = { 0xC10306B8 };
+	int i, ret;
+
+	ret = lvts_ctrl_connect(dev, ctrl);
+	if (ret)
+		return ret;
+	ret = lvts_ctrl_initialize(dev, ctrl);
+	if (ret)
+		return ret;
+	ret = lvts_write_config(ctrl, manual_mode, ARRAY_SIZE(manual_mode));
+	if (ret)
+		return ret;
+	/* Reuse scaled EDATA; do not apply RC normalization a second time. */
+	lvts_ctrl_write_calibration(ctrl);
+	ret = lvts_write_config(ctrl, low_power_mode, ARRAY_SIZE(low_power_mode));
+	if (ret)
+		return ret;
+	ret = lvts_ctrl_configure(dev, ctrl);
+	if (ret)
+		return ret;
+
+	/* Restore thresholds and interrupt enables after controller setup. */
+	for (i = 0; i < ARRAY_SIZE(lvts_monitor_offsets); i++)
+		writel(ctrl->saved_monitor[i], ctrl->base + lvts_monitor_offsets[i]);
+
+	return 0;
+}
+
 static int lvts_suspend(struct device *dev)
 {
+	static const u32 reset_devices[] = { 0xC103FFFF };
 	struct lvts_domain *lvts_td;
-	int i;
+	u32 value;
+	int i, j, ret, restart_ret = 0;
 
 	lvts_td = dev_get_drvdata(dev);
+
+	if (lvts_td->lvts_ctrl[0].lvts_data->manual_rck) {
+		/* A failed restart must not cause another IRQ-disable nesting. */
+		if (lvts_td->irq_disabled)
+			return -EIO;
+		disable_irq(lvts_td->irq);
+		lvts_td->irq_disabled = true;
+		for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
+			struct lvts_ctrl *ctrl = &lvts_td->lvts_ctrl[i];
+
+			for (j = 0; j < ARRAY_SIZE(lvts_monitor_offsets); j++)
+				ctrl->saved_monitor[j] =
+					readl(ctrl->base + lvts_monitor_offsets[j]);
+			writel(0, LVTS_MONINT(ctrl->base));
+			writel(0, LVTS_MSRCTL1(ctrl->base));
+			writel(BIT(9), LVTS_MONCTL0(ctrl->base));
+		}
+		for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
+			struct lvts_ctrl *ctrl = &lvts_td->lvts_ctrl[i];
+
+			ret = readl_poll_timeout(LVTS_MSRCTL1(ctrl->base), value,
+						 !(value & (BIT(10) | BIT(7) | BIT(0))), 2, 400);
+			if (ret)
+				goto restore_monitor;
+		}
+		/* Reset analog devices only after all sensing transactions stop. */
+		for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
+			ret = lvts_write_config(&lvts_td->lvts_ctrl[i], reset_devices,
+						ARRAY_SIZE(reset_devices));
+			if (ret)
+				goto restart_controllers;
+		}
+	}
 
 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
 		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], false);
@@ -1647,6 +1839,32 @@ static int lvts_suspend(struct device *dev)
 	clk_disable_unprepare(lvts_td->clk);
 
 	return 0;
+
+restore_monitor:
+	for (i = 0; i < lvts_td->num_lvts_ctrl; i++)
+		for (j = 0; j < ARRAY_SIZE(lvts_monitor_offsets); j++)
+			writel(lvts_td->lvts_ctrl[i].saved_monitor[j],
+			       lvts_td->lvts_ctrl[i].base + lvts_monitor_offsets[j]);
+	lvts_td->irq_disabled = false;
+	enable_irq(lvts_td->irq);
+	return ret;
+
+restart_controllers:
+	/* Some devices may already have reset; restore the whole domain. */
+	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
+		int err = lvts_ctrl_restart(dev, &lvts_td->lvts_ctrl[i]);
+
+		if (err && !restart_ret)
+			restart_ret = err;
+	}
+	if (restart_ret) {
+		dev_err(dev, "Failed to restore thermal monitoring after suspend abort: %d\n",
+			restart_ret);
+	} else {
+		lvts_td->irq_disabled = false;
+		enable_irq(lvts_td->irq);
+	}
+	return ret;
 }
 
 static int lvts_resume(struct device *dev)
@@ -1656,17 +1874,44 @@ static int lvts_resume(struct device *dev)
 
 	lvts_td = dev_get_drvdata(dev);
 
+	if (lvts_td->lvts_ctrl[0].lvts_data->manual_rck && !lvts_td->irq_disabled) {
+		disable_irq(lvts_td->irq);
+		lvts_td->irq_disabled = true;
+	}
 	ret = clk_prepare_enable(lvts_td->clk);
 	if (ret)
 		return ret;
 
+	if (lvts_td->lvts_ctrl[0].lvts_data->manual_rck) {
+		ret = lvts_domain_reset(dev, lvts_td->reset);
+		if (ret)
+			goto disable_clock;
+	}
+
 	for (i = 0; i < lvts_td->num_lvts_ctrl; i++) {
 		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], true);
+		if (lvts_td->lvts_ctrl[i].lvts_data->manual_rck) {
+			ret = lvts_ctrl_restart(dev, &lvts_td->lvts_ctrl[i]);
+			if (ret)
+				goto disable_controllers;
+			continue;
+		}
 		usleep_range(100, 200);
 		lvts_ctrl_monitor_enable(dev, &lvts_td->lvts_ctrl[i], true);
 	}
 
+	if (lvts_td->irq_disabled) {
+		lvts_td->irq_disabled = false;
+		enable_irq(lvts_td->irq);
+	}
 	return 0;
+
+disable_controllers:
+	for (; i >= 0; i--)
+		lvts_ctrl_set_enable(&lvts_td->lvts_ctrl[i], false);
+disable_clock:
+	clk_disable_unprepare(lvts_td->clk);
+	return ret;
 }
 
 static const u32 default_conn_cmds[] = { 0xC103FFFF, 0xC502FF55 };
@@ -1692,6 +1937,72 @@ static const u32 mt7988_init_cmds[] = {
 	0xC1030300, 0xC1030420, 0xC1030500, 0xC10307A6, 0xC1030CFC,
 	0xC1030A8C, 0xC103098D, 0xC10308F1, 0xC1030B04, 0xC1030E01,
 	0xC10306B8
+};
+
+static const u32 mt6789_init_cmds[] = {
+	0xC1030300, 0xC1030420, 0xC1030500, 0xC10307A6,
+	0xC1030CFC, 0xC1030A8C, 0xC103098D, 0xC10308F1,
+};
+
+static const struct lvts_ctrl_data mt6789_lvts_ap_data_ctrl[] = {
+	{
+		.lvts_sensor = {
+			{ .dt_id = MT6789_AP_LITTLE_CPU0,
+			  .cal_offsets = { 0x04, 0x05 } },
+			{ .dt_id = MT6789_AP_LITTLE_CPU1,
+			  .cal_offsets = { 0x06, 0x07 } },
+			{ .dt_id = MT6789_AP_LITTLE_CPU2,
+			  .cal_offsets = { 0x08, 0x09 } },
+			{ .dt_id = MT6789_AP_LITTLE_CPU3,
+			  .cal_offsets = { 0x0a, 0x0b } }
+		},
+		VALID_SENSOR_MAP(1, 1, 1, 1),
+		.offset = 0x0,
+		.rck_offset = 0x20,
+		.mode = LVTS_MSR_FILTERED_MODE,
+	},
+	{
+		.lvts_sensor = {
+			{ .dt_id = MT6789_AP_LITTLE_CPU4,
+			  .cal_offsets = { 0x0c, 0x0d } },
+			{ .dt_id = MT6789_AP_LITTLE_CPU5,
+			  .cal_offsets = { 0x0e, 0x0f } },
+			{ .dt_id = MT6789_AP_BIG_CPU0,
+			  .cal_offsets = { 0x10, 0x11 } },
+			{ .dt_id = MT6789_AP_BIG_CPU1,
+			  .cal_offsets = { 0x12, 0x13 } }
+		},
+		VALID_SENSOR_MAP(1, 1, 1, 1),
+		.offset = 0x100,
+		.rck_offset = 0x24,
+		.mode = LVTS_MSR_FILTERED_MODE,
+	},
+	{
+		.lvts_sensor = {
+			{ .dt_id = MT6789_AP_GPU0,
+			  .cal_offsets = { 0x14, 0x15 } },
+			{ .dt_id = MT6789_AP_GPU1,
+			  .cal_offsets = { 0x16, 0x17 } },
+			{ .dt_id = MT6789_AP_TS3_2,
+			  .cal_offsets = { 0x18, 0x19 } },
+			{ .dt_id = MT6789_AP_TS3_3,
+			  .cal_offsets = { 0x1a, 0x1b } }
+		},
+		VALID_SENSOR_MAP(1, 1, 1, 1),
+		.offset = 0x200,
+		.rck_offset = 0x28,
+		.mode = LVTS_MSR_FILTERED_MODE,
+	},
+	{
+		.lvts_sensor = {
+			{ .dt_id = MT6789_AP_TS4_0,
+			  .cal_offsets = { 0x1c, 0x1d } }
+		},
+		VALID_SENSOR_MAP(1, 0, 0, 0),
+		.offset = 0x300,
+		.rck_offset = 0x2c,
+		.mode = LVTS_MSR_FILTERED_MODE,
+	}
 };
 
 /*
@@ -2092,6 +2403,30 @@ static const struct lvts_platform_ops lvts_platform_ops_mt8196 = {
 	.lvts_temp_to_raw = lvts_temp_to_raw_mt8196,
 };
 
+static const struct lvts_data mt6789_lvts_ap_data = {
+	.lvts_ctrl	= mt6789_lvts_ap_data_ctrl,
+	.ops		= &lvts_platform_ops_mt7988,
+	.conn_cmd	= default_conn_cmds,
+	.num_conn_cmd	= ARRAY_SIZE(default_conn_cmds),
+	.init_cmd	= mt6789_init_cmds,
+	.num_init_cmd	= ARRAY_SIZE(mt6789_init_cmds),
+	.manual_rck	= true,
+	.period_unit	= 12,
+	.group_interval = 1,
+	.filter_interval = 1,
+	.sensor_interval = 1,
+	.calibration_mask = GENMASK_ULL(29, 3) | GENMASK_ULL(34, 32) |
+			    GENMASK_ULL(38, 36) | GENMASK_ULL(42, 40) |
+			    GENMASK_ULL(46, 44),
+	.num_lvts_ctrl	= ARRAY_SIZE(mt6789_lvts_ap_data_ctrl),
+	.temp_factor	= LVTS_COEFF_A_MT8195,
+	.temp_offset	= LVTS_COEFF_B_MT8195,
+	.gt_calib_bit_offset = 24,
+	.def_calibration = 35000,
+	.default_golden_temp = 60,
+	.num_cal_offsets = 2,
+};
+
 static const struct lvts_data mt7987_lvts_ap_data = {
 	.lvts_ctrl	= mt7987_lvts_ap_data_ctrl,
 	.num_lvts_ctrl	= ARRAY_SIZE(mt7987_lvts_ap_data_ctrl),
@@ -2249,6 +2584,7 @@ static const struct lvts_data mt8196_lvts_ap_data = {
 };
 
 static const struct of_device_id lvts_of_match[] = {
+	{ .compatible = "mediatek,mt6789-lvts-ap", .data = &mt6789_lvts_ap_data },
 	{ .compatible = "mediatek,mt7987-lvts-ap", .data = &mt7987_lvts_ap_data },
 	{ .compatible = "mediatek,mt7988-lvts-ap", .data = &mt7988_lvts_ap_data },
 	{ .compatible = "mediatek,mt8186-lvts", .data = &mt8186_lvts_data },
