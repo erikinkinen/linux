@@ -20,6 +20,14 @@ config INTERCONNECT_MTK_MT6768
 	help
 	  This is a driver for the MediaTek bus interconnect on MT6768-based
 	  platforms.
+config INTERCONNECT_MTK_MT6789
+	tristate "MediaTek MT6789 interconnect driver"
+	depends on INTERCONNECT_MTK_DVFSRC_EMI
+	help
+	  Enable the bus interconnect provider for MediaTek MT6789 platforms.
+	  It translates bandwidth requests from on-chip devices into external
+	  memory bandwidth votes through the DVFSRC EMI interconnect provider.
+	  Select this for boards using the MT6789 memory interconnect.
 
 config INTERCONNECT_MTK_MT8183
 	tristate "MediaTek MT8183 interconnect driver"
