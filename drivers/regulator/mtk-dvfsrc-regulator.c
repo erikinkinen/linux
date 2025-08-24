@@ -117,6 +117,23 @@ static const struct dvfsrc_regulator_pdata mt6768_data = {
 	.size = ARRAY_SIZE(mt6768_regulators),
 };
 
+static const unsigned int mt6789_voltages[] = {
+	550000,
+	600000,
+	650000,
+	725000,
+};
+
+static const struct regulator_desc mt6789_regulators[] = {
+	MTK_DVFSRC_VREG("dvfsrc-vcore", VCORE, mt6789_voltages),
+	MTK_DVFSRC_VREG("dvfsrc-vscp", VSCP, mt6789_voltages),
+};
+
+static const struct dvfsrc_regulator_pdata mt6789_data = {
+	.descs = mt6789_regulators,
+	.size = ARRAY_SIZE(mt6789_regulators),
+};
+
 static const unsigned int mt6873_voltages[] = {
 	575000,
 	600000,
@@ -226,6 +243,7 @@ static int dvfsrc_vcore_regulator_probe(struct platform_device *pdev)
 
 static const struct of_device_id mtk_dvfsrc_regulator_match[] = {
 	{ .compatible = "mediatek,mt6768-dvfsrc-regulator", .data = &mt6768_data },
+	{ .compatible = "mediatek,mt6789-dvfsrc-regulator", .data = &mt6789_data },
 	{ .compatible = "mediatek,mt6873-dvfsrc-regulator", .data = &mt6873_data },
 	{ .compatible = "mediatek,mt6893-dvfsrc-regulator", .data = &mt6893_data },
 	{ .compatible = "mediatek,mt8183-dvfsrc-regulator", .data = &mt8183_data },
