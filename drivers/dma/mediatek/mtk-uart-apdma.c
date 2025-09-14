@@ -469,6 +469,8 @@ static void mtk_uart_apdma_free(struct mtk_uart_apdmadev *mtkd)
 
 static const struct of_device_id mtk_uart_apdma_match[] = {
 	{ .compatible = "mediatek,mt6577-uart-dma", .data = (void *)32 },
+	{ .compatible = "mediatek,mt6768-uart-dma", .data = (void *)34 },
+	{ .compatible = "mediatek,mt6789-uart-dma", .data = (void *)34 },
 	{ .compatible = "mediatek,mt6795-uart-dma", .data = (void *)33 },
 	{ .compatible = "mediatek,mt6835-uart-dma", .data = (void *)34 },
 	{ .compatible = "mediatek,mt6985-uart-dma", .data = (void *)35 },
