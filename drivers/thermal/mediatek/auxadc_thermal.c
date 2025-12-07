@@ -16,6 +16,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/thermal.h>
@@ -74,6 +75,15 @@
 #define TEMP_MSR2_1             0x198
 #define TEMP_ADCPNP3_1          0x1b4
 #define TEMP_MSR3_1             0x1B8
+
+#define TEMP_ADCPNP0_2          0x248
+#define TEMP_ADCPNP1_2          0x24c
+#define TEMP_ADCPNP2_2          0x250
+#define TEMP_MSR0_2             0x290
+#define TEMP_MSR1_2             0x294
+#define TEMP_MSR2_2             0x298
+#define TEMP_ADCPNP3_2          0x2b4
+#define TEMP_MSR3_2             0x2B8
 
 #define PTPCORESEL		0x400
 
@@ -134,6 +144,9 @@
 #define CALIB_BUF1_VTS_TS3_V1(x)	(((x) >> 0) & 0x1ff)
 #define CALIB_BUF2_VTS_TS4_V1(x)	(((x) >> 23) & 0x1ff)
 #define CALIB_BUF2_VTS_TS5_V1(x)	(((x) >> 5) & 0x1ff)
+#define CALIB_BUF3_VTS_TS6_V1(x)	(((x) >> 0) & 0x1ff)
+#define CALIB_BUF3_VTS_TS7_V1(x)	(((x) >> 9) & 0x1ff)
+#define CALIB_BUF3_VTS_TS8_V1(x)	(((x) >> 18) & 0x1ff)
 #define CALIB_BUF2_VTS_TSABB_V1(x)	(((x) >> 14) & 0x1ff)
 #define CALIB_BUF0_DEGC_CALI_V1(x)	(((x) >> 1) & 0x3f)
 #define CALIB_BUF0_O_SLOPE_V1(x)	(((x) >> 26) & 0x3f)
@@ -180,6 +193,9 @@ enum {
 	VTS3,
 	VTS4,
 	VTS5,
+	VTS6,
+	VTS7,
+	VTS8,
 	VTSABB,
 	MAX_NUM_VTS,
 };
@@ -231,6 +247,31 @@ enum mtk_thermal_version {
 
 /* The calibration coefficient of sensor  */
 #define MT2712_CALIBRATION	165
+
+/* MT6768 thermal sensors */
+#define MT6768_TS1	0
+#define MT6768_TS2	1
+#define MT6768_TS3	2
+#define MT6768_TS4	3
+#define MT6768_TS5	4
+#define MT6768_TS6	5
+#define MT6768_TS7	6
+#define MT6768_TS8	7
+
+/* AUXADC channel  is used for the temperature sensors */
+#define MT6768_TEMP_AUXADC_CHANNEL	11
+
+/* The total number of temperature sensors in the MT6768 */
+#define MT6768_NUM_SENSORS	8
+
+/* The number of banks in the MT6768 */
+#define MT6768_NUM_ZONES               5
+
+/* The number of sensing points per bank */
+#define MT6768_NUM_SENSORS_PER_ZONE	 4
+
+/* The number of controller in the MT6768 */
+#define MT6768_NUM_CONTROLLER		3
 
 #define MT7622_TEMP_AUXADC_CHANNEL	11
 #define MT7622_NUM_SENSORS		1
@@ -326,6 +367,7 @@ struct mtk_thermal_data {
 	const int cali_val;
 	const int num_controller;
 	const int *controller_offset;
+	const int *controller_sensors;
 	bool need_switch_bank;
 	struct thermal_bank_cfg bank_data[MAX_NUM_ZONES];
 	enum mtk_thermal_version version;
@@ -337,6 +379,10 @@ struct mtk_thermal_data {
 struct mtk_thermal {
 	struct device *dev;
 	void __iomem *thermal_base;
+	void __iomem *apmixed_base;
+	void __iomem *auxadc_base;
+	u64 apmixed_phys_base;
+	u64 auxadc_phys_base;
 
 	struct clk *clk_peri_therm;
 	struct clk *clk_auxadc;
@@ -400,6 +446,36 @@ static const int mt8173_tc_offset[MT8173_NUM_CONTROLLER] = { 0x0, };
 static const int mt8173_vts_index[MT8173_NUM_SENSORS] = {
 	VTS1, VTS2, VTS3, VTS4, VTSABB
 };
+
+/* MT6768 thermal sensor data */
+static const int mt6768_bank_data[MT6768_NUM_ZONES][MT6768_NUM_SENSORS_PER_ZONE] = {
+	{ MT6768_TS4, MT6768_TS5, MT6768_TS6 },
+	{ MT6768_TS7, MT6768_TS8 },
+	{ MT6768_TS5, MT6768_TS6, MT6768_TS7, MT6768_TS8 },
+	{ MT6768_TS2 },
+	{ MT6768_TS3 }
+};
+
+static const int mt6768_msr[MT6768_NUM_SENSORS] = {
+	TEMP_MSR0, TEMP_MSR1, TEMP_MSR2,
+	TEMP_MSR0_1, TEMP_MSR1_1, TEMP_MSR2_1,
+	TEMP_MSR0_2, TEMP_MSR1_2
+};
+
+static const int mt6768_adcpnp[MT6768_NUM_SENSORS] = {
+	TEMP_ADCPNP0, TEMP_ADCPNP1, TEMP_ADCPNP2,
+	TEMP_ADCPNP0_1, TEMP_ADCPNP1_1, TEMP_ADCPNP2_1,
+	TEMP_ADCPNP0_2, TEMP_ADCPNP1_2
+};
+
+static const int mt6768_mux_values[MT6768_NUM_SENSORS] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+static const int mt6768_tc_offset[MT6768_NUM_CONTROLLER] = { 0x0, 0x100, 0x200 };
+static const int mt6768_controller_sensors[MT6768_NUM_CONTROLLER] = { 3, 3, 2 };
+
+static const int mt6768_vts_index[MT6768_NUM_SENSORS] = {
+	VTS1, VTS2, VTS3, VTS4, VTS5, VTS6, VTS7, VTS8
+};
+
 
 /* MT2701 thermal sensor data */
 static const int mt2701_bank_data[MT2701_NUM_SENSORS] = {
@@ -547,6 +623,47 @@ static const struct mtk_thermal_data mt2701_thermal_data = {
 	.adcpnp = mt2701_adcpnp,
 	.sensor_mux_values = mt2701_mux_values,
 	.version = MTK_THERMAL_V1,
+};
+
+static const struct mtk_thermal_data mt6768_thermal_data = {
+	.auxadc_channel = MT6768_TEMP_AUXADC_CHANNEL,
+	.num_banks = MT6768_NUM_ZONES,
+	.num_sensors = MT6768_NUM_SENSORS,
+	.vts_index = mt6768_vts_index,
+	.num_controller = MT6768_NUM_CONTROLLER,
+	.controller_offset = mt6768_tc_offset,
+	.controller_sensors = mt6768_controller_sensors,
+	.need_switch_bank = false,
+	.bank_data = {
+		{
+			.num_sensors = 3,
+			.sensors = mt6768_bank_data[0],
+		},
+		{
+			.num_sensors = 2,
+			.sensors = mt6768_bank_data[1],
+		},
+		{
+			.num_sensors = 4,
+			.sensors = mt6768_bank_data[2],
+		},
+		{
+			.num_sensors = 1,
+			.sensors = mt6768_bank_data[3],
+		},
+		{
+			.num_sensors = 1,
+			.sensors = mt6768_bank_data[4],
+		},
+	},
+
+	.msr = mt6768_msr,
+	.adcpnp = mt6768_adcpnp,
+	.sensor_mux_values = mt6768_mux_values,
+	.version = MTK_THERMAL_V1_5,
+	.apmixed_buffer_ctl_reg = APMIXED_SYS_TS_CON0,
+	.apmixed_buffer_ctl_mask = (u32) ~0x30000000,
+	.apmixed_buffer_ctl_set = 0b11,
 };
 
 /*
@@ -859,10 +976,15 @@ static int mtk_thermal_bank_temperature(struct mtk_thermal_bank *bank)
 	u32 raw;
 
 	for (i = 0; i < conf->bank_data[bank->id].num_sensors; i++) {
-		raw = readl(mt->thermal_base + conf->msr[i]);
+		int raw_sensor = conf->bank_data[bank->id].sensors[i];
+
+		if (conf->need_switch_bank)
+			raw = readl(mt->thermal_base + conf->msr[i]);
+		else
+			raw = readl(mt->thermal_base + conf->msr[raw_sensor]);
 
 		temp = mt->raw_to_mcelsius(
-			mt, conf->bank_data[bank->id].sensors[i], raw);
+			mt, raw_sensor, raw);
 
 		/*
 		 * Depending on the filt/sen intervals and ADC polling time,
@@ -910,6 +1032,7 @@ static void mtk_thermal_init_bank(struct mtk_thermal *mt, int num,
 
 	int offset = mt->conf->controller_offset[ctrl_id];
 	void __iomem *controller_base = mt->thermal_base + offset;
+	u32 monctl0, tmp;
 
 	bank->id = num;
 	bank->mt = mt;
@@ -996,16 +1119,28 @@ static void mtk_thermal_init_bank(struct mtk_thermal *mt, int num,
 	writel(TEMP_ADCWRITECTRL_ADC_MUX_WRITE,
 		controller_base + TEMP_ADCWRITECTRL);
 
-	for (i = 0; i < conf->bank_data[num].num_sensors; i++)
-		writel(conf->sensor_mux_values[conf->bank_data[num].sensors[i]],
-		       mt->thermal_base + conf->adcpnp[i]);
+	if (conf->need_switch_bank) {
+		for (i = 0; i < conf->bank_data[num].num_sensors; i++)
+			writel(conf->sensor_mux_values[conf->bank_data[num].sensors[i]],
+			       mt->thermal_base + conf->adcpnp[i]);
 
-	writel((1 << conf->bank_data[num].num_sensors) - 1,
-	       controller_base + TEMP_MONCTL0);
+		monctl0 = (1 << conf->bank_data[num].num_sensors) - 1;
+	} else if (conf->controller_sensors) {
+		monctl0 = (1 << conf->controller_sensors[ctrl_id]) - 1;
+	} else {
+		monctl0 = (1 << conf->bank_data[0].num_sensors) - 1;
+	}
+
+	writel(monctl0, controller_base + TEMP_MONCTL0);
 
 	writel(TEMP_ADCWRITECTRL_ADC_PNP_WRITE |
 	       TEMP_ADCWRITECTRL_ADC_MUX_WRITE,
 	       controller_base + TEMP_ADCWRITECTRL);
+
+	if (!conf->need_switch_bank) {
+		tmp = readl(controller_base + TEMP_MSRCTL1);
+		writel((tmp & (~0x10e)), controller_base + TEMP_MSRCTL1);
+	}
 
 	mtk_thermal_put_bank(bank);
 }
@@ -1091,6 +1226,15 @@ static int mtk_thermal_extract_efuse_v1_5(struct mtk_thermal *mt, u32 *buf)
 			break;
 		case VTS5:
 			mt->vts[VTS5] = CALIB_BUF2_VTS_TS5_V1(buf[2]);
+			break;
+		case VTS6:
+			mt->vts[VTS6] = CALIB_BUF3_VTS_TS6_V1(buf[14]);
+			break;
+		case VTS7:
+			mt->vts[VTS7] = CALIB_BUF3_VTS_TS7_V1(buf[14]);
+			break;
+		case VTS8:
+			mt->vts[VTS8] = CALIB_BUF3_VTS_TS8_V1(buf[14]);
 			break;
 		case VTSABB:
 			mt->vts[VTSABB] =
@@ -1224,6 +1368,10 @@ static const struct of_device_id mtk_thermal_of_match[] = {
 		.data = (void *)&mt2712_thermal_data,
 	},
 	{
+		.compatible = "mediatek,mt6768-thermal",
+		.data = (void *)&mt6768_thermal_data,
+	},
+	{
 		.compatible = "mediatek,mt7622-thermal",
 		.data = (void *)&mt7622_thermal_data,
 	},
@@ -1327,6 +1475,10 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Can't get auxadc phys address\n");
 		return -EINVAL;
 	}
+	mt->apmixed_base = apmixed_base;
+	mt->auxadc_base = auxadc_base;
+	mt->apmixed_phys_base = apmixed_phys_base;
+	mt->auxadc_phys_base = auxadc_phys_base;
 
 	ret = device_reset_optional(&pdev->dev);
 	if (ret)
@@ -1361,10 +1513,29 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 	else
 		mt->raw_to_mcelsius = raw_to_mcelsius_v3;
 
-	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller ; ctrl_id++)
-		for (i = 0; i < mt->conf->num_banks; i++)
-			mtk_thermal_init_bank(mt, i, apmixed_phys_base,
+	if (mt->conf->need_switch_bank) {
+		for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
+			for (i = 0; i < mt->conf->num_banks; i++)
+				mtk_thermal_init_bank(mt, i, apmixed_phys_base,
+						      auxadc_phys_base, ctrl_id);
+	} else {
+		for (i = 0; i < mt->conf->num_banks; i++) {
+			mt->banks[i].id = i;
+			mt->banks[i].mt = mt;
+		}
+
+		for (i = 0; i < mt->conf->num_sensors; i++)
+			writel(mt->conf->sensor_mux_values[i],
+			       mt->thermal_base + mt->conf->adcpnp[i]);
+
+		for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
+			mtk_thermal_init_bank(mt, 0, apmixed_phys_base,
 					      auxadc_phys_base, ctrl_id);
+
+		if (auxadc_base)
+			writel(BIT(mt->conf->auxadc_channel),
+			       auxadc_base + AUXADC_CON1_SET_V);
+	}
 
 	for (i = 0; i < mt->conf->num_banks; i++) {
 		struct mtk_thermal_bank *bank = &mt->banks[i];
@@ -1378,14 +1549,47 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 		if (ret)
 			dev_warn(&pdev->dev, "error in thermal_add_hwmon_sysfs");
 	}
+	platform_set_drvdata(pdev, mt);
 
 	return 0;
 }
+
+static int mtk_thermal_resume(struct device *dev)
+{
+	struct mtk_thermal *mt = dev_get_drvdata(dev);
+	int ctrl_id, i, ret;
+
+	if (mt->conf->version != MTK_THERMAL_V1_5)
+		return 0;
+
+	ret = device_reset_optional(dev);
+	if (ret)
+		return ret;
+
+	mtk_thermal_turn_on_buffer(mt, mt->apmixed_base);
+
+	for (i = 0; i < mt->conf->num_sensors; i++)
+		writel(mt->conf->sensor_mux_values[i],
+		       mt->thermal_base + mt->conf->adcpnp[i]);
+
+	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
+		mtk_thermal_init_bank(mt, 0, mt->apmixed_phys_base,
+				      mt->auxadc_phys_base, ctrl_id);
+
+	if (mt->auxadc_base)
+		writel(BIT(mt->conf->auxadc_channel),
+		       mt->auxadc_base + AUXADC_CON1_SET_V);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mtk_thermal_pm_ops, NULL, mtk_thermal_resume);
 
 static struct platform_driver mtk_thermal_driver = {
 	.probe = mtk_thermal_probe,
 	.driver = {
 		.name = "mtk-thermal",
+		.pm = pm_sleep_ptr(&mtk_thermal_pm_ops),
 		.of_match_table = mtk_thermal_of_match,
 	},
 };
