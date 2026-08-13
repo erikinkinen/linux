@@ -1433,6 +1433,10 @@
 		method = "smc";
 	};
 
+	rng: rng {
+		compatible = "mediatek,mt6768-rng";
+	};
+
 	soc {
 		compatible = "simple-bus";
 		ranges;
