@@ -19,6 +19,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 
 /* Runtime PM autosuspend timeout: */
@@ -35,7 +36,10 @@
 
 /* Driver feature flags */
 #define MTK_RNG_SMC			BIT(0)
+#define MTK_RNG_SMC_MT67XX		BIT(1)
+#define MTK_RNG_SMC_MASK		(MTK_RNG_SMC | MTK_RNG_SMC_MT67XX)
 
+#define MT67XX_RNG_MAGIC			0x74726e67
 #define MTK_SIP_KERNEL_GET_RND		MTK_SIP_SMC_CMD(0x550)
 
 #define to_mtk_rng(p)	container_of(p, struct mtk_rng, rng)
@@ -46,6 +50,7 @@ struct mtk_rng {
 	struct hwrng rng;
 	struct device *dev;
 	unsigned long flags;
+	u32 smc_id;
 };
 
 static int mtk_rng_init(struct hwrng *rng)
@@ -135,6 +140,39 @@ static int mtk_rng_read_smc(struct hwrng *rng, void *buf, size_t max,
 	return retval || !wait ? retval : -EIO;
 }
 
+static int mtk_rng_read_smc_mt67xx(struct hwrng *rng, void *buf, size_t max,
+				   bool wait)
+{
+	struct mtk_rng *priv = to_mtk_rng(rng);
+	struct arm_smccc_res res;
+	size_t copied = 0;
+	size_t count;
+	u32 data[4];
+
+	while (copied < max) {
+		arm_smccc_smc(priv->smc_id,
+			      MT67XX_RNG_MAGIC, 0, 0, 0, 0, 0, 0, &res);
+
+		data[0] = res.a0;
+		data[1] = res.a1;
+		data[2] = res.a2;
+		data[3] = res.a3;
+
+		if ((s32)data[0] == SMCCC_RET_NOT_SUPPORTED &&
+		    !data[1] && !data[2] && !data[3])
+			return copied ? copied : -EOPNOTSUPP;
+
+		if (!data[0] && !data[1] && !data[2] && !data[3])
+			break;
+
+		count = min(max - copied, sizeof(data));
+		memcpy((u8 *)buf + copied, data, count);
+		copied += count;
+	}
+
+	return copied || !wait ? copied : -EIO;
+}
+
 static bool mtk_rng_hw_accessible(struct mtk_rng *priv)
 {
 	u32 val;
@@ -178,7 +216,7 @@ static int mtk_rng_probe(struct platform_device *pdev)
 	priv->rng.quality = 900;
 	priv->flags = (unsigned long)device_get_match_data(&pdev->dev);
 
-	if (!(priv->flags & MTK_RNG_SMC)) {
+	if (!(priv->flags & MTK_RNG_SMC_MASK)) {
 		priv->clk = devm_clk_get(&pdev->dev, "rng");
 		if (IS_ERR(priv->clk)) {
 			ret = PTR_ERR(priv->clk);
@@ -200,7 +238,21 @@ static int mtk_rng_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (priv->flags & MTK_RNG_SMC) {
+	if (priv->flags & MTK_RNG_SMC_MT67XX) {
+		if (!IS_ENABLED(CONFIG_HAVE_ARM_SMCCC))
+			return -ENODEV;
+
+		ret = device_property_read_u32(&pdev->dev,
+					       "mediatek,smc-id",
+					       &priv->smc_id);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+				"missing mediatek,smc-id\n");
+
+		dev_info(&pdev->dev, "using firmware RNG SMC ID %#x\n",
+			 priv->smc_id);
+		priv->rng.read = mtk_rng_read_smc_mt67xx;
+	} else if (priv->flags & MTK_RNG_SMC) {
 		if (!IS_ENABLED(CONFIG_HAVE_ARM_SMCCC))
 			return -ENODEV;
 		priv->rng.read = mtk_rng_read_smc;
@@ -212,7 +264,7 @@ static int mtk_rng_probe(struct platform_device *pdev)
 		priv->rng.read = mtk_rng_read;
 	}
 
-	if (!(priv->flags & MTK_RNG_SMC)) {
+	if (!(priv->flags & MTK_RNG_SMC_MASK)) {
 		dev_set_drvdata(&pdev->dev, priv);
 		pm_runtime_set_autosuspend_delay(&pdev->dev,
 						 RNG_AUTOSUSPEND_TIMEOUT);
@@ -264,6 +316,9 @@ static const struct dev_pm_ops mtk_rng_pm_ops = {
 #endif	/* CONFIG_PM */
 
 static const struct of_device_id mtk_rng_match[] = {
+	{ .compatible = "mediatek,mt6763-rng", .data = (void *)MTK_RNG_SMC_MT67XX },
+	{ .compatible = "mediatek,mt6768-rng", .data = (void *)MTK_RNG_SMC_MT67XX },
+	{ .compatible = "mediatek,mt6769-rng", .data = (void *)MTK_RNG_SMC_MT67XX },
 	{ .compatible = "mediatek,mt7623-rng" },
 	{ .compatible = "mediatek,mt7981-rng", .data = (void *)MTK_RNG_SMC },
 	{ .compatible = "mediatek,mt7986-rng" },
