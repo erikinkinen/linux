@@ -16,6 +16,8 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6763-rng
+          - mediatek,mt6768-rng
           - mediatek,mt7623-rng
           - mediatek,mt7981-rng
       - items:
@@ -26,6 +28,9 @@ properties:
               - mediatek,mt8365-rng
               - mediatek,mt8516-rng
           - const: mediatek,mt7623-rng
+      - items:
+          - const: mediatek,mt6769-rng
+          - const: mediatek,mt6768-rng
       - items:
           - enum:
               - mediatek,mt7987-rng
@@ -42,6 +47,14 @@ properties:
     items:
       - const: rng
 
+  mediatek,smc-id:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Firmware-specific SMC function ID used to request random data. MediaTek
+      changed this ID between firmware releases without changing the SiP
+      service version. Calling the wrong function can make secure firmware
+      stop responding.
+
 required:
   - compatible
 
@@ -50,7 +63,10 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt7981-rng
+            enum:
+              - mediatek,mt6763-rng
+              - mediatek,mt6768-rng
+              - mediatek,mt7981-rng
     then:
       properties:
         reg: false
@@ -61,6 +77,19 @@ allOf:
         - reg
         - clocks
         - clock-names
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt6763-rng
+              - mediatek,mt6768-rng
+    then:
+      required:
+        - mediatek,smc-id
+    else:
+      properties:
+        mediatek,smc-id: false
 
 additionalProperties: false
 
