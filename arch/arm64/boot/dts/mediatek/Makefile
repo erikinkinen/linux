@@ -5,6 +5,7 @@ dtb-$(CONFIG_ARCH_MEDIATEK) += mt6763v-volla-yggdrasil.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6763v-volla-yggdrasilx.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6769z-volla-mimameid.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6779-evb.dtb
+dtb-$(CONFIG_ARCH_MEDIATEK) += mt6789-volla-vidofnir.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-evb.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6795-sony-xperia-m5.dtb
 dtb-$(CONFIG_ARCH_MEDIATEK) += mt6797-evb.dtb
