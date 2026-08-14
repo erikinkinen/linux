@@ -30827,6 +30827,7 @@ F:	Documentation/devicetree/bindings/sound/mediatek,mt6768-sound.yaml
 F:	arch/arm64/boot/dts/mediatek/mt6366.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6763.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6763v-volla-yggdrasil.dts
+F:	arch/arm64/boot/dts/mediatek/mt6763v-volla-yggdrasilx.dts
 F:	arch/arm64/boot/dts/mediatek/mt6763v.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6768.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6769z.dtsi

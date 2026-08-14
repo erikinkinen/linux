@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device Tree Source for Volla Phone X (yggdrasilx)
+ *
+ * Copyright (C) 2026 Erik Inkinen
+ */
+
+/dts-v1/;
+
+#include "mt6763v.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mediatek,mt6763-pinfunc.h>
+
+/ {
+	model = "Volla Phone X";
+	compatible = "volla,yggdrasilx", "gigaset,gx290",
+		     "mediatek,mt6763v", "mediatek,mt6763";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	firmware {
+		cpu-power {
+			/* A10 SiP IDs differ from the original Yggdrasil A9 ABI. */
+			compatible = "mediatek,mt6763-smp-v2";
+			mediatek,apmixedsys = <&apmixed>;
+		};
+	};
+
+	rng {
+		compatible = "mediatek,mt6763-rng";
+
+		/*
+		 * The firmware RNG SMC ID is not discoverable. Yggdrasil X ships
+		 * with Android 10 firmware using 0xc200026a; calling the Android 9
+		 * Yggdrasil ID 0xc2000238 can hang secure firmware.
+		 */
+		mediatek,smc-id = <0xc200026a>;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 1 0>;
+	};
+
+	/* Fixed allocations from the Android 10 stock LK handoff. */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ramoops@54410000 {
+			compatible = "ramoops";
+			reg = <0x00 0x54410000 0x00 0xd0000>;
+			record-size = <0x28000>;
+			console-size = <0x80000>;
+			max-reason = <5>;
+		};
+
+		ram_console@54400000 {
+			reg = <0 0x54400000 0 0x10000>;
+		};
+
+		minirdump@544f0000 {
+			reg = <0 0x544f0000 0 0x10000>;
+		};
+
+		atf@54600000 {
+			no-map;
+			reg = <0 0x54600000 0 0x40000>;
+		};
+
+		sspm-share {
+			no-map;
+
+			status = "okay";
+			size = <0 0x80000>;
+			alignment = <0 0x10000>;
+			alloc-ranges = <0 0x40000000 0 0x60000000>;
+		};
+
+		consys {
+			#address-cells = <2>;
+			#size-cells = <2>;
+			no-map;
+			size = <0 0x200000>;
+			alignment = <0 0x200000>;
+			alloc-ranges = <0 0x40000000 0 0x80000000>;
+		};
+
+		soter-shared-mem {
+			no-map;
+			size = <0 0x200000>;
+			alloc-ranges = <0 0x40000000 0 0x50000000>;
+		};
+
+		firmware-log-spare@544e0000 {
+			reg = <0 0x544e0000 0 0x10000>;
+			no-map;
+		};
+
+		tee@70000000 {
+			reg = <0 0x70000000 0 0x3c00000>;
+			no-map;
+		};
+
+		spm@77ff0000 {
+			reg = <0 0x77ff0000 0 0x10000>;
+			no-map;
+		};
+
+		framebuffer@7ef90000 {
+			reg = <0 0x7ef90000 0 0xf60000>;
+			no-map;
+		};
+
+		spm@7fef0000 {
+			reg = <0 0x7fef0000 0 0x10000>;
+			no-map;
+		};
+
+		sspm@7ff00000 {
+			reg = <0 0x7ff00000 0 0xc0000>;
+			no-map;
+		};
+
+		log-store@7ffc0000 {
+			reg = <0 0x7ffc0000 0 0x40000>;
+			no-map;
+		};
+
+		modem@8c000000 {
+			reg = <0 0x8c000000 0 0x1600000>;
+			no-map;
+		};
+
+		modem-shared@8e000000 {
+			reg = <0 0x8e000000 0 0x140000>;
+			no-map;
+		};
+
+		modem-tags@9fff0000 {
+			reg = <0 0x9fff0000 0 0x10000>;
+			no-map;
+		};
+
+		modem-fw@ae000000 {
+			reg = <0 0xae000000 0 0x10000000>;
+			no-map;
+		};
+
+		atf-log@bffc0000 {
+			reg = <0 0xbffc0000 0 0x40000>;
+			no-map;
+		};
+	};
+};
+
+&mmc0 {
+	status = "okay";
+	bus-width = <8>;
+	non-removable;
+	no-sd;
+	no-sdio;
+	/* HS400 needs its own timing qualification. */
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+	vmmc-supply = <&mt6356_vemc>;
+	vqmmc-supply = <&mt6356_vio18>;
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc0_pins>;
+	pinctrl-1 = <&mmc0_pins>;
+};
+
+&i2c0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+
+	touchscreen@38 {
+		compatible = "focaltech,ft5456";
+		reg = <0x38>;
+		interrupt-parent = <&pio>;
+		interrupts = <1 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 15 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_pin &touch_reset_pin>;
+		vcc-supply = <&mt6356_vldo28>;
+		iovcc-supply = <&mt6356_vio18>;
+		touchscreen-size-x = <720>;
+		touchscreen-size-y = <1560>;
+	};
+};
+
+&i2c5 {
+	status = "okay";
+	mediatek,use-push-pull;
+
+	mt6370: pmic@34 {
+		compatible = "mediatek,mt6370";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <91 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mt6370_irq_pin>;
+
+		mt6370_adc: adc {
+			compatible = "mediatek,mt6370-adc";
+			#io-channel-cells = <1>;
+
+			status = "okay";
+		};
+
+		mt6370_backlight: backlight {
+			compatible = "mediatek,mt6370-backlight";
+			mediatek,bled-channel-use = /bits/ 8 <15>;
+			mediatek,bled-ovp-microvolt = <29000000>;
+			mediatek,bled-ovp-shutdown;
+			mediatek,bled-ocp-microamp = <1500000>;
+			mediatek,bled-ocp-shutdown;
+			max-brightness = <708>;
+			default-brightness = <300>;
+		};
+
+		charger {
+			compatible = "mediatek,mt6370-charger";
+			interrupts = <68>, <48>, <6>;
+			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
+			io-channels = <&mt6370_adc MT6370_CHAN_IBUS>;
+
+			status = "okay";
+		};
+
+		flashlight {
+			compatible = "mediatek,mt6370-flashlight";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@0 {
+				reg = <0>;
+				led-sources = <0>;
+				function = LED_FUNCTION_FLASH;
+				color = <LED_COLOR_ID_WHITE>;
+				function-enumerator = <1>;
+				led-max-microamp = <50000>;
+				flash-max-microamp = <50000>;
+				flash-max-timeout-us = <64000>;
+			};
+		};
+
+		tcpc {
+			compatible = "mediatek,mt6370-tcpc";
+			interrupts-extended = <&pio 41 IRQ_TYPE_LEVEL_LOW>;
+
+			status = "okay";
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				power-role = "sink";
+				data-role = "device";
+				pd-disable;
+				typec-power-opmode = "default";
+			};
+		};
+
+		regulators {
+			mt6370_dsvboost: dsvbst {
+				regulator-name = "display-bias-boost";
+				/* 200 mV headroom above the panel's 5.9 V bias rails. */
+				regulator-min-microvolt = <6100000>;
+				regulator-max-microvolt = <6100000>;
+			};
+
+			mt6370_dsvpos: dsvpos {
+				regulator-name = "display-bias-positive";
+				regulator-min-microvolt = <5900000>;
+				regulator-max-microvolt = <5900000>;
+			};
+
+			mt6370_dsvneg: dsvneg {
+				regulator-name = "display-bias-negative";
+				regulator-min-microvolt = <5900000>;
+				regulator-max-microvolt = <5900000>;
+			};
+		};
+	};
+};
+
+&keypad {
+	pinctrl-names = "default";
+	pinctrl-0 = <&keypad_pins>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <1>;
+	debounce-delay-ms = <32>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)>;
+
+	status = "okay";
+};
+
+&pio {
+	panel_reset_pin: panel-reset-pins {
+		pins {
+			pinmux = <MT6763_GPIO45__FUNC_GPIO45>;
+		};
+	};
+
+	mt6370_irq_pin: mt6370-irq-pins {
+		pins {
+			pinmux = <MT6763_GPIO91__FUNC_GPIO91>;
+			input-enable;
+		};
+	};
+
+	touch_irq_pin: touch-irq-pins {
+		pins {
+			pinmux = <MT6763_GPIO1__FUNC_GPIO1>;
+			input-enable;
+		};
+	};
+
+	touch_reset_pin: touch-reset-pins {
+		pins {
+			pinmux = <MT6763_GPIO15__FUNC_GPIO15>;
+		};
+	};
+
+	i2c0_pins: i2c0-pins {
+		pins-bus {
+			pinmux = <MT6763_GPIO82__FUNC_SDA0>,
+				 <MT6763_GPIO83__FUNC_SCL0>;
+		};
+	};
+
+	keypad_pins: keypad-pins {
+		pins-row {
+			pinmux = <MT6763_GPIO92__FUNC_KPROW0>;
+			bias-disable;
+		};
+
+		pins-column {
+			pinmux = <MT6763_GPIO93__FUNC_KPCOL0>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+			input-enable;
+		};
+	};
+
+	mmc0_pins: mmc0-pins {
+		/* Hardware strap 0 selects the MSDC0 Aux2 data routing. */
+		pins-mux {
+			pinmux = <MT6763_GPIO122__FUNC_MSDC0_CMD>,
+				 <MT6763_GPIO123__FUNC_MSDC0_DAT4>,
+				 <MT6763_GPIO124__FUNC_MSDC0_CLK>,
+				 <MT6763_GPIO125__FUNC_MSDC0_DAT5>,
+				 <MT6763_GPIO126__FUNC_MSDC0_DAT2>,
+				 <MT6763_GPIO127__FUNC_MSDC0_DAT3>,
+				 <MT6763_GPIO128__FUNC_MSDC0_DAT6>,
+				 <MT6763_GPIO129__FUNC_MSDC0_DAT0>,
+				 <MT6763_GPIO130__FUNC_MSDC0_DAT7>,
+				 <MT6763_GPIO132__FUNC_MSDC0_DAT1>,
+				 <MT6763_GPIO133__FUNC_MSDC0_RSTB>;
+			drive-strength = <8>;
+		};
+
+		pins-ds {
+			pinmux = <MT6763_GPIO131__FUNC_MSDC0_DSL>;
+			drive-strength = <4>;
+		};
+	};
+};
+
+&dsi0 {
+	status = "okay";
+
+	port {
+		dsi0_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+
+	panel: panel@0 {
+		compatible = "volla,yggdrasilx-panel", "himax,hx8394";
+		reg = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_pin>;
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		vsp-supply = <&mt6370_dsvpos>;
+		vsn-supply = <&mt6370_dsvneg>;
+		backlight = <&mt6370_backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+};
+
+&scpsys {
+	status = "okay";
+};
+
+&mmsys {
+	status = "okay";
+};
+
+&mutex {
+	status = "okay";
+};
+
+&iommu {
+	status = "okay";
+};
+
+&smi_common {
+	status = "okay";
+};
+
+&larb0 {
+	status = "okay";
+};
+
+&ovl0 {
+	status = "okay";
+};
+
+&ovl_2l0 {
+	status = "okay";
+};
+
+&rdma0 {
+	status = "okay";
+};
+
+&color0 {
+	status = "okay";
+};
+
+&ccorr {
+	status = "okay";
+};
+
+&aal0 {
+	status = "okay";
+};
+
+&gamma {
+	status = "okay";
+};
+
+&dither0 {
+	status = "okay";
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&pwrap {
+	status = "okay";
+
+	pmic: pmic {
+		compatible = "mediatek,mt6356";
+		interrupt-parent = <&pio>;
+		/* Downstream GPIO162 maps to hardware EINT150. */
+		interrupts = <150 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+
+		keys {
+			compatible = "mediatek,mt6356-keys";
+
+			power {
+				linux,keycodes = <KEY_POWER>;
+				wakeup-source;
+			};
+
+			home {
+				linux,keycodes = <KEY_VOLUMEUP>;
+				wakeup-source;
+			};
+		};
+
+		regulators {
+			mt6356_vldo28: ldo-vldo28 {
+				regulator-name = "vtouch";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			mt6356_vemc: ldo-vemc {
+				regulator-name = "vemc";
+				regulator-min-microvolt = <2900000>;
+				regulator-max-microvolt = <3300000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			mt6356_vio18: ldo-vio18 {
+				regulator-name = "vio18";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+		};
+	};
+};
+
+&sspm {
+	/* This board description targets the verified Android 10 firmware ABI. */
+	compatible = "mediatek,mt6763-sspm-suspend-v2", "mediatek,mt6763-sspm";
+	/* Stock Android reports no external CPU buck. */
+
+	status = "okay";
+};
+
+&emi {
+	/* Populated topology from the original LK EMI boot metadata. */
+	mediatek,dram-type = "lpddr3";
+	mediatek,dram-channels = <1>;
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&usb2 {
+	status = "okay";
+};
+
+&usb2phy {
+	status = "okay";
+};
