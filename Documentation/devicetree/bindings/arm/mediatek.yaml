@@ -99,6 +99,11 @@ properties:
               - const: volla,vidofnir
               - const: gigaset,gx4-pro
               - const: mediatek,mt6789
+      - description: Volla Tablet
+        items:
+          - const: volla,mimir
+          - const: mediatek,mt8781
+          - const: mediatek,mt6789
       - items:
           - enum:
               - mediatek,mt6795-evb
