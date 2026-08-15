@@ -30836,6 +30836,7 @@ F:	arch/arm64/boot/dts/mediatek/mt6789-volla-vidofnir.dts
 F:	arch/arm64/boot/dts/mediatek/mt6789.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6877.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6878.dtsi
+F:	arch/arm64/boot/dts/mediatek/mt8781-volla-mimir.dts
 F:	arch/arm64/boot/dts/mediatek/mt8781.dtsi
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
