@@ -47,6 +47,7 @@
 #define P2F_USB_FM_VALID	BIT(0)
 
 #define XSP_USBPHYACR0	((SSUSB_SIFSLV_U2PHY_COM) + 0x00)
+#define P2A0_RG_USB20_TX_PH_ROT_SEL	GENMASK(26, 24)
 #define P2A0_RG_INTR_EN	BIT(5)
 
 #define XSP_USBPHYACR1		((SSUSB_SIFSLV_U2PHY_COM) + 0x04)
@@ -59,8 +60,43 @@
 #define P2A5_RG_HSTX_SRCTRL		GENMASK(14, 12)
 
 #define XSP_USBPHYACR6		((SSUSB_SIFSLV_U2PHY_COM) + 0x018)
+#define P2A6_RG_U2_PHY_REV6	GENMASK(31, 30)
+#define P2A6_RG_U2_PHY_REV1	BIT(25)
 #define P2A6_RG_BC11_SW_EN	BIT(23)
 #define P2A6_RG_OTG_VBUSCMP_EN	BIT(20)
+#define P2A6_RG_U2_DISCTH	GENMASK(7, 4)
+
+#define XSP_USBPHYACR4		((SSUSB_SIFSLV_U2PHY_COM) + 0x020)
+#define P2A4_RG_USB20_GPIO_CTL	BIT(9)
+#define P2A4_USB20_GPIO_MODE	BIT(8)
+#define P2A4_U2_GPIO_CTR_MSK	(P2A4_RG_USB20_GPIO_CTL | \
+					 P2A4_USB20_GPIO_MODE)
+
+#define XSP_USBPHYA_RESERVE	((SSUSB_SIFSLV_U2PHY_COM) + 0x030)
+#define P2AR_RG_INTR_CAL		GENMASK(29, 24)
+
+#define XSP_USBPHYA_RESERVEA	((SSUSB_SIFSLV_U2PHY_COM) + 0x034)
+#define P2ARA_RG_TERM_CAL	GENMASK(11, 8)
+
+#define XSP_U2PHYDTM0		((SSUSB_SIFSLV_U2PHY_COM) + 0x068)
+#define P2D_FORCE_UART_EN	BIT(26)
+#define P2D_FORCE_DATAIN	BIT(23)
+#define P2D_FORCE_DM_PULLDOWN	BIT(21)
+#define P2D_FORCE_DP_PULLDOWN	BIT(20)
+#define P2D_FORCE_XCVRSEL	BIT(19)
+#define P2D_FORCE_SUSPENDM	BIT(18)
+#define P2D_FORCE_TERMSEL	BIT(17)
+#define P2D_RG_DATAIN		GENMASK(13, 10)
+#define P2D_RG_DMPULLDOWN	BIT(7)
+#define P2D_RG_DPPULLDOWN	BIT(6)
+#define P2D_RG_XCVRSEL		GENMASK(5, 4)
+#define P2D_RG_SUSPENDM		BIT(3)
+#define P2D_RG_TERMSEL		BIT(2)
+#define P2D_DTM0_PART_MASK	(P2D_FORCE_DATAIN | P2D_FORCE_DM_PULLDOWN | \
+				 P2D_FORCE_DP_PULLDOWN | P2D_FORCE_XCVRSEL | \
+				 P2D_FORCE_SUSPENDM | P2D_FORCE_TERMSEL | \
+				 P2D_RG_DMPULLDOWN | P2D_RG_DPPULLDOWN | \
+				 P2D_RG_TERMSEL)
 
 #define XSP_U2PHYDTM0		((SSUSB_SIFSLV_U2PHY_COM) + 0x068)
 #define P2D_FORCE_DATAIN	BIT(23)
@@ -71,6 +107,7 @@
 #define P2D_FORCE_TERMSEL	BIT(17)
 
 #define XSP_U2PHYDTM1		((SSUSB_SIFSLV_U2PHY_COM) + 0x06C)
+#define P2D_RG_UART_EN		BIT(16)
 #define P2D_FORCE_IDDIG		BIT(9)
 #define P2D_RG_VBUSVALID	BIT(5)
 #define P2D_RG_SESSEND		BIT(4)
@@ -110,16 +147,24 @@ struct xsphy_instance {
 	u32 type_sw_index;
 	/* only for HQA test */
 	int efuse_intr;
+	int efuse_term;
 	int efuse_tx_imp;
 	int efuse_rx_imp;
 	/* u2 eye diagram */
 	int eye_src;
 	int eye_vrt;
 	int eye_term;
+	int discth;
+};
+
+struct mtk_xsphy_pdata {
+	bool u2_power_on_quirk;
+	bool u2_new_calibration_regs;
 };
 
 struct mtk_xsphy {
 	struct device *dev;
+	const struct mtk_xsphy_pdata *pdata;
 	void __iomem *glb_base;	/* only shared u3 sif */
 	int src_ref_clk; /* MHZ, reference clock for slew rate calibrate */
 	int src_coef;    /* coefficient for slew rate calibrate */
@@ -207,11 +252,39 @@ static void u2_phy_instance_power_on(struct mtk_xsphy *xsphy,
 	void __iomem *pbase = inst->port_base;
 	u32 index = inst->index;
 
+	/*
+	 * Newer XS-PHY revisions can be handed over in suspend, UART or GPIO
+	 * mode. Restore USB function mode before enabling the VBUS comparator.
+	 */
+	if (xsphy->pdata && xsphy->pdata->u2_power_on_quirk) {
+		mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D_FORCE_SUSPENDM);
+		mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0, P2D_RG_SUSPENDM);
+		mtk_phy_set_bits(pbase + XSP_U2PHYDTM0, P2D_RG_SUSPENDM);
+		usleep_range(30, 40);
+
+		mtk_phy_clear_bits(pbase + XSP_U2PHYDTM0,
+				   P2D_FORCE_SUSPENDM | P2D_RG_SUSPENDM |
+				   P2D_FORCE_UART_EN | P2D_RG_XCVRSEL |
+				   P2D_RG_DATAIN | P2D_DTM0_PART_MASK);
+		mtk_phy_clear_bits(pbase + XSP_U2PHYDTM1, P2D_RG_UART_EN);
+		mtk_phy_clear_bits(pbase + XSP_USBPHYACR4,
+				   P2A4_U2_GPIO_CTR_MSK);
+		mtk_phy_clear_bits(pbase + XSP_USBPHYACR0,
+				   P2A0_RG_USB20_TX_PH_ROT_SEL);
+		mtk_phy_update_field(pbase + XSP_USBPHYACR6,
+				     P2A6_RG_U2_PHY_REV6, 1);
+		mtk_phy_clear_bits(pbase + XSP_USBPHYACR6,
+				   P2A6_RG_U2_PHY_REV1);
+	}
+
 	mtk_phy_set_bits(pbase + XSP_USBPHYACR6, P2A6_RG_OTG_VBUSCMP_EN);
 
 	mtk_phy_update_bits(pbase + XSP_U2PHYDTM1,
 			    P2D_RG_VBUSVALID | P2D_RG_AVALID | P2D_RG_SESSEND,
 			    P2D_RG_VBUSVALID | P2D_RG_AVALID);
+
+	if (xsphy->pdata && xsphy->pdata->u2_power_on_quirk)
+		usleep_range(800, 1000);
 
 	dev_dbg(xsphy->dev, "%s(%d)\n", __func__, index);
 }
@@ -264,15 +337,20 @@ static void phy_parse_property(struct mtk_xsphy *xsphy,
 	case PHY_TYPE_USB2:
 		device_property_read_u32(dev, "mediatek,efuse-intr",
 					 &inst->efuse_intr);
+		device_property_read_u32(dev, "mediatek,efuse-term",
+					 &inst->efuse_term);
 		device_property_read_u32(dev, "mediatek,eye-src",
 					 &inst->eye_src);
 		device_property_read_u32(dev, "mediatek,eye-vrt",
 					 &inst->eye_vrt);
 		device_property_read_u32(dev, "mediatek,eye-term",
 					 &inst->eye_term);
-		dev_dbg(dev, "intr:%d, src:%d, vrt:%d, term:%d\n",
-			inst->efuse_intr, inst->eye_src,
-			inst->eye_vrt, inst->eye_term);
+		device_property_read_u32(dev, "mediatek,discth",
+					 &inst->discth);
+		dev_dbg(dev,
+			"intr:%d, efuse-term:%d, src:%d, vrt:%d, term:%d, discth:%d\n",
+			inst->efuse_intr, inst->efuse_term, inst->eye_src,
+			inst->eye_vrt, inst->eye_term, inst->discth);
 		break;
 	case PHY_TYPE_USB3:
 		device_property_read_u32(dev, "mediatek,efuse-intr",
@@ -300,9 +378,22 @@ static void u2_phy_props_set(struct mtk_xsphy *xsphy,
 {
 	void __iomem *pbase = inst->port_base;
 
-	if (inst->efuse_intr)
-		mtk_phy_update_field(pbase + XSP_USBPHYACR1, P2A1_RG_INTR_CAL,
-				     inst->efuse_intr);
+	if (xsphy->pdata && xsphy->pdata->u2_new_calibration_regs) {
+		if (inst->efuse_intr)
+			mtk_phy_update_field(pbase + XSP_USBPHYA_RESERVE,
+					     P2AR_RG_INTR_CAL, inst->efuse_intr);
+
+		if (inst->efuse_term)
+			mtk_phy_update_field(pbase + XSP_USBPHYA_RESERVEA,
+					     P2ARA_RG_TERM_CAL, inst->efuse_term);
+
+		if (inst->discth)
+			mtk_phy_update_field(pbase + XSP_USBPHYACR6,
+					     P2A6_RG_U2_DISCTH, inst->discth);
+	} else if (inst->efuse_intr) {
+		mtk_phy_update_field(pbase + XSP_USBPHYACR1,
+				     P2A1_RG_INTR_CAL, inst->efuse_intr);
+	}
 
 	if (inst->eye_src)
 		mtk_phy_update_field(pbase + XSP_USBPHYACR5, P2A5_RG_HSTX_SRCTRL,
@@ -531,7 +622,13 @@ static const struct phy_ops mtk_xsphy_ops = {
 	.owner		= THIS_MODULE,
 };
 
+static const struct mtk_xsphy_pdata mt6878_pdata = {
+	.u2_power_on_quirk = true,
+	.u2_new_calibration_regs = true,
+};
+
 static const struct of_device_id mtk_xsphy_id_table[] = {
+	{ .compatible = "mediatek,mt6878-xsphy", .data = &mt6878_pdata },
 	{ .compatible = "mediatek,xsphy", },
 	{ },
 };
@@ -555,6 +652,7 @@ static int mtk_xsphy_probe(struct platform_device *pdev)
 
 	xsphy->nphys = nphys;
 	xsphy->dev = dev;
+	xsphy->pdata = device_get_match_data(dev);
 	platform_set_drvdata(pdev, xsphy);
 
 	glb_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
