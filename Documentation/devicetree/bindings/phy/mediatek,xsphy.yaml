@@ -49,6 +49,7 @@ properties:
       - enum:
           - mediatek,mt3611-xsphy
           - mediatek,mt3612-xsphy
+          - mediatek,mt6878-xsphy
           - mediatek,mt7988-xsphy
       - const: mediatek,xsphy
 
@@ -141,6 +142,20 @@ patternProperties:
         $ref: /schemas/types.yaml#/definitions/uint32
         minimum: 1
         maximum: 63
+
+      mediatek,efuse-term:
+        description:
+          The selection of termination calibration (U2 phy)
+        $ref: /schemas/types.yaml#/definitions/uint32
+        minimum: 1
+        maximum: 15
+
+      mediatek,discth:
+        description:
+          The disconnect threshold (U2 phy)
+        $ref: /schemas/types.yaml#/definitions/uint32
+        minimum: 1
+        maximum: 15
 
       mediatek,efuse-tx-imp:
         description:
