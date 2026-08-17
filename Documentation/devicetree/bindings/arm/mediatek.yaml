@@ -530,6 +530,21 @@ properties:
               - const: volla,algiz
               - const: daria,zahedan
               - const: mediatek,mt6877
+      - description: Volla Phone Plinius and Gigaset GS6 / GS6 Pro
+        oneOf:
+          - items:
+              - enum:
+                  - gigaset,gs6
+                  - gigaset,gs6-pro
+                  - volla,ansuz
+              - const: mediatek,mt6878
+          - items:
+              - const: volla,ansuz
+              - enum:
+                  - gigaset,gs6
+                  - gigaset,gs6-pro
+              - const: mediatek,mt6878
+
 additionalProperties: true
 
 ...
