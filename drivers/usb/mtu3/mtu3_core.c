@@ -351,6 +351,16 @@ void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
 		usb_speed_string(mtu->speed), is_on ? "+" : "-");
 }
 
+static void mtu3_force_vbus(struct mtu3 *mtu)
+{
+	if (!mtu->ssusb->force_vbus)
+		return;
+
+	mtu3_clrbits(mtu->ippc_base, SSUSB_U2_CTRL(0),
+		     SSUSB_U2_PORT_OTG_SEL);
+	mtu3_setbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+}
+
 void mtu3_start(struct mtu3 *mtu)
 {
 	void __iomem *mbase = mtu->mac_base;
@@ -360,6 +370,7 @@ void mtu3_start(struct mtu3 *mtu)
 
 	mtu3_dev_power_on(mtu);
 	mtu3_csr_init(mtu);
+	mtu3_force_vbus(mtu);
 	mtu3_set_speed(mtu, mtu->speed);
 
 	/* Initialize the default interrupts */
