@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device Tree Source for Volla Phone Plinius (ansuz)
+ *
+ * Copyright (C) 2026 Erik Inkinen
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+#include "mt6878.dtsi"
+
+/ {
+	model = "Volla Phone Plinius";
+	compatible = "volla,ansuz", "gigaset,gs6", "mediatek,mt6878";
+	chassis-type = "handset";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		serial0 = &uart0;
+		ccorr0 = &disp_ccorr0;
+		ccorr1 = &disp_ccorr1;
+		ovl-2l0 = &disp_ovl0_2l;
+		ovl-2l1 = &disp_ovl1_2l;
+		ovl-2l2 = &disp_ovl2_2l;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_key_pins>;
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+
+		key-assistant {
+			label = "Assistant";
+			linux,code = <KEY_ASSISTANT>;
+			gpios = <&pio 55 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0>;
+	};
+
+	reserved-memory {
+		ranges;
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		ramoops@48090000 {
+			compatible = "ramoops";
+			reg = <0x0 0x48090000 0x0 0xe0000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x80000>;
+			max-reason = <5>;
+		};
+
+		/* 2 MiB for Arm Trusted Firmware. */
+		secmon@48800000 {
+			reg = <0 0x48800000 0 0x200000>;
+			no-map;
+		};
+	};
+};
+
+&mt6363_keys {
+	status = "okay";
+
+	power {
+		linux,keycodes = <KEY_POWER>;
+		interrupts = <4 48 IRQ_TYPE_LEVEL_HIGH>,
+			     <4 51 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "powerkey", "powerkey_r";
+		wakeup-source;
+	};
+
+	home {
+		linux,keycodes = <KEY_VOLUMEDOWN>;
+		interrupts = <4 49 IRQ_TYPE_LEVEL_HIGH>,
+			     <4 52 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "homekey", "homekey_r";
+	};
+};
+
+&pio {
+	display_te_pins: display-te-pins {
+		pins {
+			pinmux = <PINMUX_GPIO89__FUNC_DSI_TE>;
+		};
+	};
+
+	gpio_key_pins: gpio-key-pins {
+		pins {
+			pinmux = <PINMUX_GPIO54__FUNC_GPIO54>,
+				 <PINMUX_GPIO55__FUNC_GPIO55>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	touch_spi_pins: touch-spi-pins {
+		pins {
+			pinmux = <PINMUX_GPIO68__FUNC_SPI3_CLK>,
+				 <PINMUX_GPIO69__FUNC_SPI3_CSB>,
+				 <PINMUX_GPIO70__FUNC_SPI3_MO>,
+				 <PINMUX_GPIO71__FUNC_SPI3_MI>;
+			drive-strength = <2>;
+		};
+	};
+};
+
+&mmsys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&display_te_pins>;
+};
+
+&disp_mutex {
+	status = "okay";
+};
+
+&disp_ovl0_2l {
+	status = "okay";
+};
+
+&disp_ovl1_2l {
+	status = "okay";
+};
+
+&disp_ovl2_2l {
+	status = "okay";
+};
+
+&disp_rsz0 {
+	status = "okay";
+};
+
+&disp_tdshp0 {
+	status = "okay";
+};
+
+&disp_color0 {
+	status = "okay";
+};
+
+&disp_ccorr0 {
+	status = "okay";
+};
+
+&disp_ccorr1 {
+	status = "okay";
+};
+
+&disp_c3d0 {
+	status = "okay";
+};
+
+&disp_aal0 {
+	status = "okay";
+};
+
+&disp_gamma0 {
+	status = "okay";
+};
+
+&disp_postmask0 {
+	status = "okay";
+};
+
+&disp_dither0 {
+	status = "okay";
+};
+
+&disp_dsc0 {
+	status = "okay";
+};
+
+&smi_disp_common {
+	status = "okay";
+};
+
+&smi_larb0 {
+	status = "okay";
+};
+
+&smi_larb1 {
+	status = "okay";
+};
+
+&disp_iommu {
+	status = "okay";
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel@0 {
+		compatible = "visionox,hc5622";
+		reg = <0>;
+		reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;
+		bias-gpios = <&pio 44 GPIO_ACTIVE_HIGH>,
+			     <&pio 153 GPIO_ACTIVE_HIGH>;
+		vldo18-gpios = <&pio 10 GPIO_ACTIVE_HIGH>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+};
+
+&dsi0_out {
+	remote-endpoint = <&panel_in>;
+};
+
+&spi3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&touch_spi_pins>;
+
+	touchscreen@0 {
+		compatible = "focaltech,ft3681";
+		reg = <0>;
+		spi-max-frequency = <6000000>;
+		interrupt-parent = <&pio>;
+		interrupts = <7 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&mt6369_vtp>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+	};
+};
+
+&ssusb {
+	status = "okay";
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,force-vbus;
+	vusb33-supply = <&mt6369_vusb>;
+};
+
+&usbphy {
+	status = "okay";
+};
+
+&u2port {
+	/* Board tuning values from the downstream device tree. */
+	mediatek,eye-vrt = <2>;
+	mediatek,discth = <9>;
+
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&ufsphy {
+	status = "okay";
+};
+
+&ufshci {
+	status = "okay";
+	vcc-supply = <&mt6363_vemc>;
+	vccq-supply = <&mt6363_vufs12>;
+};
+
+&mt6363_regulators {
+	/* Firmware and CPU DVFS use these rails before Linux has consumers. */
+	vs1 {
+		regulator-always-on;
+	};
+
+	vs2 {
+		regulator-always-on;
+	};
+
+	vs3 {
+		regulator-always-on;
+	};
+
+	vbuck5 {
+		regulator-always-on;
+	};
+
+	vbuck6 {
+		regulator-always-on;
+	};
+
+	vsram-cpub {
+		regulator-always-on;
+	};
+
+	vsram-cpum {
+		regulator-always-on;
+	};
+
+	vsram-cpul {
+		regulator-always-on;
+	};
+
+	vtref18 {
+		regulator-always-on;
+	};
+
+	vaux18 {
+		regulator-always-on;
+	};
+
+	vio18 {
+		regulator-always-on;
+	};
+
+	va15 {
+		regulator-always-on;
+	};
+
+	vio0p75 {
+		regulator-always-on;
+	};
+
+	va12-1 {
+		regulator-always-on;
+	};
+
+	va12-2 {
+		regulator-always-on;
+	};
+
+	mt6363_vemc: vemc {
+		regulator-name = "vemc";
+	};
+
+	mt6363_vufs12: vufs12 {
+		regulator-name = "vufs12";
+	};
+};
+
+&mt6369_vtp {
+	regulator-name = "vtp";
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <3300000>;
+};
+
+&mt6369_vusb {
+	regulator-name = "vusb";
+	regulator-min-microvolt = <3300000>;
+	regulator-max-microvolt = <3300000>;
+};
