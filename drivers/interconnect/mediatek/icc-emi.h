@@ -13,6 +13,7 @@
  * @name:      The interconnect node name which is shown in debugfs
  * @ep:        Type of this endpoint
  * @id:        Unique node identifier
+ * @single_bw: Use one bandwidth vote for both average and peak requests
  * @sum_avg:   Current sum aggregate value of all average bw requests in kBps
  * @max_peak:  Current max aggregate value of all peak bw requests in kBps
  * @num_links: The total number of @links
@@ -22,6 +23,7 @@ struct mtk_icc_node {
 	unsigned char *name;
 	int ep;
 	u16 id;
+	bool single_bw;
 	u64 sum_avg;
 	u64 max_peak;
 
