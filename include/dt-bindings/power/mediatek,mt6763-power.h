@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _DT_BINDINGS_POWER_MT6763_POWER_H
+#define _DT_BINDINGS_POWER_MT6763_POWER_H
+
+#define MT6763_POWER_DOMAIN_DISP 0
+
+#endif
