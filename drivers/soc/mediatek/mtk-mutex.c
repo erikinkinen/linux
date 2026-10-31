@@ -14,6 +14,7 @@
 #include <linux/soc/mediatek/mtk-cmdq.h>
 
 #define MTK_MUTEX_MAX_HANDLES			10
+#define MT6763_MUTEX_CFG				0x008
 
 #define MT2701_MUTEX0_MOD0			0x2c
 #define MT2701_MUTEX0_SOF0			0x30
@@ -393,6 +394,7 @@ struct mtk_mutex_data {
 	const u16 mutex_mod1_reg;
 	const u16 mutex_sof_reg;
 	const bool no_clk;
+	const bool reset_on_prepare;
 };
 
 struct mtk_mutex_ctx {
@@ -432,6 +434,26 @@ static const u8 mt2712_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_UFOE] = MT2712_MUTEX_MOD_DISP_UFOE,
 	[DDP_COMPONENT_WDMA0] = MT2712_MUTEX_MOD_DISP_WDMA0,
 	[DDP_COMPONENT_WDMA1] = MT2712_MUTEX_MOD_DISP_WDMA1,
+};
+
+static const u8 mt6763_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_RDMA0] = 0,
+	[DDP_COMPONENT_RDMA1] = 1,
+	[DDP_COMPONENT_OVL0] = 9,
+	[DDP_COMPONENT_OVL_2L0] = 10,
+	[DDP_COMPONENT_OVL_2L1] = 11,
+	[DDP_COMPONENT_WDMA0] = 12,
+	[DDP_COMPONENT_COLOR0] = 13,
+	[DDP_COMPONENT_CCORR] = 14,
+	[DDP_COMPONENT_AAL0] = 15,
+	[DDP_COMPONENT_GAMMA] = 16,
+	[DDP_COMPONENT_DITHER0] = 17,
+	[DDP_COMPONENT_PWM0] = 18,
+};
+
+static const u32 mt6763_mutex_mod_output[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_DSI0] = BIT(19),
+	[DDP_COMPONENT_DPI0] = BIT(20),
 };
 
 static const u8 mt6768_mutex_mod[DDP_COMPONENT_ID_MAX] = {
@@ -831,6 +853,15 @@ static const struct mtk_mutex_data mt2712_mutex_driver_data = {
 	.mutex_sof_reg = MT2701_MUTEX0_SOF0,
 };
 
+static const struct mtk_mutex_data mt6763_mutex_driver_data = {
+	.mutex_mod = mt6763_mutex_mod,
+	.mutex_mod_output = mt6763_mutex_mod_output,
+	.mutex_sof = mt8183_mutex_sof,
+	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
+	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
+	.reset_on_prepare = true,
+};
+
 static const struct mtk_mutex_data mt6768_mutex_driver_data = {
 	.mutex_mod = mt6768_mutex_mod,
 	.mutex_mod_output = mt6768_mutex_mod_output,
@@ -980,7 +1011,24 @@ int mtk_mutex_prepare(struct mtk_mutex *mutex)
 {
 	struct mtk_mutex_ctx *mtx = container_of(mutex, struct mtk_mutex_ctx,
 						 mutex[mutex->id]);
-	return clk_prepare_enable(mtx->clk);
+	int ret;
+
+	ret = clk_prepare_enable(mtx->clk);
+	if (ret)
+		return ret;
+
+	if (mtx->data->reset_on_prepare) {
+		/* Drop firmware-only members before constructing the owned path. */
+		writel(0, mtx->regs + DISP_REG_MUTEX_EN(mutex->id));
+		writel(1, mtx->regs + DISP_REG_MUTEX_RST(mutex->id));
+		writel(0, mtx->regs + DISP_REG_MUTEX_RST(mutex->id));
+		/* MT6763 reset enables DCM; downstream disables it afterward. */
+		writel(0, mtx->regs + MT6763_MUTEX_CFG);
+		writel(0, mtx->regs +
+		       DISP_REG_MUTEX_MOD(mtx, 0, mutex->id));
+	}
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_prepare);
 
@@ -1264,6 +1312,7 @@ static const struct of_device_id mutex_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt2701-disp-mutex", .data = &mt2701_mutex_driver_data },
 	{ .compatible = "mediatek,mt2712-disp-mutex", .data = &mt2712_mutex_driver_data },
 	{ .compatible = "mediatek,mt6768-disp-mutex", .data = &mt6768_mutex_driver_data },
+	{ .compatible = "mediatek,mt6763-disp-mutex", .data = &mt6763_mutex_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-mutex", .data = &mt6789_mutex_driver_data },
 	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
 	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
