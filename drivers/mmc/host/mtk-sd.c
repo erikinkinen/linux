@@ -37,6 +37,7 @@
 #include "mmc_hsq.h"
 
 #define MAX_BD_NUM          1024
+
 #define MSDC_NR_CLOCKS      3
 
 /*--------------------------------------------------------------------------*/
@@ -444,6 +445,7 @@ struct mtk_mmc_compatible {
 	bool stop_clk_fix;
 	u8 stop_dly_sel;
 	u8 pop_en_cnt;
+	u8 latch_en_sense;
 	bool enhance_rx;
 	bool support_64g;
 	bool use_internal_cd;
@@ -550,6 +552,20 @@ static const struct mtk_mmc_compatible mt2712_compat = {
 	.stop_clk_fix = true,
 	.stop_dly_sel = 3,
 	.enhance_rx = true,
+	.support_64g = true,
+};
+
+static const struct mtk_mmc_compatible mt6763_compat = {
+	.clk_div_bits = 12,
+	.needs_top_base = true,
+	.pad_tune_reg = MSDC_PAD_TUNE0,
+	.async_fifo = true,
+	.data_tune = true,
+	.busy_check = true,
+	.stop_clk_fix = true,
+	.stop_dly_sel = 3,
+	.pop_en_cnt = 8,
+	.latch_en_sense = 1,
 	.support_64g = true,
 };
 
@@ -727,6 +743,7 @@ static const struct mtk_mmc_compatible mt8196_compat = {
 
 static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "airoha,an7581-mmc", .data = &mt7986_compat},
+	{ .compatible = "mediatek,mt6763-mmc", .data = &mt6763_compat },
 	{ .compatible = "mediatek,mt2701-mmc", .data = &mt2701_compat},
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
@@ -2050,10 +2067,12 @@ static void msdc_init_hw(struct msdc_host *host)
 		pb2_val |= MSDC_PATCH_BIT2_CFGCRCSTS;
 
 		if (!host->dev_comp->enhance_rx) {
-			/* eMMC4.5: Delay 2T for CMD resp and CRC status EN signals */
+			u8 sense = host->dev_comp->latch_en_sense ?: 2;
+
+			/* eMMC4.5: CMD response and CRC status enable delay. */
 			pb2_val &= ~(MSDC_PB2_RESPSTSENSEL | MSDC_PB2_CRCSTSENSEL);
-			pb2_val |= FIELD_PREP(MSDC_PB2_RESPSTSENSEL, 2);
-			pb2_val |= FIELD_PREP(MSDC_PB2_CRCSTSENSEL, 2);
+			pb2_val |= FIELD_PREP(MSDC_PB2_RESPSTSENSEL, sense);
+			pb2_val |= FIELD_PREP(MSDC_PB2_CRCSTSENSEL, sense);
 		} else if (host->top_base) {
 			sdr_set_bits(host->top_base + EMMC_TOP_CONTROL, SDC_RX_ENH_EN);
 		} else {
