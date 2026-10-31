@@ -293,6 +293,12 @@ static void mtk_disp_gamma_remove(struct platform_device *pdev)
 	component_del(&pdev->dev, &mtk_disp_gamma_component_ops);
 }
 
+static const struct mtk_disp_gamma_data mt6763_gamma_driver_data = {
+	.lut_bank_size = 512,
+	.lut_bits = 10,
+	.lut_size = 512,
+};
+
 static const struct mtk_disp_gamma_data mt8173_gamma_driver_data = {
 	.has_dither = true,
 	.lut_bank_size = 512,
@@ -315,6 +321,8 @@ static const struct mtk_disp_gamma_data mt8195_gamma_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_gamma_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6763-disp-gamma",
+	  .data = &mt6763_gamma_driver_data},
 	{ .compatible = "mediatek,mt8173-disp-gamma",
 	  .data = &mt8173_gamma_driver_data},
 	{ .compatible = "mediatek,mt8183-disp-gamma",

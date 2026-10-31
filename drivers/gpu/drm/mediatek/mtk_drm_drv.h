@@ -45,6 +45,7 @@ struct mtk_mmsys_driver_data {
 	unsigned int num_conn_routes;
 
 	bool shadow_register;
+	bool needs_first_frame_config;
 	unsigned int mmsys_id;
 	unsigned int mmsys_dev_num;
 

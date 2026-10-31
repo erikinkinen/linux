@@ -9,6 +9,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -25,10 +26,15 @@
 #define DISP_REG_OVL_INTSTA			0x0008
 #define DISP_REG_OVL_EN				0x000c
 #define DISP_REG_OVL_RST			0x0014
+#define DISP_REG_OVL_FLOW_CTRL_DBG		0x0240
 #define DISP_REG_OVL_ROI_SIZE			0x0020
 #define DISP_REG_OVL_DATAPATH_CON		0x0024
 #define OVL_LAYER_SMI_ID_EN				BIT(0)
 #define OVL_BGCLR_SEL_IN				BIT(2)
+#define OVL_OUTPUT_NO_RND			BIT(3)
+#define OVL_GCLAST_EN				BIT(24)
+#define OVL_OUTPUT_CLAMP			BIT(26)
+#define OVL_COMPATIBLE				BIT(31)
 #define OVL_LAYER_AFBC_EN(n)				BIT(4+n)
 #define DISP_REG_OVL_ROI_BGCLR			0x0028
 #define DISP_REG_OVL_SRC_CON			0x002c
@@ -145,6 +151,10 @@ struct mtk_disp_ovl_data {
 	unsigned int layer_nr;
 	bool fmt_rgb565_is_0;
 	bool smi_id_en;
+	bool quiesce_at_probe;
+	bool poll_reset;
+	u32 datapath_mask;
+	u32 datapath_value;
 	bool supports_afbc;
 	const u32 blend_modes;
 	const u32 *formats;
@@ -268,6 +278,13 @@ void mtk_ovl_start(struct device *dev)
 		reg = reg | OVL_LAYER_SMI_ID_EN;
 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
 	}
+	if (ovl->data->datapath_mask) {
+		u32 reg = readl(ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+
+		reg &= ~ovl->data->datapath_mask;
+		reg |= ovl->data->datapath_value;
+		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+	}
 	writel_relaxed(0x1, ovl->regs + DISP_REG_OVL_EN);
 }
 
@@ -329,6 +346,16 @@ void mtk_ovl_config(struct device *dev, unsigned int w,
 
 	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
 	mtk_ddp_write(cmdq_pkt, 0x0, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
+	if (ovl->data->poll_reset && !cmdq_pkt) {
+		u32 state;
+		int ret;
+
+		/* MT6763's CPU path must wait for idle or wait-SOF after reset. */
+		ret = readl_poll_timeout(ovl->regs + DISP_REG_OVL_FLOW_CTRL_DBG,
+					 state, state & GENMASK(1, 0), 10, 20000);
+		if (ret)
+			dev_err(dev, "Overlay reset timed out: %#x\n", state);
+	}
 }
 
 unsigned int mtk_ovl_layer_nr(struct device *dev)
@@ -637,12 +664,30 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
 
+	pm_runtime_enable(dev);
+	if (priv->data->quiesce_at_probe) {
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0)
+			goto err_runtime;
+		ret = clk_prepare_enable(priv->clk);
+		if (ret) {
+			pm_runtime_put(dev);
+			goto err_runtime;
+		}
+		/* Stop firmware scanout before exposing the IRQ to Linux. */
+		writel(0, priv->regs + DISP_REG_OVL_INTEN);
+		writel(0, priv->regs + DISP_REG_OVL_EN);
+		writel(0, priv->regs + DISP_REG_OVL_INTSTA);
+		clk_disable_unprepare(priv->clk);
+		pm_runtime_put(dev);
+	}
+
 	ret = devm_request_irq(dev, irq, mtk_disp_ovl_irq_handler,
 			       IRQF_TRIGGER_NONE, dev_name(dev), priv);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Failed to request irq %d\n", irq);
-
-	pm_runtime_enable(dev);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "Failed to request irq %d\n", irq);
+		goto err_runtime;
+	}
 
 	ret = component_add(dev, &mtk_disp_ovl_component_ops);
 	if (ret) {
@@ -651,6 +696,10 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 	}
 
 	return 0;
+
+err_runtime:
+	pm_runtime_disable(dev);
+	return ret;
 }
 
 static void mtk_disp_ovl_remove(struct platform_device *pdev)
@@ -676,6 +725,42 @@ static const struct mtk_disp_ovl_data mt8167_ovl_driver_data = {
 	.fmt_rgb565_is_0 = true,
 	.smi_id_en = true,
 	.blend_modes = BIT(DRM_MODE_BLEND_COVERAGE),
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
+static const struct mtk_disp_ovl_data mt6763_ovl_driver_data = {
+	.poll_reset = true,
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 4,
+	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.quiesce_at_probe = true,
+	.datapath_mask = OVL_OUTPUT_NO_RND | OVL_GCLAST_EN |
+			 OVL_OUTPUT_CLAMP | OVL_COMPATIBLE,
+	.datapath_value = OVL_GCLAST_EN | OVL_OUTPUT_CLAMP | OVL_COMPATIBLE,
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
+static const struct mtk_disp_ovl_data mt6763_ovl_2l_driver_data = {
+	.poll_reset = true,
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 2,
+	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.quiesce_at_probe = true,
+	.datapath_mask = OVL_OUTPUT_NO_RND | OVL_GCLAST_EN |
+			 OVL_OUTPUT_CLAMP | OVL_COMPATIBLE,
+	.datapath_value = OVL_GCLAST_EN | OVL_OUTPUT_CLAMP | OVL_COMPATIBLE,
 	.formats = mt8173_formats,
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
@@ -752,6 +837,10 @@ static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6763-disp-ovl",
+	  .data = &mt6763_ovl_driver_data},
+	{ .compatible = "mediatek,mt6763-disp-ovl-2l",
+	  .data = &mt6763_ovl_2l_driver_data},
 	{ .compatible = "mediatek,mt2701-disp-ovl",
 	  .data = &mt2701_ovl_driver_data},
 	{ .compatible = "mediatek,mt8167-disp-ovl",

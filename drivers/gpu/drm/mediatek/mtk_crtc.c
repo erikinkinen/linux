@@ -45,6 +45,7 @@
 struct mtk_crtc {
 	struct drm_crtc			base;
 	bool				enabled;
+	bool				needs_first_frame_config;
 
 	bool				pending_needs_vblank;
 	struct drm_pending_vblank_event	*event;
@@ -608,6 +609,11 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 		mtk_mutex_acquire(mtk_crtc->mutex);
 		mtk_crtc_ddp_config(crtc, NULL);
 		mtk_mutex_release(mtk_crtc->mutex);
+	} else if (smp_load_acquire(&mtk_crtc->needs_first_frame_config)) { /* Acquire state. */
+		/* Seed the empty path before relying on vblank-driven updates. */
+		mtk_crtc_ddp_config(crtc, NULL);
+		/* Publish the completed CPU configuration before IRQ updates resume. */
+		smp_store_release(&mtk_crtc->needs_first_frame_config, false);
 	}
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (mtk_crtc->cmdq_client.chan) {
@@ -660,6 +666,12 @@ static void mtk_crtc_ddp_irq(void *data)
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	struct drm_device *dev = mtk_crtc->base.dev;
+#endif
+	/* Do not race the initial CPU write with background-frame IRQs. */
+	if (smp_load_acquire(&mtk_crtc->needs_first_frame_config))
+		return;
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
 	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
 		mtk_crtc_ddp_config(crtc, NULL);
 	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
@@ -874,6 +886,7 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
 	struct drm_device *dev = mtk_crtc->base.dev;
+	struct mtk_drm_private *priv = dev->dev_private;
 	int ret;
 
 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
@@ -887,6 +900,12 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 	mtk_drm_update_mm_opp(dev, mtk_crtc->mmsys_dev);
 
 	mtk_crtc_update_output(crtc, state);
+	WRITE_ONCE(mtk_crtc->needs_first_frame_config,
+		   priv->data->needs_first_frame_config);
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	if (mtk_crtc->cmdq_client.chan)
+		WRITE_ONCE(mtk_crtc->needs_first_frame_config, false);
+#endif
 
 	ret = mtk_crtc_ddp_hw_init(mtk_crtc);
 	if (ret) {
