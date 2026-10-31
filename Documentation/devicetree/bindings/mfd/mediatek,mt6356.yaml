@@ -26,6 +26,9 @@ properties:
   "#interrupt-cells":
     const: 2
 
+  keys:
+    $ref: /schemas/input/mediatek,pmic-keys.yaml#
+
   regulators:
     type: object
     additionalProperties: false
