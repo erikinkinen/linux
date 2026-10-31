@@ -180,6 +180,7 @@ static const u16 mt_i2c_regs_v1[] = {
 	[OFFSET_START] = 0x24,
 	[OFFSET_EXT_CONF] = 0x28,
 	[OFFSET_FIFO_STAT] = 0x30,
+	[OFFSET_LTIMING] = 0x2c,
 	[OFFSET_FIFO_THRESH] = 0x34,
 	[OFFSET_FIFO_ADDR_CLR] = 0x38,
 	[OFFSET_IO_CONFIG] = 0x40,
@@ -269,6 +270,7 @@ struct mtk_i2c_compatible {
 	unsigned char dma_sync: 1;
 	unsigned char ltiming_adjust: 1;
 	unsigned char apdma_sync: 1;
+	unsigned char legacy_clk_div: 1;
 	unsigned char max_dma_support;
 };
 
@@ -402,6 +404,17 @@ static const struct mtk_i2c_compatible mt6589_compat = {
 	.ltiming_adjust = 0,
 	.apdma_sync = 0,
 	.max_dma_support = 32,
+};
+
+static const struct mtk_i2c_compatible mt6763_compat = {
+	.regs = mt_i2c_regs_v1,
+	.dcm = 1,
+	.auto_restart = 1,
+	.aux_len_reg = 1,
+	.dma_sync = 1,
+	.ltiming_adjust = 1,
+	.legacy_clk_div = 1,
+	.max_dma_support = 33,
 };
 
 static const struct mtk_i2c_compatible mt6768_compat = {
@@ -555,6 +568,7 @@ static const struct of_device_id mtk_i2c_of_match[] = {
 	{ .compatible = "mediatek,mt6577-i2c", .data = &mt6577_compat },
 	{ .compatible = "mediatek,mt6589-i2c", .data = &mt6589_compat },
 	{ .compatible = "mediatek,mt6768-i2c", .data = &mt6768_compat },
+	{ .compatible = "mediatek,mt6763-i2c", .data = &mt6763_compat },
 	{ .compatible = "mediatek,mt6789-i2c", .data = &mt6789_compat },
 	{ .compatible = "mediatek,mt7622-i2c", .data = &mt7622_compat },
 	{ .compatible = "mediatek,mt7981-i2c", .data = &mt7981_compat },
@@ -619,6 +633,10 @@ static void mtk_i2c_init_hw(struct mtk_i2c *i2c)
 		mtk_i2c_writew(i2c, I2C_DCM_DISABLE, OFFSET_DCM_EN);
 
 	mtk_i2c_writew(i2c, i2c->timing_reg, OFFSET_TIMING);
+	/* MT6763 has separate high/low divider fields in its v1 register map. */
+	if (i2c->dev_comp->legacy_clk_div)
+		mtk_i2c_writew(i2c, (i2c->clk_src_div - 1) * 0x101,
+			       OFFSET_CLOCK_DIV);
 	mtk_i2c_writew(i2c, i2c->high_speed_reg, OFFSET_HS);
 	if (i2c->dev_comp->ltiming_adjust)
 		mtk_i2c_writew(i2c, i2c->ltiming_reg, OFFSET_LTIMING);
