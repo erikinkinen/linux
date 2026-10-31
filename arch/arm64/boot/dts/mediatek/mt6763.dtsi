@@ -173,6 +173,16 @@
 			#clock-cells = <1>;
 		};
 
+		keypad: keypad@10010000 {
+			compatible = "mediatek,mt6763-keypad", "mediatek,mt6779-keypad";
+			reg = <0 0x10010000 0 0x1000>;
+			interrupts = <GIC_SPI 176 IRQ_TYPE_EDGE_FALLING>;
+			clocks = <&clk32k>;
+			clock-names = "kpd";
+
+			status = "disabled";
+		};
+
 		iommu: iommu@10205000 {
 			compatible = "mediatek,mt6763-m4u";
 			reg = <0 0x10205000 0 0x1000>;
@@ -379,6 +389,39 @@
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+
+			status = "disabled";
+		};
+
+		i2c0: i2c@11007000 {
+			compatible = "mediatek,mt6763-i2c";
+			reg = <0 0x11007000 0 0x1000>,
+			      <0 0x11000100 0 0x80>;
+			interrupts = <GIC_SPI 84 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_I2C0_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_AP_DMA_CG>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		i2c5: i2c@1100f000 {
+			compatible = "mediatek,mt6763-i2c";
+			reg = <0 0x1100f000 0 0x1000>,
+			      <0 0x11000280 0 0x80>;
+			interrupts = <GIC_SPI 87 IRQ_TYPE_LEVEL_LOW>;
+			/* Controller numbering differs from the infra gate names. */
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_I2C3_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_AP_DMA_CG>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 
 			status = "disabled";
 		};
