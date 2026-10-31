@@ -519,6 +519,17 @@ properties:
               - const: gigaset,gs5
               - const: mediatek,mt6769z
               - const: mediatek,mt6768
+      - description: Volla Phone Quintus / DARIA bond
+        oneOf:
+          - items:
+              - enum:
+                  - daria,zahedan
+                  - volla,algiz
+              - const: mediatek,mt6877
+          - items:
+              - const: volla,algiz
+              - const: daria,zahedan
+              - const: mediatek,mt6877
 additionalProperties: true
 
 ...
