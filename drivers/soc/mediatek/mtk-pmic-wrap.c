@@ -220,6 +220,21 @@ static const u32 mt6351_regs[] = {
 	[PWRAP_DEW_RDDMY_NO] =		0x030C,
 };
 
+static const u32 mt6356_regs[] = {
+	[PWRAP_DEW_DIO_EN] = 0x0248,
+	[PWRAP_DEW_READ_TEST] = 0x024a,
+	[PWRAP_DEW_WRITE_TEST] = 0x024c,
+	[PWRAP_DEW_CRC_EN] = 0x0250,
+	[PWRAP_DEW_CRC_VAL] = 0x0252,
+	[PWRAP_DEW_CIPHER_KEY_SEL] = 0x0256,
+	[PWRAP_DEW_CIPHER_IV_SEL] = 0x0258,
+	[PWRAP_DEW_CIPHER_EN] = 0x025a,
+	[PWRAP_DEW_CIPHER_RDY] = 0x025c,
+	[PWRAP_DEW_CIPHER_MODE] = 0x025e,
+	[PWRAP_DEW_CIPHER_SWRST] = 0x0260,
+	[PWRAP_DEW_RDDMY_NO] = 0x0262,
+};
+
 static const u32 mt6357_regs[] = {
 	[PWRAP_DEW_DIO_EN] =            0x040A,
 	[PWRAP_DEW_READ_TEST] =         0x040C,
@@ -481,6 +496,23 @@ enum pwrap_regs {
 	/* MT8516 only regs */
 	PWRAP_OP_TYPE,
 	PWRAP_MSB_FIRST,
+};
+
+static const int mt6763_regs[] = {
+	[PWRAP_INIT_DONE2] = 0x94,
+	[PWRAP_WACS2_CMD] = 0xc20,
+	[PWRAP_WACS2_RDATA] = 0xc24,
+	[PWRAP_WACS2_VLDCLR] = 0xc28,
+	[PWRAP_INT_EN] = 0xb0,
+	[PWRAP_INT_FLG] = 0xb8,
+	[PWRAP_INT_CLR] = 0xbc,
+	[PWRAP_INT1_EN] = 0xc0,
+	[PWRAP_INT1_FLG] = 0xc8,
+	[PWRAP_INT1_CLR] = 0xcc,
+	[PWRAP_WDT_UNIT] = 0xec,
+	[PWRAP_WDT_SRC_EN] = 0xf0,
+	[PWRAP_WDT_SRC_EN_1] = 0xf4,
+	[PWRAP_TIMER_EN] = 0xe4,
 };
 
 static const int mt2701_regs[] = {
@@ -1318,6 +1350,7 @@ enum pmic_type {
 	PMIC_MT6331,
 	PMIC_MT6332,
 	PMIC_MT6351,
+	PMIC_MT6356,
 	PMIC_MT6357,
 	PMIC_MT6358,
 	PMIC_MT6359,
@@ -1328,6 +1361,7 @@ enum pmic_type {
 enum pwrap_type {
 	PWRAP_MT2701,
 	PWRAP_MT6572,
+	PWRAP_MT6763,
 	PWRAP_MT6765,
 	PWRAP_MT6768,
 	PWRAP_MT6779,
@@ -1866,6 +1900,7 @@ static int pwrap_init_cipher(struct pmic_wrapper *wrp)
 		break;
 	case PWRAP_MT2701:
 	case PWRAP_MT6572:
+	case PWRAP_MT6763:
 	case PWRAP_MT6765:
 	case PWRAP_MT6768:
 	case PWRAP_MT6779:
@@ -1903,6 +1938,7 @@ static int pwrap_init_cipher(struct pmic_wrapper *wrp)
 		break;
 	case PMIC_MT6323:
 	case PMIC_MT6351:
+	case PMIC_MT6356:
 	case PMIC_MT6357:
 		pwrap_write(wrp, wrp->slave->dew_regs[PWRAP_DEW_CIPHER_EN],
 			    0x1);
@@ -2240,6 +2276,12 @@ static const struct pwrap_slv_type pmic_mt6351 = {
 	.caps = 0,
 };
 
+static const struct pwrap_slv_type pmic_mt6356 = {
+	.dew_regs = mt6356_regs,
+	.type = PMIC_MT6356,
+	.regops = &pwrap_regops16,
+};
+
 static const struct pwrap_slv_type pmic_mt6357 = {
 	.dew_regs = mt6357_regs,
 	.type = PMIC_MT6357,
@@ -2280,6 +2322,7 @@ static const struct of_device_id of_slave_match_tbl[] = {
 	{ .compatible = "mediatek,mt6323", .data = &pmic_mt6323 },
 	{ .compatible = "mediatek,mt6331", .data = &pmic_mt6331 },
 	{ .compatible = "mediatek,mt6351", .data = &pmic_mt6351 },
+	{ .compatible = "mediatek,mt6356", .data = &pmic_mt6356 },
 	{ .compatible = "mediatek,mt6357", .data = &pmic_mt6357 },
 	{ .compatible = "mediatek,mt6358", .data = &pmic_mt6358 },
 	{ .compatible = "mediatek,mt6359", .data = &pmic_mt6359 },
@@ -2322,6 +2365,19 @@ static const struct pmic_wrapper_type pwrap_mt6572 = {
 	.caps = PWRAP_CAP_RESET | PWRAP_CAP_DCM,
 	.init_reg_clock = pwrap_common_init_reg_clock,
 	.init_soc_specific = pwrap_mt2701_init_soc_specific,
+};
+
+static const struct pmic_wrapper_type pwrap_mt6763 = {
+	/* Firmware owns link initialization; Linux uses WACS2. */
+	.regs = mt6763_regs,
+	.type = PWRAP_MT6763,
+	.arb_en_all = 0x3fa65,
+	.int_en_all = 0xffffffff,
+	.int1_en_all = 0xffffffff,
+	.spi_w = PWRAP_MAN_CMD_SPI_WRITE,
+	.wdt_src = PWRAP_WDT_SRC_MASK_ALL,
+	.caps = PWRAP_CAP_INT1_EN | PWRAP_CAP_WDT_SRC1,
+	.init_reg_clock = pwrap_common_init_reg_clock,
 };
 
 static const struct pmic_wrapper_type pwrap_mt6765 = {
@@ -2520,6 +2576,7 @@ static const struct pmic_wrapper_type pwrap_mt8186 = {
 static const struct of_device_id of_pwrap_match_tbl[] = {
 	{ .compatible = "mediatek,mt2701-pwrap", .data = &pwrap_mt2701 },
 	{ .compatible = "mediatek,mt6572-pwrap", .data = &pwrap_mt6572 },
+	{ .compatible = "mediatek,mt6763-pwrap", .data = &pwrap_mt6763 },
 	{ .compatible = "mediatek,mt6765-pwrap", .data = &pwrap_mt6765 },
 	{ .compatible = "mediatek,mt6768-pwrap", .data = &pwrap_mt6768 },
 	{ .compatible = "mediatek,mt6779-pwrap", .data = &pwrap_mt6779 },
@@ -2605,7 +2662,8 @@ static int pwrap_probe(struct platform_device *pdev)
 	 */
 	if (!pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
 		/* These masters currently support firmware-initialized links only. */
-		if (wrp->master->type == PWRAP_MT6789)
+		if (wrp->master->type == PWRAP_MT6763 ||
+		    wrp->master->type == PWRAP_MT6789)
 			return dev_err_probe(wrp->dev, -ENODEV,
 					     "firmware must initialize pwrap\n");
 		ret = pwrap_init(wrp);
@@ -2624,7 +2682,8 @@ static int pwrap_probe(struct platform_device *pdev)
 		return dev_err_probe(wrp->dev, -ENODEV,
 				     "initialization isn't finished\n");
 
-	if (wrp->master->type == PWRAP_MT6789) {
+	if (wrp->slave->type == PMIC_MT6356 ||
+	    wrp->master->type == PWRAP_MT6789) {
 		u32 test;
 
 		/* Validate the inherited serial link before exposing PMIC children. */
