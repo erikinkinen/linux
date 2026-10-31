@@ -30814,6 +30814,7 @@ F:	drivers/pmdomain/mediatek/mt6877-pm-domains.h
 F:	drivers/pmdomain/mediatek/mt6878-pm-domains.h
 F:	drivers/regulator/mt6356-regulator.c
 F:	drivers/regulator/mt6369-vusb.c
+F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.c
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.h
