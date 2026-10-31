@@ -16,6 +16,7 @@
 #include <linux/mfd/mt6328/core.h>
 #include <linux/mfd/mt6331/core.h>
 #include <linux/mfd/mt6356/registers.h>
+#include <linux/mfd/mt6356/core.h>
 #include <linux/mfd/mt6357/core.h>
 #include <linux/mfd/mt6358/core.h>
 #include <linux/mfd/mt6359/core.h>
@@ -139,8 +140,21 @@ static const struct mfd_cell mt6328_devs[] = {
 	MFD_CELL_OF("mt6328-keys", mt6328_keys_resources, NULL, 0, 0, "mediatek,mt6328-keys"),
 };
 
+static const struct resource mt6356_keys_resources[] = {
+	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_PWRKEY, "powerkey"),
+	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_HOMEKEY, "homekey"),
+	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_PWRKEY_R, "powerkey_r"),
+	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_HOMEKEY_R, "homekey_r"),
+};
+
 static const struct mfd_cell mt6356_devs[] = {
 	{ .name = "mt6356-regulator" },
+	{
+		.name = "mt6356-keys",
+		.num_resources = ARRAY_SIZE(mt6356_keys_resources),
+		.resources = mt6356_keys_resources,
+		.of_compatible = "mediatek,mt6356-keys",
+	},
 };
 
 static const struct mfd_cell mt6357_devs[] = {
