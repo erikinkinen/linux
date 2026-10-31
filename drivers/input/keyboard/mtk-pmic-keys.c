@@ -11,6 +11,7 @@
 #include <linux/mfd/mt6323/registers.h>
 #include <linux/mfd/mt6331/registers.h>
 #include <linux/mfd/mt6357/registers.h>
+#include <linux/mfd/mt6356/registers.h>
 #include <linux/mfd/mt6358/registers.h>
 #include <linux/mfd/mt6359/registers.h>
 #include <linux/mfd/mt6397/core.h>
@@ -60,6 +61,20 @@ struct mtk_pmic_regs {
 	u32 pmic_rst_reg;
 	u32 rst_lprst_mask; /* Long-press reset timeout bitmask */
 	bool key_release_irq;
+	bool preserve_lp_reset;
+};
+
+static const struct mtk_pmic_regs mt6356_regs = {
+	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6356_TOPSTATUS, BIT(1),
+				   MT6356_PSC_TOP_INT_CON0, 0x5, BIT(9)),
+	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6356_TOPSTATUS, BIT(3),
+				   MT6356_PSC_TOP_INT_CON0, 0xa, BIT(8)),
+	.pmic_rst_reg = MT6356_TOP_RST_MISC,
+	.rst_lprst_mask = GENMASK(13, 12),
+	.key_release_irq = true,
+	.preserve_lp_reset = true,
 };
 
 static const struct mtk_pmic_regs mt6397_regs = {
@@ -170,6 +185,12 @@ static void mtk_pmic_keys_lp_reset_setup(struct mtk_pmic_keys *keys,
 
 	kregs_home = &regs->keys_regs[MTK_PMIC_HOMEKEY_INDEX];
 	kregs_pwr = &regs->keys_regs[MTK_PMIC_PWRKEY_INDEX];
+
+	/* Preserve the recovery key policy unless the board explicitly sets it. */
+	if (regs->preserve_lp_reset &&
+	    !of_property_present(keys->dev->of_node, "power-off-time-sec") &&
+	    !of_property_present(keys->dev->of_node, "mediatek,long-press-mode"))
+		return;
 
 	error = of_property_read_u32(keys->dev->of_node, "power-off-time-sec",
 				     &long_press_debounce);
@@ -302,6 +323,10 @@ static DEFINE_SIMPLE_DEV_PM_OPS(mtk_pmic_keys_pm_ops, mtk_pmic_keys_suspend,
 				mtk_pmic_keys_resume);
 
 static const struct of_device_id of_mtk_pmic_keys_match_tbl[] = {
+	{
+		.compatible = "mediatek,mt6356-keys",
+		.data = &mt6356_regs,
+	},
 	{
 		.compatible = "mediatek,mt6397-keys",
 		.data = &mt6397_regs,
