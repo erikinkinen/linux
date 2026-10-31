@@ -30737,6 +30737,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6763-sys-clock.yaml
+F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
 F:	drivers/video/console/earlycon.c

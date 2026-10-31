@@ -172,6 +172,15 @@ config COMMON_CLK_MT6763
 	  The providers are selected using device tree compatible strings.
 	  Select this when building a kernel for an MT6763 device.
 
+config COMMON_CLK_MT6763_MMSYS
+	tristate "Clock driver for MediaTek MT6763 MMSYS"
+	depends on COMMON_CLK_MT6763
+	help
+	  Enable the MediaTek MT6763 multimedia clock controller.
+	  It controls the display-engine gates and the MIPI reference clock.
+	  The base MT6763 clock providers must also be enabled for its inputs.
+	  Select this for boards using the MT6763 display subsystem.
+
 config COMMON_CLK_MT6765
        bool "Clock driver for MediaTek MT6765"
        depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST

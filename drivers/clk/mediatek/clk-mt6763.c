@@ -812,12 +812,73 @@ static const struct mtk_pll_data plls[] = {
 	    32, 8, 0x02b4, 1, 0x0, 0x02b8, 0),
 };
 
+#define AP_PLL_CON8		0x20
+#define MIPID_26M_EN		GENMASK(17, 16)
+
+struct mt6763_mipid_ref {
+	struct clk_hw hw;
+	struct regmap *regmap;
+};
+
+static int mt6763_mipid_ref_enable(struct clk_hw *hw)
+{
+	struct mt6763_mipid_ref *ref = container_of(hw, struct mt6763_mipid_ref, hw);
+
+	return regmap_update_bits(ref->regmap, AP_PLL_CON8,
+				  MIPID_26M_EN, MIPID_26M_EN);
+}
+
+static void mt6763_mipid_ref_disable(struct clk_hw *hw)
+{
+	struct mt6763_mipid_ref *ref = container_of(hw, struct mt6763_mipid_ref, hw);
+
+	regmap_update_bits(ref->regmap, AP_PLL_CON8, MIPID_26M_EN, 0);
+}
+
+static int mt6763_mipid_ref_is_enabled(struct clk_hw *hw)
+{
+	struct mt6763_mipid_ref *ref = container_of(hw, struct mt6763_mipid_ref, hw);
+	u32 val;
+	int ret;
+
+	ret = regmap_read(ref->regmap, AP_PLL_CON8, &val);
+	if (ret)
+		return ret;
+
+	return (val & MIPID_26M_EN) == MIPID_26M_EN;
+}
+
+static const struct clk_ops mt6763_mipid_ref_ops = {
+	.enable = mt6763_mipid_ref_enable,
+	.disable = mt6763_mipid_ref_disable,
+	.is_enabled = mt6763_mipid_ref_is_enabled,
+};
+
 /* Registration must preserve firmware state until consumers claim clocks. */
 static int clk_mt6763_apmixed_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct clk_hw_onecell_data *clk_data;
+	struct mt6763_mipid_ref *ref;
+	const char *parent = "clk26m";
+	struct clk_init_data init = {
+		.name = "mipid_26m",
+		.ops = &mt6763_mipid_ref_ops,
+		.parent_names = &parent,
+		.num_parents = 1,
+	};
 	int ret;
+
+	ref = devm_kzalloc(&pdev->dev, sizeof(*ref), GFP_KERNEL);
+	if (!ref)
+		return -ENOMEM;
+	ref->regmap = syscon_node_to_regmap(node);
+	if (IS_ERR(ref->regmap))
+		return PTR_ERR(ref->regmap);
+	ref->hw.init = &init;
+	ret = devm_clk_hw_register(&pdev->dev, &ref->hw);
+	if (ret)
+		return ret;
 
 	clk_data = mtk_alloc_clk_data(CLK_APMIXED_NR_CLK);
 	if (!clk_data)
@@ -827,6 +888,7 @@ static int clk_mt6763_apmixed_probe(struct platform_device *pdev)
 	if (ret)
 		goto free_data;
 
+	clk_data->hws[CLK_APMIXED_MIPID_26M] = &ref->hw;
 	ret = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
 	if (!ret)
 		return 0;
