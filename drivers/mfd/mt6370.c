@@ -116,6 +116,8 @@ static const struct regmap_irq_chip mt6370_irq_chip = {
 	.name		= "mt6370-irqs",
 	.status_base	= MT6370_REG_CHG_IRQ1,
 	.mask_base	= MT6370_REG_CHG_MASK1,
+	/* Event registers are read-to-clear; discard pre-probe latched events. */
+	.init_ack_masked = true,
 	.num_regs	= MT6370_NUM_IRQREGS,
 	.irqs		= mt6370_irqs,
 	.num_irqs	= ARRAY_SIZE(mt6370_irqs),
