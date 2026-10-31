@@ -34,6 +34,13 @@
 #define HX83112A_SETTP1		0xe7
 #define HX83112A_UNKNOWN1	0xe9
 
+struct hx83112a_panel_desc {
+	const struct drm_panel_funcs *funcs;
+	const char *supplies[3];
+	unsigned int num_supplies;
+	unsigned long mode_flags;
+};
+
 struct hx83112a_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -263,22 +270,117 @@ static const struct drm_panel_funcs hx83112a_panel_funcs = {
 	.get_modes = hx83112a_get_modes,
 };
 
+static int yggdrasil_prepare(struct drm_panel *panel)
+{
+	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	int ret;
+
+	/* Downstream resume_power holds reset low before restoring bias. */
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+
+	ret = regulator_set_voltage(ctx->supplies[0].consumer, 5800000, 5800000);
+	if (ret)
+		return ret;
+	ret = regulator_set_voltage(ctx->supplies[1].consumer, 5800000, 5800000);
+	if (ret)
+		return ret;
+
+	ret = regulator_enable(ctx->supplies[0].consumer);
+	if (ret)
+		return ret;
+	ret = regulator_enable(ctx->supplies[1].consumer);
+	if (ret) {
+		regulator_disable(ctx->supplies[0].consumer);
+		return ret;
+	}
+	fsleep(10000);
+	/* Reset is active low; the downstream sequence ends deasserted. */
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	fsleep(10000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	fsleep(10000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	msleep(60);
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, HX83112A_SETEXTC, 0x83, 0x11, 0x2a);
+	mipi_dsi_msleep(&dsi_ctx, 1);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xcd, 0x21);
+	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 70);
+	if (dsi_ctx.accum_err) {
+		regulator_disable(ctx->supplies[1].consumer);
+		regulator_disable(ctx->supplies[0].consumer);
+	}
+
+	return dsi_ctx.accum_err;
+}
+
+static int yggdrasil_disable(struct drm_panel *panel)
+{
+	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
+	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
+	mipi_dsi_msleep(&dsi_ctx, 120);
+
+	return dsi_ctx.accum_err;
+}
+
+static int yggdrasil_unprepare(struct drm_panel *panel)
+{
+	struct hx83112a_panel *ctx = to_hx83112a_panel(panel);
+
+	/* Downstream keeps reset high to avoid TDDI suspend-current leakage. */
+	regulator_disable(ctx->supplies[1].consumer);
+	regulator_disable(ctx->supplies[0].consumer);
+	msleep(20);
+
+	return 0;
+}
+
+static const struct drm_panel_funcs yggdrasil_panel_funcs = {
+	.prepare = yggdrasil_prepare,
+	.disable = yggdrasil_disable,
+	.unprepare = yggdrasil_unprepare,
+	.get_modes = hx83112a_get_modes,
+};
+
+static const struct hx83112a_panel_desc djn_panel_desc = {
+	.funcs = &hx83112a_panel_funcs,
+	.supplies = { "vdd1", "vsn", "vsp" },
+	.num_supplies = 3,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+		      MIPI_DSI_MODE_VIDEO_HSE | MIPI_DSI_CLOCK_NON_CONTINUOUS,
+};
+
+static const struct hx83112a_panel_desc yggdrasil_panel_desc = {
+	.funcs = &yggdrasil_panel_funcs,
+	.supplies = { "vsp", "vsn" },
+	.num_supplies = 2,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE,
+};
+
 static int hx83112a_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
+	const struct hx83112a_panel_desc *desc = of_device_get_match_data(dev);
 	struct hx83112a_panel *ctx;
-	int ret;
+	int i, ret;
 
 	ctx = devm_drm_panel_alloc(dev, struct hx83112a_panel, panel,
-				   &hx83112a_panel_funcs,
+				   desc->funcs,
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
 
-	ctx->supplies[0].supply = "vdd1";
-	ctx->supplies[1].supply = "vsn";
-	ctx->supplies[2].supply = "vsp";
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
+	for (i = 0; i < desc->num_supplies; i++)
+		ctx->supplies[i].supply = desc->supplies[i];
+	ret = devm_regulator_bulk_get(dev, desc->num_supplies,
 				      ctx->supplies);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
@@ -293,9 +395,7 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 
 	dsi->lanes = 4;
 	dsi->format = MIPI_DSI_FMT_RGB888;
-	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-			  MIPI_DSI_MODE_VIDEO_HSE |
-			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	dsi->mode_flags = desc->mode_flags;
 
 	ctx->panel.prepare_prev_first = true;
 
@@ -315,7 +415,8 @@ static int hx83112a_probe(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id hx83112a_of_match[] = {
-	{ .compatible = "djn,9a-3r063-1102b" },
+	{ .compatible = "djn,9a-3r063-1102b", .data = &djn_panel_desc },
+	{ .compatible = "volla,yggdrasil-panel", .data = &yggdrasil_panel_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, hx83112a_of_match);
