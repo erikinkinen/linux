@@ -948,6 +948,15 @@ config REGULATOR_MT6332
 	  This driver supports the control of different power rails of device
 	  through regulator interface
 
+config REGULATOR_MT6356
+	tristate "MediaTek MT6356 PMIC storage regulators"
+	depends on MFD_MT6397
+	help
+	  Support the VEMC and VIO18 storage supplies in the MT6356 PMIC.
+	  The driver controls their voltage and enable state through the
+	  MT6397-family PMIC core. Other MT6356 rails are not exposed here.
+	  Select this for boards whose storage uses these MT6356 supplies.
+
 config REGULATOR_MT6357
 	tristate "MediaTek MT6357 PMIC"
 	depends on MFD_MT6397
