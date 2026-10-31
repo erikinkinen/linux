@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6356.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6356 power management IC
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  MT6356 is a multifunction power-management IC connected through the
+  MediaTek PMIC wrapper. It contains regulators and interrupt sources for
+  power, battery, keys, RTC and other functions. It is a child of pwrap.
+
+properties:
+  compatible:
+    const: mediatek,mt6356
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 2
+
+  regulators:
+    type: object
+    additionalProperties: false
+    properties:
+      ldo-vemc:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+      ldo-vio18:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+
+required:
+  - compatible
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
