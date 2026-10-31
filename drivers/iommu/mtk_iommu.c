@@ -50,6 +50,10 @@
 #define F_INVLD_EN1				BIT(1)
 
 #define REG_MMU_MISC_CTRL			0x048
+#define REG_MMU_LEGACY_IDLE_CTRL		0x044
+#define REG_MMU_LEGACY_COHERENCE_EN	0x080
+#define REG_MMU_LEGACY_IN_ORDER_WR_EN	0x084
+#define REG_MMU_LEGACY_TABLE_WALK_DIS	0x088
 #define F_MMU_IN_ORDER_WR_EN_MASK		(BIT(1) | BIT(17))
 #define F_MMU_STANDARD_AXI_MODE_MASK		(BIT(3) | BIT(19))
 
@@ -149,6 +153,7 @@
 #define INT_ID_PORT_WIDTH_6		BIT(19)
 #define CFG_IFA_MASTER_IN_ATF		BIT(20)
 #define DL_WITH_MULTI_LARB		BIT(21)
+#define LEGACY_MMU_CTRL			BIT(22)
 
 #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
 				((((pdata)->flags) & (mask)) == (_x))
@@ -167,6 +172,7 @@
 
 enum mtk_iommu_plat {
 	M4U_MT2712,
+	M4U_MT6763,
 	M4U_MT6768,
 	M4U_MT6779,
 	M4U_MT6789,
@@ -188,6 +194,7 @@ struct mtk_iommu_iova_region {
 };
 
 struct mtk_iommu_suspend_reg {
+	bool			saved;
 	u32			misc_ctrl;
 	u32			dcm_dis;
 	u32			ctrl_reg;
@@ -203,6 +210,8 @@ struct mtk_iommu_plat_data {
 	enum mtk_iommu_plat	m4u_plat;
 	u32			flags;
 	u32			inv_sel_reg;
+	u32			wr_throt_dis_mask;
+	u8			oas;
 
 	char			*pericfg_comp_str;
 	struct list_head	*hw_list;
@@ -694,7 +703,7 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, HAS_4GB_MODE))
 		dom->cfg.oas = data->enable_4GB ? 33 : 32;
 	else
-		dom->cfg.oas = 35;
+		dom->cfg.oas = data->plat_data->oas ?: 35;
 
 	dom->iop = alloc_io_pgtable_ops(ARM_V7S, &dom->cfg, data);
 	if (!dom->iop) {
@@ -1088,6 +1097,17 @@ static const struct iommu_ops mtk_iommu_ops = {
 	}
 };
 
+static void mtk_iommu_legacy_hw_init(void __iomem *base)
+{
+	u32 val;
+
+	writel_relaxed(3, base + REG_MMU_LEGACY_COHERENCE_EN);
+	writel_relaxed(0, base + REG_MMU_LEGACY_IN_ORDER_WR_EN);
+	writel_relaxed(0, base + REG_MMU_LEGACY_TABLE_WALK_DIS);
+	val = readl_relaxed(base + REG_MMU_LEGACY_IDLE_CTRL);
+	writel_relaxed(val & ~BIT(0), base + REG_MMU_LEGACY_IDLE_CTRL);
+}
+
 static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int bankid)
 {
 	const struct mtk_iommu_bank_data *bankx = &data->bank[bankid];
@@ -1124,9 +1144,14 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, WR_THROT_EN)) {
 		/* write command throttling mode */
 		regval = readl_relaxed(bank0->base + REG_MMU_WR_LEN_CTRL);
-		regval &= ~F_MMU_WR_THROT_DIS_MASK;
+		regval &= ~(data->plat_data->wr_throt_dis_mask ?:
+			    F_MMU_WR_THROT_DIS_MASK);
 		writel_relaxed(regval, bank0->base + REG_MMU_WR_LEN_CTRL);
 	}
+
+	/* Older MMUs keep these controls outside MISC_CTRL. */
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, LEGACY_MMU_CTRL))
+		mtk_iommu_legacy_hw_init(bank0->base);
 
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, RESET_AXI)) {
 		/* The register is called STANDARD_AXI_MODE in this case */
@@ -1513,7 +1538,9 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 	reg->misc_ctrl = readl_relaxed(base + REG_MMU_MISC_CTRL);
 	reg->dcm_dis = readl_relaxed(base + REG_MMU_DCM_DIS);
 	reg->ctrl_reg = readl_relaxed(base + REG_MMU_CTRL_REG);
-	reg->vld_pa_rng = readl_relaxed(base + REG_MMU_VLD_PA_RNG);
+	/* This slot is reserved in the legacy MT6763 register layout. */
+	if (!MTK_IOMMU_HAS_FLAG(data->plat_data, LEGACY_MMU_CTRL))
+		reg->vld_pa_rng = readl_relaxed(base + REG_MMU_VLD_PA_RNG);
 	do {
 		if (!data->plat_data->banks_enable[i])
 			continue;
@@ -1522,6 +1549,7 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 		reg->int_main_control[i] = readl_relaxed(base + REG_MMU_INT_MAIN_CONTROL);
 		reg->ivrp_paddr[i] = readl_relaxed(base + REG_MMU_IVRP_PADDR);
 	} while (++i < data->plat_data->banks_num);
+	reg->saved = true;
 	clk_disable_unprepare(data->bclk);
 	return 0;
 }
@@ -1544,7 +1572,7 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 	 * Uppon first resume, only enable the clk and return, since the values of the
 	 * registers are not yet set.
 	 */
-	if (!reg->wr_len_ctrl)
+	if (!reg->saved)
 		return 0;
 
 	base = data->bank[i].base;
@@ -1552,7 +1580,10 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 	writel_relaxed(reg->misc_ctrl, base + REG_MMU_MISC_CTRL);
 	writel_relaxed(reg->dcm_dis, base + REG_MMU_DCM_DIS);
 	writel_relaxed(reg->ctrl_reg, base + REG_MMU_CTRL_REG);
-	writel_relaxed(reg->vld_pa_rng, base + REG_MMU_VLD_PA_RNG);
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, LEGACY_MMU_CTRL))
+		mtk_iommu_legacy_hw_init(base);
+	else
+		writel_relaxed(reg->vld_pa_rng, base + REG_MMU_VLD_PA_RNG);
 	do {
 		m4u_dom = data->bank[i].m4u_dom;
 		if (!data->plat_data->banks_enable[i] || !m4u_dom)
@@ -1590,6 +1621,20 @@ static const struct mtk_iommu_plat_data mt2712_data = {
 	.banks_enable = {true},
 	.iova_region_nr = ARRAY_SIZE(single_domain),
 	.larbid_remap = {{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}},
+};
+
+static const struct mtk_iommu_plat_data mt6763_data = {
+	.m4u_plat = M4U_MT6763,
+	.flags = RESET_AXI | WR_THROT_EN | LEGACY_MMU_CTRL |
+		 MTK_IOMMU_TYPE_MM,
+	.inv_sel_reg = REG_MMU_INV_SEL_GEN1,
+	.wr_throt_dis_mask = GENMASK(11, 10),
+	.oas = 34,
+	.banks_num = 1,
+	.banks_enable = {true},
+	.iova_region = single_domain,
+	.iova_region_nr = ARRAY_SIZE(single_domain),
+	.larbid_remap = {{0}, {1}, {2}, {3}},
 };
 
 static const struct mtk_iommu_plat_data mt6768_data = {
@@ -1961,6 +2006,7 @@ static const struct mtk_iommu_plat_data mt8365_data = {
 static const struct of_device_id mtk_iommu_of_ids[] = {
 	{ .compatible = "mediatek,mt2712-m4u", .data = &mt2712_data},
 	{ .compatible = "mediatek,mt6768-m4u", .data = &mt6768_data},
+	{ .compatible = "mediatek,mt6763-m4u", .data = &mt6763_data },
 	{ .compatible = "mediatek,mt6779-m4u", .data = &mt6779_data},
 	{ .compatible = "mediatek,mt6789-m4u", .data = &mt6789_data},
 	{ .compatible = "mediatek,mt6795-m4u", .data = &mt6795_data},
