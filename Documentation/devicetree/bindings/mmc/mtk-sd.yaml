@@ -17,6 +17,7 @@ properties:
           - airoha,an7581-mmc
           - mediatek,mt2701-mmc
           - mediatek,mt2712-mmc
+          - mediatek,mt6763-mmc
           - mediatek,mt6779-mmc
           - mediatek,mt6795-mmc
           - mediatek,mt6797-mmc
@@ -248,6 +249,7 @@ allOf:
               - mediatek,mt7986-mmc
               - mediatek,mt7988-mmc
               - mediatek,mt8183-mmc
+              - mediatek,mt6763-mmc
               - mediatek,mt8189-mmc
               - mediatek,mt8196-mmc
     then:
