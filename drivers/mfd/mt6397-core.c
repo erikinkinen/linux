@@ -15,6 +15,7 @@
 #include <linux/mfd/mt6323/core.h>
 #include <linux/mfd/mt6328/core.h>
 #include <linux/mfd/mt6331/core.h>
+#include <linux/mfd/mt6356/registers.h>
 #include <linux/mfd/mt6357/core.h>
 #include <linux/mfd/mt6358/core.h>
 #include <linux/mfd/mt6359/core.h>
@@ -138,6 +139,10 @@ static const struct mfd_cell mt6328_devs[] = {
 	MFD_CELL_OF("mt6328-keys", mt6328_keys_resources, NULL, 0, 0, "mediatek,mt6328-keys"),
 };
 
+static const struct mfd_cell mt6356_devs[] = {
+	{ .name = "mt6356-regulator" },
+};
+
 static const struct mfd_cell mt6357_devs[] = {
 	MFD_CELL_OF("mt6359-auxadc", NULL, NULL, 0, 0, "mediatek,mt6357-auxadc"),
 	MFD_CELL_NAME("mt6357-regulator"),
@@ -204,6 +209,14 @@ static const struct chip_data mt6328_core = {
 	.cells = mt6328_devs,
 	.cell_size = ARRAY_SIZE(mt6328_devs),
 	.irq_init = mt6397_irq_init,
+};
+
+static const struct chip_data mt6356_core = {
+	.cid_addr = MT6356_SWCID,
+	.cid_shift = 8,
+	.cells = mt6356_devs,
+	.cell_size = ARRAY_SIZE(mt6356_devs),
+	.irq_init = mt6358_irq_init,
 };
 
 static const struct chip_data mt6357_core = {
@@ -299,6 +312,10 @@ static int mt6397_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt6397_of_match[] = {
+	{
+		.compatible = "mediatek,mt6356",
+		.data = &mt6356_core,
+	},
 	{
 		.compatible = "mediatek,mt6323",
 		.data = &mt6323_core,

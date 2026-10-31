@@ -30793,6 +30793,8 @@ F:	include/dt-bindings/pinctrl/mediatek,mt6763-pinfunc.h
 F:	include/dt-bindings/pinctrl/mediatek,mt6789-pinfunc.h
 F:	include/dt-bindings/reset/mediatek,mt6763-wdt.h
 F:	include/dt-bindings/reset/mediatek,mt6789-resets.h
+F:	include/linux/mfd/mt6356/core.h
+F:	include/linux/mfd/mt6356/registers.h
 
 VOLTAGE AND CURRENT REGULATOR FRAMEWORK
 M:	Liam Girdwood <lgirdwood@gmail.com>
