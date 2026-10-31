@@ -18,8 +18,9 @@ allOf:
 
 properties:
   compatible:
-    contains:
-      const: djn,9a-3r063-1102b
+    enum:
+      - djn,9a-3r063-1102b
+      - volla,yggdrasil-panel
 
   reg:
     maxItems: 1
@@ -28,18 +29,25 @@ properties:
     description: Digital voltage rail
 
   vsn-supply:
-    description: Positive source voltage rail
+    description: Negative source voltage rail
 
   vsp-supply:
-    description: Negative source voltage rail
+    description: Positive source voltage rail
 
 required:
   - compatible
   - reg
   - reset-gpios
-  - vdd1-supply
   - vsn-supply
   - vsp-supply
+
+if:
+  properties:
+    compatible:
+      const: djn,9a-3r063-1102b
+then:
+  required:
+    - vdd1-supply
 
 unevaluatedProperties: false
 
