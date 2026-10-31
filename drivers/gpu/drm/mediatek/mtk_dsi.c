@@ -122,6 +122,7 @@
 #define DSI_HSA_WC		0x50
 #define DSI_HBP_WC		0x54
 #define DSI_HFP_WC		0x58
+#define MT6763_DSI_BLANK_WC		GENMASK(11, 0)
 #define HFP_HS_VB_PS_WC		GENMASK(30, 16)
 #define HFP_HS_EN			BIT(31)
 
@@ -247,6 +248,7 @@ struct mtk_dsi_driver_data {
 	enum drm_mode_status (*validate_mode)(struct mtk_dsi *dsi,
 					      const struct drm_display_mode *mode);
 	u32 max_lane_rate_kbps;
+	bool sync_pulse_lp_rate;
 	bool hs_clock_on_video_start;
 	bool controller_ulps;
 	bool defer_phy_power_on;
@@ -411,11 +413,10 @@ static void mt6878_dsi_phy_timing(u32 rate_mhz, struct mtk_phy_timing *timing)
 	timing->da_hs_exit |= 1;
 }
 
-static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
+static void mtk_dsi_calc_phy_timing(const struct mtk_dsi *dsi, u32 rate,
+				    struct mtk_phy_timing *timing)
 {
-	u32 timcon0, timcon1, timcon2, timcon3;
-	u32 data_rate_mhz = DIV_ROUND_UP(dsi->data_rate, HZ_PER_MHZ);
-	struct mtk_phy_timing *timing = &dsi->phy_timing;
+	u32 data_rate_mhz = DIV_ROUND_UP(rate, HZ_PER_MHZ);
 
 	timing->lpx = (60 * data_rate_mhz / (8 * 1000)) + 1;
 	timing->da_hs_prepare = (80 * data_rate_mhz + 4 * 1000) / 8000;
@@ -436,6 +437,14 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 	timing->cont_det = 0;
 	if (dsi->driver_data->calculate_phy_timing)
 		dsi->driver_data->calculate_phy_timing(data_rate_mhz, timing);
+}
+
+static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
+{
+	struct mtk_phy_timing *timing = &dsi->phy_timing;
+	u32 timcon0, timcon1, timcon2, timcon3;
+
+	mtk_dsi_calc_phy_timing(dsi, dsi->data_rate, timing);
 
 	timcon0 = FIELD_PREP(LPX, timing->lpx) |
 		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
@@ -907,24 +916,97 @@ mt6789_dsi_mode_valid(struct mtk_dsi *dsi, const struct drm_display_mode *mode)
 	return MODE_OK;
 }
 
-static void mt6789_dsi_config_vdo_timing(struct mtk_dsi *dsi)
+struct mtk_dsi_vdo_wc {
+	u32 hsa;
+	u32 hbp;
+	u32 hfp;
+};
+
+static struct mtk_dsi_vdo_wc mtk_dsi_aligned_wc(const struct mtk_dsi *dsi,
+						const struct videomode *vm)
 {
-	struct videomode *vm = &dsi->vm;
 	u32 bpp = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3;
-	u32 hsa, hbp, hfp;
+	struct mtk_dsi_vdo_wc wc;
 
 	/* Hardware consumes video blanking packets in four-byte units. */
 	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
-		hsa = vm->hsync_len * bpp - 10;
-		hbp = vm->hback_porch * bpp - 10;
+		wc.hsa = ALIGN(vm->hsync_len * bpp - 10, 4);
+		wc.hbp = ALIGN(vm->hback_porch * bpp - 10, 4);
 	} else {
-		hsa = vm->hsync_len * bpp - 4;
-		hbp = (vm->hback_porch + vm->hsync_len) * bpp - 10;
+		wc.hsa = ALIGN(vm->hsync_len * bpp - 4, 4);
+		wc.hbp = ALIGN((vm->hback_porch + vm->hsync_len) * bpp - 10, 4);
 	}
-	hfp = vm->hfront_porch * bpp - 12;
-	writel(ALIGN(hsa, 4), dsi->regs + DSI_HSA_WC);
-	writel(ALIGN(hbp, 4), dsi->regs + DSI_HBP_WC);
-	writel(ALIGN(hfp, 4), dsi->regs + DSI_HFP_WC);
+	wc.hfp = ALIGN(vm->hfront_porch * bpp - 12, 4);
+
+	return wc;
+}
+
+static void mtk_dsi_config_vdo_timing_aligned(struct mtk_dsi *dsi)
+{
+	struct mtk_dsi_vdo_wc wc = mtk_dsi_aligned_wc(dsi, &dsi->vm);
+
+	writel(wc.hsa, dsi->regs + DSI_HSA_WC);
+	writel(wc.hbp, dsi->regs + DSI_HBP_WC);
+	writel(wc.hfp, dsi->regs + DSI_HFP_WC);
+}
+
+static bool mtk_dsi_use_sync_pulse_rate(const struct mtk_dsi *dsi)
+{
+	return dsi->driver_data->sync_pulse_lp_rate && dsi->hs_rate &&
+	       dsi->lanes == 4 && dsi->format == MIPI_DSI_FMT_RGB888 && !dsi->dsc &&
+	       (dsi->mode_flags & ~MIPI_DSI_MODE_LPM) ==
+	       (MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE);
+}
+
+/*
+ * MT6763 can spend longer entering and leaving HS than the panel's
+ * porches allow. Keep the aligned blanking packets intact and include
+ * the PHY transitions in the lane rate. The timings are integer byte
+ * clocks, so recalculate them until the required rate settles.
+ */
+static enum drm_mode_status
+mtk_dsi_sync_pulse_rate(const struct mtk_dsi *dsi, const struct videomode *vm,
+			u32 *rate)
+{
+	u32 max_kbps = dsi->driver_data->max_lane_rate_kbps ?: 1500000;
+	u32 htotal, packets, cycles, prev = 0;
+	struct mtk_dsi_vdo_wc wc;
+	struct mtk_phy_timing t;
+	u64 next;
+	int i;
+
+	if (!vm->hactive || !FIELD_FIT(DSI_PS_WC, vm->hactive * 3) ||
+	    vm->hsync_len < 4 || vm->hback_porch < 4 || vm->hfront_porch < 4)
+		return MODE_H_ILLEGAL;
+
+	wc = mtk_dsi_aligned_wc(dsi, vm);
+	if (!FIELD_FIT(MT6763_DSI_BLANK_WC, wc.hsa | wc.hbp | wc.hfp))
+		return MODE_H_ILLEGAL;
+
+	/* Two short sync packets and four long packets per line. */
+	htotal = vm->hactive + vm->hfront_porch + vm->hsync_len + vm->hback_porch;
+	packets = DIV_ROUND_UP(vm->hactive * 3 + wc.hsa + wc.hbp + wc.hfp + 32,
+			       dsi->lanes);
+	cycles = packets;
+	for (i = 0; i < 8; i++) {
+		next = DIV_ROUND_UP_ULL((u64)vm->pixelclock * 8 * cycles, htotal);
+		if (next > dsi->hs_rate || next > max_kbps * HZ_PER_KHZ)
+			return MODE_CLOCK_HIGH;
+		if (next < 125 * HZ_PER_MHZ)
+			return MODE_CLOCK_LOW;
+		if (next == prev) {
+			*rate = next;
+			return MODE_OK;
+		}
+
+		prev = next;
+		mtk_dsi_calc_phy_timing(dsi, prev, &t);
+		/* One byte clock for sync and one for the PHY idle state. */
+		cycles = packets + t.lpx + t.da_hs_prepare + t.da_hs_zero +
+			 t.da_hs_exit + 2;
+	}
+
+	return MODE_CLOCK_RANGE;
 }
 
 static void mtk_dsi_config_size(struct mtk_dsi *dsi)
@@ -952,6 +1034,8 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 
 	if (dsi->driver_data->config_vdo_timing)
 		dsi->driver_data->config_vdo_timing(dsi);
+	else if (mtk_dsi_use_sync_pulse_rate(dsi))
+		mtk_dsi_config_vdo_timing_aligned(dsi);
 	else if (dsi->driver_data->support_per_frame_lp)
 		mtk_dsi_config_vdo_timing_per_frame_lp(dsi);
 	else
@@ -1242,6 +1326,12 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
+	if (mtk_dsi_use_sync_pulse_rate(dsi) &&
+	    mtk_dsi_sync_pulse_rate(dsi, &dsi->vm, &dsi->data_rate) != MODE_OK) {
+		ret = -EINVAL;
+		goto err_refcount;
+	}
+
 	/* Burst video and command-mode frames can use the sink's HS rate. */
 	if (dsi->hs_rate &&
 	    ((dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) ||
@@ -1564,6 +1654,14 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 
 	if (dsi->driver_data->validate_mode)
 		return dsi->driver_data->validate_mode(dsi, mode);
+
+	if (mtk_dsi_use_sync_pulse_rate(dsi)) {
+		struct videomode vm;
+		u32 rate;
+
+		drm_display_mode_to_videomode(mode, &vm);
+		return mtk_dsi_sync_pulse_rate(dsi, &vm, &rate);
+	}
 
 	return MODE_OK;
 }
@@ -2101,6 +2199,18 @@ static void mtk_dsi_remove(struct platform_device *pdev)
 	mipi_dsi_host_unregister(&dsi->host);
 }
 
+static const struct mtk_dsi_driver_data mt6763_dsi_driver_data = {
+	.sync_pulse_lp_rate = true,
+	.hs_clock_on_video_start = true,
+	.controller_ulps = true,
+	.ack_cmd_irq_while_busy = true,
+	.reg_cmdq_off = 0x200,
+	.reg_vm_cmd_off = 0x130,
+	.reg_shadow_dbg_off = 0x190,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+};
+
 static const struct mtk_dsi_driver_data mt6768_dsi_driver_data = {
 	.has_relay_clk = true,
 	.hs_clock_on_video_start = true,
@@ -2115,7 +2225,7 @@ static const struct mtk_dsi_driver_data mt6768_dsi_driver_data = {
 
 static const struct mtk_dsi_driver_data mt6789_dsi_driver_data = {
 	.calculate_phy_timing = mt6789_dsi_phy_timing,
-	.config_vdo_timing = mt6789_dsi_config_vdo_timing,
+	.config_vdo_timing = mtk_dsi_config_vdo_timing_aligned,
 	.validate_mode = mt6789_dsi_mode_valid,
 	.max_lane_rate_kbps = 2000000,
 	.controller_ulps = true,
@@ -2211,6 +2321,7 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
 
 static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },
+	{ .compatible = "mediatek,mt6763-dsi", .data = &mt6763_dsi_driver_data },
 	{ .compatible = "mediatek,mt6768-dsi", .data = &mt6768_dsi_driver_data },
 	{ .compatible = "mediatek,mt6789-dsi", .data = &mt6789_dsi_driver_data },
 	{ .compatible = "mediatek,mt6877-dsi", .data = &mt6877_dsi_driver_data },
