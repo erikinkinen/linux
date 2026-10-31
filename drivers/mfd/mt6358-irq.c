@@ -2,9 +2,12 @@
 //
 // Copyright (c) 2020 MediaTek Inc.
 
+#include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
+#include <linux/mfd/mt6356/core.h>
+#include <linux/mfd/mt6356/registers.h>
 #include <linux/mfd/mt6357/core.h>
 #include <linux/mfd/mt6357/registers.h>
 #include <linux/mfd/mt6358/core.h>
@@ -17,6 +20,19 @@
 #include <linux/regmap.h>
 
 #define MTK_PMIC_REG_WIDTH 16
+
+/* Keep ascending hwirq bases: the common mask synchronizer relies on this. */
+static const struct irq_top_t mt6356_ints[] = {
+	MT6356_TOP_GEN(PSC, 1, 2),
+	MT6356_TOP_GEN(BM, 2, 4),
+	MT6356_TOP_GEN(SCK, 1, 3),
+	MT6356_TOP_GEN(HK, 2, 5),
+	MT6356_TOP_GEN(XPP, 1, 6),
+	MT6356_TOP_GEN(BUCK, 1, 0),
+	MT6356_TOP_GEN(LDO, 2, 1),
+	MT6356_TOP_GEN(AUD, 1, 7),
+	MT6356_TOP_GEN(MISC, 1, 8),
+};
 
 static const struct irq_top_t mt6357_ints[] = {
 	MT6357_TOP_GEN(BUCK),
@@ -49,6 +65,13 @@ static const struct irq_top_t mt6359_ints[] = {
 	MT6359_TOP_GEN(HK),
 	MT6359_TOP_GEN(AUD),
 	MT6359_TOP_GEN(MISC),
+};
+
+static struct pmic_irq_data mt6356_irqd = {
+	.num_top = ARRAY_SIZE(mt6356_ints),
+	.num_pmic_irqs = MT6356_IRQ_NR,
+	.top_int_status_reg = MT6356_TOP_INT_STATUS0,
+	.pmic_ints = mt6356_ints,
 };
 
 static struct pmic_irq_data mt6357_irqd = {
@@ -137,6 +160,32 @@ static struct irq_chip mt6358_irq_chip = {
 	.irq_bus_sync_unlock = pmic_irq_sync_unlock,
 };
 
+static int mt6356_irq_ack(struct mt6397_chip *chip, unsigned int en_reg,
+			  unsigned int status)
+{
+	unsigned int enabled;
+	int ret;
+
+	/*
+	 * MT6356 status W1C can glitch: pulse enabled sources off for at
+	 * least four 32 kHz cycles instead. Serialize with mask changes,
+	 * but never hold irqlock across handle_nested_irq().
+	 */
+	mutex_lock(&chip->irqlock);
+	ret = regmap_read(chip->regmap, en_reg, &enabled);
+	if (ret)
+		goto unlock;
+	enabled &= status;
+	ret = regmap_write(chip->regmap, en_reg + 4, enabled);
+	if (ret)
+		goto unlock;
+	usleep_range(150, 250);
+	ret = regmap_write(chip->regmap, en_reg + 2, enabled);
+unlock:
+	mutex_unlock(&chip->irqlock);
+	return ret;
+}
+
 static void mt6358_irq_sp_handler(struct mt6397_chip *chip,
 				  unsigned int top_gp)
 {
@@ -159,6 +208,17 @@ static void mt6358_irq_sp_handler(struct mt6397_chip *chip,
 		if (!irq_status)
 			continue;
 
+		if (chip->chip_id == MT6356_CHIP_ID) {
+			unsigned int en_reg = irqd->pmic_ints[top_gp].en_reg +
+				irqd->pmic_ints[top_gp].en_reg_shift * i;
+
+			ret = mt6356_irq_ack(chip, en_reg, irq_status);
+			if (ret) {
+				dev_err(chip->dev, "Failed to acknowledge IRQ: %d\n", ret);
+				return;
+			}
+		}
+
 		status = irq_status;
 		do {
 			j = __ffs(status);
@@ -173,7 +233,8 @@ static void mt6358_irq_sp_handler(struct mt6397_chip *chip,
 			status &= ~BIT(j);
 		} while (status);
 
-		regmap_write(chip->regmap, sta_reg, irq_status);
+		if (chip->chip_id != MT6356_CHIP_ID)
+			regmap_write(chip->regmap, sta_reg, irq_status);
 	}
 }
 
@@ -241,6 +302,10 @@ int mt6358_irq_init(struct mt6397_chip *chip)
 	struct pmic_irq_data *irqd;
 
 	switch (chip->chip_id) {
+	case MT6356_CHIP_ID:
+		chip->irq_data = &mt6356_irqd;
+		break;
+
 	case MT6357_CHIP_ID:
 		chip->irq_data = &mt6357_irqd;
 		break;
@@ -273,10 +338,22 @@ int mt6358_irq_init(struct mt6397_chip *chip)
 
 	/* Disable all interrupts for initializing */
 	for (i = 0; i < irqd->num_top; i++) {
-		for (j = 0; j < irqd->pmic_ints[i].num_int_regs; j++)
-			regmap_write(chip->regmap,
-				     irqd->pmic_ints[i].en_reg +
+		for (j = 0; j < irqd->pmic_ints[i].num_int_regs; j++) {
+			ret = regmap_write(chip->regmap,
+					   irqd->pmic_ints[i].en_reg +
 				     irqd->pmic_ints[i].en_reg_shift * j, 0);
+			if (ret)
+				return ret;
+		}
+	}
+
+	if (chip->chip_id == MT6356_CHIP_ID) {
+		ret = regmap_write(chip->regmap, MT6356_TOP_CKPDN_CON0_CLR, BIT(2));
+		if (ret)
+			return ret;
+		ret = regmap_write(chip->regmap, MT6356_TOP_INT_MASK_CON0_CLR, GENMASK(8, 0));
+		if (ret)
+			return ret;
 	}
 
 	chip->irq_domain = irq_domain_create_linear(dev_fwnode(chip->dev), irqd->num_pmic_irqs,
