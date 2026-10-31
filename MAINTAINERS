@@ -30830,6 +30830,7 @@ F:	arch/arm64/boot/dts/mediatek/mt6763v.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6768.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6769z.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6789.dtsi
+F:	arch/arm64/boot/dts/mediatek/mt6877.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt8781.dtsi
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
