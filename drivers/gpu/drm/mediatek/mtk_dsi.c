@@ -631,6 +631,7 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 	unsigned long jiffies = msecs_to_jiffies(timeout);
 	struct drm_device *drm = dsi->bridge.dev;
 
+	/* Do not abandon an in-flight hardware command on a userspace signal. */
 	ret = wait_event_timeout(dsi->irq_wait_queue,
 				 dsi->irq_data & irq_flag, jiffies);
 	if (ret == 0) {
