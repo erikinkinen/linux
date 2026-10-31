@@ -14,6 +14,7 @@
 #include <linux/soc/mediatek/mtk-mmsys.h>
 
 #include "mtk-mmsys.h"
+#include "mt6763-mmsys.h"
 #include "mt6768-mmsys.h"
 #include "mt6789-mmsys.h"
 #include "mt8167-mmsys.h"
@@ -37,6 +38,14 @@ static const struct mtk_mmsys_driver_data mt2712_mmsys_driver_data = {
 	.clk_driver = "clk-mt2712-mm",
 	.routes = mmsys_default_routing_table,
 	.num_routes = ARRAY_SIZE(mmsys_default_routing_table),
+};
+
+static const struct mtk_mmsys_driver_data mt6763_mmsys_driver_data = {
+	.clk_driver = "clk-mt6763-mm",
+	.routes = mmsys_mt6763_routing_table,
+	.num_routes = ARRAY_SIZE(mmsys_mt6763_routing_table),
+	.sw0_rst_offset = 0x140,
+	.num_resets = 64,
 };
 
 static const struct mtk_mmsys_driver_data mt6768_mmsys_driver_data = {
@@ -210,9 +219,10 @@ void mtk_mmsys_ddp_connect(struct device *dev,
 	int i;
 
 	for (i = 0; i < mmsys->data->num_routes; i++)
-		if (cur == routes[i].from_comp && next == routes[i].to_comp)
+		if (cur == routes[i].from_comp && next == routes[i].to_comp) {
 			mtk_mmsys_update_bits(mmsys, routes[i].addr, routes[i].mask,
 					      routes[i].val, NULL);
+		}
 
 	if (mmsys->data->vsync_len)
 		mtk_mmsys_update_bits(mmsys, MT8188_VDO1_MIXER_VSYNC_LEN, GENMASK(31, 0),
@@ -480,6 +490,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
 	{ .compatible = "mediatek,mt2701-mmsys", .data = &mt2701_mmsys_driver_data },
 	{ .compatible = "mediatek,mt2712-mmsys", .data = &mt2712_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6768-mmsys", .data = &mt6768_mmsys_driver_data },
+	{ .compatible = "mediatek,mt6763-mmsys", .data = &mt6763_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6789-mmsys", .data = &mt6789_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
