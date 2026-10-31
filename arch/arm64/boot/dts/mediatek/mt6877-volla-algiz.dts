@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Device Tree Source for Volla Phone Quintus (algiz)
+ *
+ * Copyright (C) 2026 Erik Inkinen
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+
+#include "mt6877.dtsi"
+
+/ {
+	model = "Volla Phone Quintus";
+	compatible = "volla,algiz", "daria,zahedan", "mediatek,mt6877";
+	chassis-type = "handset";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0>;
+	};
+
+	panel_vio: regulator-panel-vio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 107 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	panel_vsp: regulator-panel-vsp {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vsp";
+		regulator-min-microvolt = <5400000>;
+		regulator-max-microvolt = <5400000>;
+		gpio = <&pio 16 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	panel_vsn: regulator-panel-vsn {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vsn";
+		regulator-min-microvolt = <5400000>;
+		regulator-max-microvolt = <5400000>;
+		gpio = <&pio 35 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	reserved-memory {
+		ranges;
+		#address-cells = <2>;
+		#size-cells = <2>;
+
+		ramoops: ramoops@48090000 {
+			compatible = "ramoops";
+			reg = <0 0x48090000 0 0xe0000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x10000>;
+			max-reason = <5>;
+		};
+
+		/* 2 MiB for Arm Trusted Firmware. */
+		secmon@48c00000 {
+			reg = <0 0x48c00000 0 0x200000>;
+			no-map;
+		};
+	};
+};
+
+&ssusb {
+	vusb33-supply = <&mt6359_vusb_ldo_reg>;
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,force-vbus;
+
+	status = "okay";
+};
+
+&u3phy {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&ufshci {
+	vcc-supply = <&mt6359_vemc_1_ldo_reg>;
+	vccq2-supply = <&mt6359_vufs_ldo_reg>;
+
+	status = "okay";
+};
+
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0_pins>;
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	touchscreen@5d {
+		compatible = "goodix,gt9916";
+		reg = <0x5d>;
+		interrupt-parent = <&pio>;
+		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 15 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&mt6360_vtp>;
+		vddio-supply = <&mt6359_vio18>;
+		/* GT9916 reports coordinates at eight times the panel resolution. */
+		touchscreen-size-x = <8640>;
+		touchscreen-size-y = <19200>;
+	};
+};
+
+&i2c5 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c5_pins>;
+	clock-frequency = <400000>;
+
+	status = "okay";
+
+	pmic@34 {
+		compatible = "mediatek,mt6360";
+		reg = <0x34>;
+		interrupt-parent = <&pio>;
+		interrupts = <4 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "IRQB";
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		regulator {
+			compatible = "mediatek,mt6360-regulator";
+
+			mt6360_vtp: ldo2 {
+				regulator-name = "vtp";
+				regulator-min-microvolt = <2960000>;
+				regulator-max-microvolt = <2960000>;
+			};
+		};
+	};
+};
+
+&pwrap {
+	pmic: pmic {
+		compatible = "mediatek,mt6359";
+		interrupt-parent = <&pio>;
+		interrupts = <122 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+
+		keys {
+			compatible = "mediatek,mt6359-keys";
+
+			power {
+				linux,keycodes = <KEY_POWER>;
+				wakeup-source;
+			};
+
+			home {
+				linux,keycodes = <KEY_VOLUMEUP>;
+			};
+		};
+
+		regulators {
+			compatible = "mediatek,mt6359-regulator";
+
+			/* Rails required by firmware or early SoC blocks. */
+			buck_vs1 {
+				regulator-always-on;
+			};
+
+			buck_vgpu11 {
+				regulator-always-on;
+			};
+
+			buck_vpu {
+				regulator-always-on;
+			};
+
+			buck_vcore {
+				regulator-always-on;
+			};
+
+			buck_vs2 {
+				regulator-always-on;
+			};
+
+			ldo_vrf12 {
+				regulator-always-on;
+			};
+
+			ldo_vsram_proc2 {
+				regulator-always-on;
+			};
+
+			mt6359_vio18: ldo_vio18 {
+				regulator-always-on;
+			};
+
+			ldo_vaux18 {
+				regulator-always-on;
+			};
+
+			ldo_vxo22 {
+				regulator-always-on;
+			};
+
+			ldo_va12 {
+				regulator-always-on;
+			};
+
+			ldo_vbbck {
+				regulator-always-on;
+			};
+
+			ldo_vsram_proc1 {
+				regulator-always-on;
+			};
+
+			mt6359_vusb_ldo_reg: ldo_vusb {
+				regulator-name = "vusb";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+			};
+
+			mt6359_vemc_1_ldo_reg: ldo_vemc_1 {
+				regulator-name = "vemc_1";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-always-on;
+			};
+
+			mt6359_vufs_ldo_reg: ldo_vufs {
+				regulator-name = "vufs";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
+&keypad {
+	keypad,num-rows = <1>;
+	keypad,num-columns = <1>;
+	debounce-delay-ms = <32>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)>;
+
+	status = "okay";
+};
+
+&ovl0 {
+	status = "okay";
+};
+
+&rdma0 {
+	status = "okay";
+};
+
+&color0 {
+	status = "okay";
+};
+
+&ccorr0 {
+	status = "okay";
+};
+
+&ccorr1 {
+	status = "okay";
+};
+
+&aal0 {
+	status = "okay";
+};
+
+&gamma0 {
+	status = "okay";
+};
+
+&postmask0 {
+	status = "okay";
+};
+
+&dither0 {
+	status = "okay";
+};
+
+&dsc0 {
+	status = "okay";
+};
+
+&pio {
+	i2c0_pins: i2c0-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(64) | 1)>,
+				 <(MTK_PIN_NO(65) | 1)>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	i2c5_pins: i2c5-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(132) | 1)>,
+				 <(MTK_PIN_NO(133) | 1)>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	dsi_te_pins: dsi-te-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(39) | 1)>;
+		};
+	};
+};
+
+&dsi0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&dsi_te_pins>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel@0 {
+		compatible = "boe,rm692e5";
+		reg = <0>;
+		vio-supply = <&panel_vio>;
+		vsp-supply = <&panel_vsp>;
+		vsn-supply = <&panel_vsn>;
+		reset-gpios = <&pio 40 GPIO_ACTIVE_HIGH>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+};
+
+&dsi0_out {
+	remote-endpoint = <&panel_in>;
+};
