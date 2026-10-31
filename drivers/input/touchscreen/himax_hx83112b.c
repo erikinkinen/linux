@@ -22,6 +22,7 @@
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/regmap.h>
+#include <drm/drm_panel.h>
 
 #define HIMAX_MAX_POINTS		10
 
@@ -29,6 +30,7 @@
 #define HIMAX_AHB_ADDR_RDATA_BYTE_0		0x08
 #define HIMAX_AHB_ADDR_ACCESS_DIRECTION		0x0c
 #define HIMAX_AHB_ADDR_INCR4			0x0d
+#define HIMAX_AHB_ADDR_EVENT_BURST		0x11
 #define HIMAX_AHB_ADDR_CONTI			0x13
 #define HIMAX_AHB_ADDR_EVENT_STACK		0x30
 
@@ -73,6 +75,9 @@ struct himax_ts_data {
 	struct i2c_client *client;
 	struct regmap *regmap;
 	struct touchscreen_properties props;
+	struct drm_panel_follower follower;
+	bool follows_panel;
+	bool irq_enabled;
 };
 
 static const struct regmap_config himax_regmap_config = {
@@ -289,6 +294,37 @@ static int hx83100a_read_events(struct himax_ts_data *ts,
 	return himax_bus_read(ts, HX83100A_REG_FW_EVENT_STACK, event, length);
 };
 
+static int hx83112a_event_burst(struct himax_ts_data *ts, bool enable)
+{
+	u8 command[] = { HIMAX_AHB_ADDR_EVENT_BURST, enable };
+	int ret;
+
+	/* This control takes one byte, unlike the 32-bit AHB registers. */
+	ret = i2c_master_send(ts->client, command, sizeof(command));
+	if (ret < 0)
+		return ret;
+	if (ret != sizeof(command))
+		return -EIO;
+
+	return 0;
+}
+
+static int hx83112a_read_events(struct himax_ts_data *ts,
+				struct himax_event *event, size_t length)
+{
+	int ret, restore;
+
+	ret = hx83112a_event_burst(ts, false);
+	if (ret)
+		return ret;
+
+	ret = himax_read_events(ts, event, length);
+	/* Restore burst access even if the event read failed. */
+	restore = hx83112a_event_burst(ts, true);
+
+	return ret ? ret : restore;
+}
+
 static int himax_handle_input(struct himax_ts_data *ts)
 {
 	int error;
@@ -323,6 +359,46 @@ static irqreturn_t himax_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+static int himax_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct himax_ts_data *ts = container_of(follower, struct himax_ts_data,
+					      follower);
+	int error;
+
+	error = gpiod_direction_output(ts->gpiod_rst, 1);
+	if (error)
+		return error;
+	himax_reset(ts);
+	msleep(20);
+	if (ts->chip->check_id) {
+		error = ts->chip->check_id(ts);
+		if (error)
+			return dev_err_probe(&ts->client->dev, error,
+					     "panel-powered touchscreen ID check failed\n");
+	}
+	enable_irq(ts->client->irq);
+	ts->irq_enabled = true;
+	return 0;
+}
+
+static int himax_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct himax_ts_data *ts = container_of(follower, struct himax_ts_data,
+					      follower);
+
+	if (ts->irq_enabled) {
+		disable_irq(ts->client->irq);
+		ts->irq_enabled = false;
+	}
+	gpiod_set_value_cansleep(ts->gpiod_rst, 1);
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs himax_panel_follower_funcs = {
+	.panel_prepared = himax_panel_prepared,
+	.panel_unpreparing = himax_panel_unpreparing,
+};
+
 static int himax_probe(struct i2c_client *client)
 {
 	int error;
@@ -341,6 +417,7 @@ static int himax_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, ts);
 	ts->client = client;
 	ts->chip = i2c_get_match_data(client);
+	ts->follows_panel = drm_is_panel_follower(dev);
 
 	ts->regmap = devm_regmap_init_i2c(client, &himax_regmap_config);
 	error = PTR_ERR_OR_ZERO(ts->regmap);
@@ -349,16 +426,18 @@ static int himax_probe(struct i2c_client *client)
 		return error;
 	}
 
-	ts->gpiod_rst = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	ts->gpiod_rst = devm_gpiod_get(dev, "reset",
+				       ts->follows_panel ? GPIOD_ASIS : GPIOD_OUT_HIGH);
 	error = PTR_ERR_OR_ZERO(ts->gpiod_rst);
 	if (error) {
 		dev_err(dev, "Failed to get reset GPIO: %d\n", error);
 		return error;
 	}
 
-	himax_reset(ts);
+	if (!ts->follows_panel)
+		himax_reset(ts);
 
-	if (ts->chip->check_id) {
+	if (ts->chip->check_id && !ts->follows_panel) {
 		error = himax_check_product_id(ts);
 		if (error)
 			return error;
@@ -369,10 +448,17 @@ static int himax_probe(struct i2c_client *client)
 		return error;
 
 	error = devm_request_threaded_irq(dev, client->irq, NULL,
-					  himax_irq_handler, IRQF_ONESHOT,
+					  himax_irq_handler, IRQF_ONESHOT |
+					  (ts->follows_panel ?
+					   IRQF_NO_AUTOEN : 0),
 					  client->name, ts);
 	if (error)
 		return error;
+
+	if (ts->follows_panel) {
+		ts->follower.funcs = &himax_panel_follower_funcs;
+		return devm_drm_panel_add_follower(dev, &ts->follower);
+	}
 
 	return 0;
 }
@@ -381,6 +467,8 @@ static int himax_suspend(struct device *dev)
 {
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
 
+	if (ts->follows_panel)
+		return 0;
 	disable_irq(ts->client->irq);
 	return 0;
 }
@@ -389,6 +477,8 @@ static int himax_resume(struct device *dev)
 {
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
 
+	if (ts->follows_panel)
+		return 0;
 	enable_irq(ts->client->irq);
 	return 0;
 }
@@ -405,8 +495,15 @@ static const struct himax_chip hx83112b_chip = {
 	.read_events = himax_read_events,
 };
 
+static const struct himax_chip hx83112a_chip = {
+	.id = 0x83112a,
+	.check_id = himax_check_product_id,
+	.read_events = hx83112a_read_events,
+};
+
 static const struct i2c_device_id himax_ts_id[] = {
 	{ .name = "hx83100a", .driver_data = (kernel_ulong_t)&hx83100a_chip },
+	{ .name = "hx83112a", .driver_data = (kernel_ulong_t)&hx83112a_chip },
 	{ .name = "hx83112b", .driver_data = (kernel_ulong_t)&hx83112b_chip },
 	{ /* sentinel */ }
 };
@@ -415,6 +512,7 @@ MODULE_DEVICE_TABLE(i2c, himax_ts_id);
 #ifdef CONFIG_OF
 static const struct of_device_id himax_of_match[] = {
 	{ .compatible = "himax,hx83100a", .data = &hx83100a_chip },
+	{ .compatible = "himax,hx83112a", .data = &hx83112a_chip },
 	{ .compatible = "himax,hx83112b", .data = &hx83112b_chip },
 	{ /* sentinel */ }
 };
