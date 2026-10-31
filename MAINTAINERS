@@ -30802,6 +30802,7 @@ F:	drivers/cpuidle/cpuidle-mt6789.c
 F:	drivers/input/keyboard/mt6363-keys.c
 F:	drivers/interconnect/mediatek/mt6789.c
 F:	drivers/mfd/mtk-spmi-pmic.c
+F:	drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6763.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6763.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6789.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6877.c
