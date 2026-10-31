@@ -5,6 +5,15 @@
 menu "MediaTek SoC drivers"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
 
+config MTK_MT6763_SMP
+	bool "MediaTek MT6763 legacy firmware CPU power management"
+	depends on ARM64 && SMP && OF && HAVE_ARM_SMCCC
+	help
+	  Prepare CPU cluster power before PSCI CPU_ON and complete core power
+	  down after PSCI CPU_OFF on MT6763 firmware requiring the MediaTek
+	  SiP CPU power interface. The driver initializes before SMP bring-up.
+	  Enable this only for firmware exposing that additional SiP interface.
+
 config MTK_CMDQ
 	tristate "MediaTek CMDQ Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
