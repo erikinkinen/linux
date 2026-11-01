@@ -10,3 +10,5 @@ obj-$(CONFIG_MTK_MMSYS) += mtk-mmsys.o
 obj-$(CONFIG_MTK_MMSYS) += mtk-mutex.o
 obj-$(CONFIG_MTK_SVS) += mtk-svs.o
 obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
+obj-$(CONFIG_MTK_MT6763_SSPM) += mtk-mt6763-sspm.o
+mtk-mt6763-sspm-y := mt6763-sspm.o mt6763-sspm-suspend.o
