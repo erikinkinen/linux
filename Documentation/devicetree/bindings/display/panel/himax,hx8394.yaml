@@ -23,6 +23,7 @@ properties:
               - hannstar,hsd060bhw4
               - microchip,ac40t08a-mipi-panel
               - powkiddy,x55-panel
+              - volla,yggdrasilx-panel
               - waveshare,5.0-dsi-touch-a
               - waveshare,5.5-dsi-touch-a
           - const: himax,hx8394
@@ -45,15 +46,39 @@ properties:
   iovcc-supply:
     description: I/O voltage supply
 
+  vsp-supply:
+    description: Positive analog bias supply
+
+  vsn-supply:
+    description: Negative analog bias supply
+
 required:
   - compatible
   - reg
   - backlight
-  - vcc-supply
-  - iovcc-supply
+  - port
 
 allOf:
   - $ref: panel-common.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: volla,yggdrasilx-panel
+    then:
+      properties:
+        vcc-supply: false
+        iovcc-supply: false
+      required:
+        - vsp-supply
+        - vsn-supply
+    else:
+      properties:
+        vsp-supply: false
+        vsn-supply: false
+      required:
+        - vcc-supply
+        - iovcc-supply
   - if:
       not:
         properties:
