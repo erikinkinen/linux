@@ -155,8 +155,9 @@ static int mt6370_init_backlight_properties(struct mt6370_priv *priv,
 		val |= prop_val;
 	}
 
-	ret = regmap_update_bits(priv->regmap, MT6370_REG_BL_PWM,
-				 val, val);
+	/* Also clear inherited PWM dimming when the DT boolean is absent. */
+	mask = MT6370_BL_PWM_EN_MASK | val;
+	ret = regmap_update_bits(priv->regmap, MT6370_REG_BL_PWM, mask, val);
 	if (ret)
 		return ret;
 
