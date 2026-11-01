@@ -21,6 +21,7 @@ properties:
     enum:
       - mediatek,mt6735-pinctrl
       - mediatek,mt6735m-pinctrl
+      - mediatek,mt6763-pinctrl
       - mediatek,mt6765-pinctrl
       - mediatek,mt6768-pinctrl
       - mediatek,mt6779-pinctrl
@@ -66,6 +67,30 @@ required:
 
 allOf:
   - $ref: pinctrl.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6763-pinctrl
+    then:
+      properties:
+        reg:
+          minItems: 10
+          maxItems: 10
+
+        reg-names:
+          items:
+            - const: gpio
+            - const: iocfg_lt
+            - const: iocfg_lm
+            - const: iocfg_lb
+            - const: iocfg_bl
+            - const: iocfg_rb
+            - const: iocfg_rm
+            - const: iocfg_rt
+            - const: iocfg_tl
+            - const: eint
+
   - if:
       properties:
         compatible:
