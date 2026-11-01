@@ -69,8 +69,7 @@ struct hx8394 {
 	struct device *dev;
 	struct drm_panel panel;
 	struct gpio_desc *reset_gpio;
-	struct regulator *vcc;
-	struct regulator *iovcc;
+	struct regulator_bulk_data supplies[2];
 	enum drm_panel_orientation orientation;
 
 	const struct hx8394_panel_desc *desc;
@@ -82,6 +81,11 @@ struct hx8394_panel_desc {
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
 	void (*init_sequence)(struct mipi_dsi_multi_context *dsi_ctx);
+	const char * const *supply_names;
+	int (*prepare)(struct hx8394 *ctx);
+	int (*unprepare)(struct hx8394 *ctx);
+	void (*disable)(struct mipi_dsi_multi_context *dsi_ctx);
+	unsigned int display_on_delay_ms;
 };
 
 static inline struct hx8394 *panel_to_hx8394(struct drm_panel *panel)
@@ -860,12 +864,147 @@ static const struct hx8394_panel_desc waveshare_5_5_inch_a_desc = {
 	.init_sequence = waveshare_5_5_inch_a_init_sequence,
 };
 
+static int hx8394_enable_supplies(struct hx8394 *ctx)
+{
+	int ret;
+
+	ret = regulator_enable(ctx->supplies[0].consumer);
+	if (ret)
+		return ret;
+	ret = regulator_enable(ctx->supplies[1].consumer);
+	if (ret)
+		regulator_disable(ctx->supplies[0].consumer);
+	return ret;
+}
+
+static void yggdrasilx_init_sequence(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETEXTC, 0xff, 0x83, 0x94);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETPOWER,
+				     0x48, 0x15, 0x75, 0x09, 0x33, 0x24, 0x71, 0x71, 0x2c, 0x57);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETMIPI,
+				     0x63, 0x03, 0x68, 0x7b, 0xb2, 0xc0);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETDISP,
+				     0x00, 0x80, 0x87, 0x0c, 0x06, 0x22);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETCYC,
+				     0x10, 0x59, 0x10, 0x59, 0x10, 0x59, 0x01, 0x0c, 0x65, 0x35,
+		0x00, 0x3f, 0x10, 0x59, 0x10, 0x59, 0x10, 0x59, 0x01, 0x0c,
+		0x65, 0x3f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETGIP0,
+				     0x00, 0x00, 0x04, 0x04, 0x00, 0x00, 0x18, 0x18, 0x32, 0x10,
+		0x05, 0x00, 0x05, 0x32, 0x13, 0xc1, 0x00, 0x01, 0x32, 0x10,
+		0x08, 0x00, 0x00, 0x37, 0x03, 0x07, 0x07, 0x37, 0x05, 0x05,
+		0x37, 0x0c, 0x40, 0x00, 0x04, 0x16, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x04, 0x16);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETGIP1,
+				     0x21, 0x20, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x01, 0x00,
+		0x03, 0x02, 0x05, 0x04, 0x07, 0x06, 0x18, 0x18, 0x39, 0x39,
+		0x23, 0x22, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+		0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+		0x38, 0x38, 0x19, 0x19);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETGIP2,
+				     0x22, 0x23, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x06, 0x07,
+		0x04, 0x05, 0x02, 0x03, 0x00, 0x01, 0x19, 0x19, 0x39, 0x39,
+		0x20, 0x21, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+		0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
+		0x38, 0x38, 0x18, 0x18);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETGAMMA,
+				     0x00, 0x00, 0x03, 0x06, 0x06, 0x08, 0x09, 0x06, 0x0e, 0x19,
+		0x2a, 0x2a, 0x36, 0x4d, 0x59, 0x61, 0x76, 0x81, 0x82, 0x96,
+		0xaa, 0x55, 0x54, 0x58, 0x5d, 0x60, 0x67, 0x75, 0x7f,
+		0x00, 0x00, 0x03, 0x06, 0x06, 0x08, 0x09, 0x06, 0x0e, 0x19,
+		0x2a, 0x2a, 0x36, 0x4d, 0x57, 0x62, 0x76, 0x82, 0x82, 0x96,
+		0xaa, 0x55, 0x54, 0x58, 0x5d, 0x60, 0x67, 0x75, 0x7f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETREGBANK, 0x01);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETPOWER, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETREGBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETPANEL, 0x0b);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_UNKNOWN1, 0x1f, 0x31);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETVCOM, 0x9f, 0x9f);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_UNKNOWN3, 0x02);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_UNKNOWN2, 0xcd);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETREGBANK, 0x02);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETPOWER,
+				     0x00, 0x00, 0x00, 0x00, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETREGBANK, 0x00);
+	mipi_dsi_dcs_write_seq_multi(dsi_ctx, HX8394_CMD_SETOFFSET, 0x88);
+}
+
+static int yggdrasilx_prepare(struct hx8394 *ctx)
+{
+	int ret = hx8394_enable_supplies(ctx);
+
+	if (ret)
+		return ret;
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	msleep(120);
+	return 0;
+}
+
+static int yggdrasilx_unprepare(struct hx8394 *ctx)
+{
+	regulator_disable(ctx->supplies[1].consumer);
+	regulator_disable(ctx->supplies[0].consumer);
+	usleep_range(5000, 6000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(5000, 6000);
+	return 0;
+}
+
+static void yggdrasilx_disable(struct mipi_dsi_multi_context *dsi_ctx)
+{
+	mipi_dsi_dcs_set_display_off_multi(dsi_ctx);
+	mipi_dsi_msleep(dsi_ctx, 50);
+	mipi_dsi_dcs_enter_sleep_mode_multi(dsi_ctx);
+	mipi_dsi_msleep(dsi_ctx, 120);
+}
+
+static const struct drm_display_mode yggdrasilx_mode = {
+	.clock = 77080,
+	.hdisplay = 720,
+	.hsync_start = 720 + 30,
+	.hsync_end = 720 + 30 + 30,
+	.htotal = 720 + 30 + 30 + 30,
+	.vdisplay = 1560,
+	.vsync_start = 1560 + 10,
+	.vsync_end = 1560 + 10 + 4,
+	.vtotal = 1560 + 10 + 4 + 12,
+	.width_mm = 65,
+	.height_mm = 140,
+	.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
+};
+
+static const char * const yggdrasilx_supply_names[] = { "vsp", "vsn" };
+
+static const struct hx8394_panel_desc yggdrasilx_desc = {
+	.mode = &yggdrasilx_mode,
+	.lanes = 4,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
+		      MIPI_DSI_MODE_LPM,
+	.format = MIPI_DSI_FMT_RGB888,
+	.init_sequence = yggdrasilx_init_sequence,
+	.supply_names = yggdrasilx_supply_names,
+	.prepare = yggdrasilx_prepare,
+	.unprepare = yggdrasilx_unprepare,
+	.disable = yggdrasilx_disable,
+	.display_on_delay_ms = 20,
+};
+
 static int hx8394_disable(struct drm_panel *panel)
 {
 	struct hx8394 *ctx = panel_to_hx8394(panel);
 	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
 
+	if (ctx->desc->disable) {
+		ctx->desc->disable(&dsi_ctx);
+		return dsi_ctx.accum_err;
+	}
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 50); /* about 3 frames */
 
@@ -886,6 +1025,8 @@ static int hx8394_enable(struct drm_panel *panel)
 	mipi_dsi_msleep(&dsi_ctx, 120);
 
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (ctx->desc->display_on_delay_ms)
+		mipi_dsi_msleep(&dsi_ctx, ctx->desc->display_on_delay_ms);
 	if (dsi_ctx.accum_err)
 		hx8394_disable(panel);
 
@@ -896,10 +1037,12 @@ static int hx8394_unprepare(struct drm_panel *panel)
 {
 	struct hx8394 *ctx = panel_to_hx8394(panel);
 
+	if (ctx->desc->unprepare)
+		return ctx->desc->unprepare(ctx);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 
-	regulator_disable(ctx->iovcc);
-	regulator_disable(ctx->vcc);
+	regulator_disable(ctx->supplies[1].consumer);
+	regulator_disable(ctx->supplies[0].consumer);
 
 	return 0;
 }
@@ -909,15 +1052,18 @@ static int hx8394_prepare(struct drm_panel *panel)
 	struct hx8394 *ctx = panel_to_hx8394(panel);
 	int ret;
 
+	if (ctx->desc->prepare)
+		return ctx->desc->prepare(ctx);
+
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 
-	ret = regulator_enable(ctx->vcc);
+	ret = regulator_enable(ctx->supplies[0].consumer);
 	if (ret) {
 		dev_err(ctx->dev, "Failed to enable vcc supply: %d\n", ret);
 		return ret;
 	}
 
-	ret = regulator_enable(ctx->iovcc);
+	ret = regulator_enable(ctx->supplies[1].consumer);
 	if (ret) {
 		dev_err(ctx->dev, "Failed to enable iovcc supply: %d\n", ret);
 		goto disable_vcc;
@@ -931,7 +1077,7 @@ static int hx8394_prepare(struct drm_panel *panel)
 
 disable_vcc:
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	regulator_disable(ctx->vcc);
+	regulator_disable(ctx->supplies[0].consumer);
 	return ret;
 }
 
@@ -1007,15 +1153,13 @@ static int hx8394_probe(struct mipi_dsi_device *dsi)
 	dsi->format = ctx->desc->format;
 	dsi->lanes = ctx->desc->lanes;
 
-	ctx->vcc = devm_regulator_get(dev, "vcc");
-	if (IS_ERR(ctx->vcc))
-		return dev_err_probe(dev, PTR_ERR(ctx->vcc),
-				     "Failed to request vcc regulator\n");
-
-	ctx->iovcc = devm_regulator_get(dev, "iovcc");
-	if (IS_ERR(ctx->iovcc))
-		return dev_err_probe(dev, PTR_ERR(ctx->iovcc),
-				     "Failed to request iovcc regulator\n");
+	ctx->supplies[0].supply = ctx->desc->supply_names ?
+		ctx->desc->supply_names[0] : "vcc";
+	ctx->supplies[1].supply = ctx->desc->supply_names ?
+		ctx->desc->supply_names[1] : "iovcc";
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to request supplies\n");
 
 	ret = drm_panel_of_backlight(&ctx->panel);
 	if (ret)
@@ -1040,6 +1184,7 @@ static int hx8394_probe(struct mipi_dsi_device *dsi)
 }
 
 static const struct of_device_id hx8394_of_match[] = {
+	{ .compatible = "volla,yggdrasilx-panel", .data = &yggdrasilx_desc },
 	{ .compatible = "hannstar,hsd060bhw4", .data = &hsd060bhw4_desc },
 	{ .compatible = "huiling,hl055fhav028c", .data = &hl055fhav028c_desc },
 	{ .compatible = "powkiddy,x55-panel", .data = &powkiddy_x55_desc },
