@@ -10,9 +10,30 @@
 #include <linux/printk.h>
 #include <asm/smp_plat.h>
 
-#define MT6763_SIP_CLUSTER_DOWN 0xc2000215
-#define MT6763_SIP_CLUSTER_UP   0xc2000216
-#define MT6763_SIP_CORE_DOWN    0xc2000218
+struct mt6763_smp_data {
+	u32 cluster_down;
+	u32 cluster_up;
+	u32 core_down;
+};
+
+static const struct mt6763_smp_data mt6763_smp_v1 = {
+	.cluster_down = 0xc2000215,
+	.cluster_up = 0xc2000216,
+	.core_down = 0xc2000218,
+};
+
+static const struct mt6763_smp_data mt6763_smp_v2 = {
+	.cluster_down = 0xc2000210,
+	.cluster_up = 0xc2000211,
+	.core_down = 0xc2000212,
+};
+
+static const struct of_device_id mt6763_smp_match[] = {
+	{ .compatible = "mediatek,mt6763-smp", .data = &mt6763_smp_v1 },
+	{ .compatible = "mediatek,mt6763-smp-v2", .data = &mt6763_smp_v2 },
+	{ }
+};
+
 #define AP_PLL_CON3 0x00c
 #define AP_PLL_CON4 0x010
 #define ARMPLL_CON0(cluster) (0x200 + (cluster) * 0x10)
@@ -20,6 +41,7 @@
 #define ARMPLL_PWR(cluster)  (0x20c + (cluster) * 0x10)
 
 static void __iomem *apmixed;
+static const struct mt6763_smp_data *smp_data;
 static cpumask_t powered_cpus;
 static const u32 pll_sw_con3[] = { GENMASK(22, 19), BIT(16) | BIT(12) | BIT(8) | BIT(4) };
 static const u32 pll_sw_con4[] = { BIT(13), BIT(0) };
@@ -104,7 +126,7 @@ static int mt6763_cpu_prepare(unsigned int cpu)
 	mt6763_pll_enable(cluster);
 	mt6763_pll_hw_control(cluster, true);
 	pr_info("mt6763-smp: powering cluster %d before CPU%u\n", cluster, cpu);
-	return mt6763_sip_call(MT6763_SIP_CLUSTER_UP, cluster);
+	return mt6763_sip_call(smp_data->cluster_up, cluster);
 }
 
 static int mt6763_cpu_online(unsigned int cpu)
@@ -123,11 +145,11 @@ static int mt6763_cpu_dead(unsigned int cpu)
 		return 0;
 	if (cluster < 0)
 		return cluster;
-	ret = mt6763_sip_call(MT6763_SIP_CORE_DOWN,
+	ret = mt6763_sip_call(smp_data->core_down,
 			      cluster * 4 + (cpu_logical_map(cpu) & 0xff));
 	if (ret || mt6763_cluster_online(cluster))
 		return ret;
-	ret = mt6763_sip_call(MT6763_SIP_CLUSTER_DOWN, cluster);
+	ret = mt6763_sip_call(smp_data->cluster_down, cluster);
 	if (ret)
 		return ret;
 	mt6763_pll_hw_control(cluster, false);
@@ -143,15 +165,17 @@ static int mt6763_cpu_dead(unsigned int cpu)
 static int __init mt6763_smp_init(void)
 {
 	struct device_node *np, *clock_np;
+	const struct of_device_id *match;
 	int state, ret, cluster;
 
-	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6763-smp");
+	np = of_find_matching_node_and_match(NULL, mt6763_smp_match, &match);
 	if (!np)
 		return 0;
 	if (!of_device_is_available(np)) {
 		of_node_put(np);
 		return 0;
 	}
+	smp_data = match->data;
 	clock_np = of_parse_phandle(np, "mediatek,apmixedsys", 0);
 	of_node_put(np);
 	if (!clock_np)
