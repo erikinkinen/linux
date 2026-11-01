@@ -24,12 +24,20 @@ description: |
   firmware-ready response does not establish ABI compatibility. The generic
   compatible alone does not authorize suspend commands or vendor SMCs.
 
+  The suspend-v2 compatible describes the YggdrasilX Android 10 interface.
+  It retains SSPM commands 8/0/1/9 and CPU_SUSPEND state 0x01010005, but uses
+  SMC64 services 0xc2000220/0xc2000221/0xc2000222/0xc200022a. The populated
+  EMI topology selects the low-power firmware program; LPDDR3 with one
+  channel uses index 2 rather than the LPDDR4X two-channel index 0.
+
 properties:
   compatible:
     oneOf:
       - const: mediatek,mt6763-sspm
       - items:
-          - const: mediatek,mt6763-sspm-suspend-v1
+          - enum:
+              - mediatek,mt6763-sspm-suspend-v1
+              - mediatek,mt6763-sspm-suspend-v2
           - const: mediatek,mt6763-sspm
 
   reg:
@@ -78,7 +86,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt6763-sspm-suspend-v1
+            enum:
+              - mediatek,mt6763-sspm-suspend-v1
+              - mediatek,mt6763-sspm-suspend-v2
     then:
       required:
         - mediatek,spm
