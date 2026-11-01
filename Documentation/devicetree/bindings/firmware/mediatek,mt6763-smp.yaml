@@ -13,14 +13,18 @@ description: |
   Legacy MT6763 firmware requires the MediaTek SiP cluster power-up service
   before PSCI CPU_ON, and core/cluster power-down services after PSCI CPU_OFF.
   The CPU PLL control must also be transferred between software and hardware
-  ownership. This interface uses SMC64 IDs 0xc2000215 (cluster power-down),
-  0xc2000216 (cluster power-up), and 0xc2000218 (core power-down).
+  ownership. The original interface uses SMC64 IDs 0xc2000215 (cluster
+  power-down), 0xc2000216 (cluster power-up), and 0xc2000218 (core power-down).
+  The v2 interface instead uses 0xc2000210, 0xc2000211, and 0xc2000212,
+  respectively, as used by the Android 10 firmware on Volla Phone X.
   Describe this node only when the installed firmware implements this ABI;
   it is not required by a firmware implementation providing complete PSCI.
 
 properties:
   compatible:
-    const: mediatek,mt6763-smp
+    enum:
+      - mediatek,mt6763-smp
+      - mediatek,mt6763-smp-v2
 
   mediatek,apmixedsys:
     $ref: /schemas/types.yaml#/definitions/phandle
