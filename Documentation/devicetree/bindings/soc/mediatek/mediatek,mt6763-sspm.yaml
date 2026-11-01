@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6763-sspm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 SSPM suspend mailbox
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  The boot-firmware System Scenarios Power Manager uses mailbox 1 for
+  MCDI and system-suspend messages. The data and control registers form
+  one shared resource and must have a single host-side owner. Firmware
+  must already be initialized; this interface does not boot or reset SSPM.
+
+  The suspend-v1 compatible additionally describes the firmware interface
+  used by the verified Yggdrasil Android 9 firmware. It uses SSPM commands
+  8/0/1/9, SMC64 services 0xc200021a/0xc200021b/0xc200021c/0xc2000228 and
+  CPU_SUSPEND state 0x01010005. The version refers to this interface contract,
+  not the MediaTek SiP service version or an Android version number.
+  Describe it only when the installed firmware implements this ABI. A
+  firmware-ready response does not establish ABI compatibility. The generic
+  compatible alone does not authorize suspend commands or vendor SMCs.
+
+properties:
+  compatible:
+    oneOf:
+      - const: mediatek,mt6763-sspm
+      - items:
+          - const: mediatek,mt6763-sspm-suspend-v1
+          - const: mediatek,mt6763-sspm
+
+  reg:
+    items:
+      - description: Mailbox 1 data slots
+      - description: Mailbox 1 input and output doorbells
+
+  reg-names:
+    items:
+      - const: mbox1-data
+      - const: mbox1-control
+
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SPM register syscon used by the sleep interrupt interface
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: DVFSRC interface clock used by the boot-firmware sleep path
+
+  clock-names:
+    items:
+      - const: dvfsrc
+
+required:
+  - compatible
+  - reg
+  - reg-names
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6763-sspm-suspend-v1
+    then:
+      required:
+        - mediatek,spm
+        - interrupts
+        - clocks
+        - clock-names
+
+additionalProperties: false
+
+examples:
+  - |
+    system-controller@10460000 {
+        compatible = "mediatek,mt6763-sspm";
+        reg = <0x10460000 0x80>, <0x10461000 0x8>;
+        reg-names = "mbox1-data", "mbox1-control";
+    };
