@@ -46,6 +46,17 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: SPM register syscon used by the sleep interrupt interface
 
+  mediatek,emi:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: EMI controller describing the populated DRAM type and channels
+
+  external-buck-supply:
+    description: |
+      External CPU buck regulator, when fitted. Firmware must be informed
+      that this supply exists. The suspend client holds a provider reference
+      but does not program or enable the regulator. Omit this property on
+      boards using the internal PMIC buck.
+
   interrupts:
     maxItems: 1
 
@@ -71,6 +82,7 @@ allOf:
     then:
       required:
         - mediatek,spm
+        - mediatek,emi
         - interrupts
         - clocks
         - clock-names
