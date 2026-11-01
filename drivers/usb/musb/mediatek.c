@@ -10,9 +10,11 @@
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/suspend.h>
 #include <linux/usb/role.h>
 #include <linux/usb/usb_phy_generic.h>
 #include "musb_core.h"
@@ -50,6 +52,13 @@ struct mtk_glue {
 	struct clk_bulk_data clks[MTK_MUSB_CLKS_NUM];
 	enum usb_role role;
 	struct usb_role_switch *role_sw;
+	struct musb_platform_ops ops;
+	struct mutex phy_lock;	/* serializes PHY power and role transitions */
+	bool phy_powered;
+	bool phy_suspended;
+	u32 saved_l1intm;
+	u16 saved_txtogen;
+	u16 saved_rxtogen;
 };
 
 static int mtk_musb_clks_get(struct mtk_glue *glue)
@@ -63,11 +72,42 @@ static int mtk_musb_clks_get(struct mtk_glue *glue)
 	return devm_clk_bulk_get(dev, MTK_MUSB_CLKS_NUM, glue->clks);
 }
 
+/* Track this glue's reference, not the role-switch's initial NONE state. */
+static int mtk_musb_phy_power_on(struct mtk_glue *glue)
+{
+	int ret;
+
+	guard(mutex)(&glue->phy_lock);
+	if (glue->phy_powered)
+		return 0;
+	ret = phy_power_on(glue->phy);
+	if (!ret)
+		glue->phy_powered = true;
+	return ret;
+}
+
+static int mtk_musb_phy_power_off(struct mtk_glue *glue)
+{
+	int ret;
+
+	guard(mutex)(&glue->phy_lock);
+	if (!glue->phy_powered)
+		return 0;
+	ret = phy_power_off(glue->phy);
+	if (!ret)
+		glue->phy_powered = false;
+	return ret;
+}
+
 static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 {
 	struct musb *musb = glue->musb;
 	u8 devctl = readb(musb->mregs + MUSB_DEVCTL);
+	u8 old_devctl = devctl;
+	enum usb_otg_state old_state = musb->xceiv->otg->state;
+	enum phy_mode old_phy_mode = glue->phy_mode;
 	enum usb_role new_role;
+	int ret;
 
 	if (role == glue->role)
 		return 0;
@@ -77,8 +117,9 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		musb->xceiv->otg->state = OTG_STATE_A_WAIT_VRISE;
 		glue->phy_mode = PHY_MODE_USB_HOST;
 		new_role = USB_ROLE_HOST;
-		if (glue->role == USB_ROLE_NONE)
-			phy_power_on(glue->phy);
+		ret = mtk_musb_phy_power_on(glue);
+		if (ret)
+			goto restore_state;
 
 		devctl |= MUSB_DEVCTL_SESSION;
 		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
@@ -90,8 +131,9 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		new_role = USB_ROLE_DEVICE;
 		devctl &= ~MUSB_DEVCTL_SESSION;
 		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		if (glue->role == USB_ROLE_NONE)
-			phy_power_on(glue->phy);
+		ret = mtk_musb_phy_power_on(glue);
+		if (ret)
+			goto restore_state;
 
 		MUSB_DEV_MODE(musb);
 		break;
@@ -100,8 +142,9 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		new_role = USB_ROLE_NONE;
 		devctl &= ~MUSB_DEVCTL_SESSION;
 		musb_writeb(musb->mregs, MUSB_DEVCTL, devctl);
-		if (glue->role != USB_ROLE_NONE)
-			phy_power_off(glue->phy);
+		ret = mtk_musb_phy_power_off(glue);
+		if (ret)
+			goto restore_state;
 
 		break;
 	default:
@@ -113,6 +156,12 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 	phy_set_mode(glue->phy, glue->phy_mode);
 
 	return 0;
+
+restore_state:
+	musb_writeb(musb->mregs, MUSB_DEVCTL, old_devctl);
+	musb->xceiv->otg->state = old_state;
+	glue->phy_mode = old_phy_mode;
+	return ret;
 }
 
 static int musb_usb_role_sx_set(struct usb_role_switch *sw, enum usb_role role)
@@ -248,8 +297,7 @@ static int mtk_musb_set_mode(struct musb *musb, u8 mode)
 		return -EINVAL;
 	}
 
-	mtk_otg_switch_set(glue, new_role);
-	return 0;
+	return mtk_otg_switch_set(glue, new_role);
 }
 
 static int mtk_musb_init(struct musb *musb)
@@ -278,7 +326,7 @@ static int mtk_musb_init(struct musb *musb)
 	if (ret)
 		goto err_phy_init;
 
-	ret = phy_power_on(glue->phy);
+	ret = mtk_musb_phy_power_on(glue);
 	if (ret)
 		goto err_phy_power_on;
 
@@ -337,7 +385,7 @@ static int mtk_musb_exit(struct musb *musb)
 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
 
 	mtk_otg_switch_exit(glue);
-	phy_power_off(glue->phy);
+	mtk_musb_phy_power_off(glue);
 	phy_exit(glue->phy);
 	clk_bulk_disable_unprepare(MTK_MUSB_CLKS_NUM, glue->clks);
 
@@ -416,6 +464,7 @@ static int mtk_musb_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	glue->dev = dev;
+	mutex_init(&glue->phy_lock);
 	pdata = devm_kzalloc_obj(dev, *pdata);
 	if (!pdata)
 		return -ENOMEM;
@@ -430,7 +479,11 @@ static int mtk_musb_probe(struct platform_device *pdev)
 		return ret;
 
 	pdata->config = &mtk_musb_hdrc_config;
-	pdata->platform_ops = &mtk_musb_ops;
+	glue->ops = mtk_musb_ops;
+	/* Dropping SESSION on MT6763 loses the connected peripheral on resume. */
+	if (of_device_is_compatible(np, "mediatek,mt6763-musb"))
+		glue->ops.quirks |= MUSB_PRESERVE_SESSION;
+	pdata->platform_ops = &glue->ops;
 	pdata->mode = usb_get_dr_mode(dev);
 
 	if (IS_ENABLED(CONFIG_USB_MUSB_HOST))
@@ -523,6 +576,75 @@ static void mtk_musb_remove(struct platform_device *pdev)
 	platform_device_unregister(glue->musb_pdev);
 }
 
+static int mtk_musb_suspend(struct device *dev)
+{
+	struct mtk_glue *glue = dev_get_drvdata(dev);
+	struct musb *musb = glue->musb;
+	int ret;
+
+	/* s2idle preserves the PHY and its active USB session. */
+	if (!of_device_is_compatible(dev->of_node, "mediatek,mt6763-musb") ||
+	    is_host_active(musb) || !glue->phy_powered ||
+	    !pm_suspend_via_firmware())
+		return 0;
+
+	/* The child has already saved the generic MUSB context. */
+	glue->saved_l1intm = musb_readl(musb->mregs, USB_L1INTM);
+	glue->saved_txtogen = musb_readw(musb->mregs, MUSB_TXTOGEN);
+	glue->saved_rxtogen = musb_readw(musb->mregs, MUSB_RXTOGEN);
+	ret = mtk_musb_phy_power_off(glue);
+	if (ret)
+		return ret;
+	ret = phy_exit(glue->phy);
+	if (ret) {
+		if (mtk_musb_phy_power_on(glue))
+			dev_err(dev, "failed to restore PHY after suspend error\n");
+		return ret;
+	}
+	glue->phy_suspended = true;
+	dev_dbg(dev, "MT6763 firmware suspend: peripheral PHY quiesced\n");
+	return 0;
+}
+
+static int mtk_musb_resume(struct device *dev)
+{
+	struct mtk_glue *glue = dev_get_drvdata(dev);
+	struct musb *musb = glue->musb;
+	int ret;
+
+	if (!glue->phy_suspended)
+		return 0;
+	ret = phy_init(glue->phy);
+	if (ret)
+		return ret;
+	ret = mtk_musb_phy_power_on(glue);
+	if (ret)
+		goto exit_phy;
+	ret = phy_set_mode(glue->phy, glue->phy_mode);
+	if (ret)
+		goto power_off_phy;
+
+	/* Restore glue controls before the child restores its MUSB context. */
+	musb_writew(musb->mregs, MUSB_TXTOGEN, glue->saved_txtogen);
+	musb_writew(musb->mregs, MUSB_RXTOGEN, glue->saved_rxtogen);
+#if defined(CONFIG_USB_INVENTRA_DMA)
+	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+		    DMA_INTR_STATUS_MSK | DMA_INTR_UNMASK_SET_MSK);
+#endif
+	musb_writel(musb->mregs, USB_L1INTM, glue->saved_l1intm);
+	glue->phy_suspended = false;
+	dev_dbg(dev, "MT6763 firmware resume: PHY and glue context restored\n");
+	return 0;
+
+power_off_phy:
+	mtk_musb_phy_power_off(glue);
+exit_phy:
+	phy_exit(glue->phy);
+	return ret;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mtk_musb_pm_ops, mtk_musb_suspend, mtk_musb_resume);
+
 #ifdef CONFIG_OF
 static const struct of_device_id mtk_musb_match[] = {
 	{.compatible = "mediatek,mtk-musb",},
@@ -537,6 +659,7 @@ static struct platform_driver mtk_musb_driver = {
 	.driver = {
 		   .name = "musb-mtk",
 		   .of_match_table = of_match_ptr(mtk_musb_match),
+		   .pm = pm_sleep_ptr(&mtk_musb_pm_ops),
 	},
 };
 
