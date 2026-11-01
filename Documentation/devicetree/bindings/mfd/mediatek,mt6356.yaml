@@ -39,6 +39,9 @@ properties:
       ldo-vio18:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
+      ldo-vldo28:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
 
 required:
   - compatible
