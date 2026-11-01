@@ -311,6 +311,7 @@ static inline void mtk_cirq_syscore_init(void) {}
 
 static const struct of_device_id mtk_cirq_of_match[] = {
 	{ .compatible = "mediatek,mt2701-cirq", .data = &mtk_cirq_v1 },
+	{ .compatible = "mediatek,mt6763-cirq", .data = &mtk_cirq_v1 },
 	{ .compatible = "mediatek,mt6768-cirq", .data = &mt6768_cirq },
 	{ .compatible = "mediatek,mt8135-cirq", .data = &mtk_cirq_v1 },
 	{ .compatible = "mediatek,mt8173-cirq", .data = &mtk_cirq_v1 },
