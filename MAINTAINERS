@@ -30753,6 +30753,7 @@ F:	Documentation/devicetree/bindings/mfd/mediatek,mt6363-spmi.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6878-hwv.yaml
 F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt6789-pinctrl.yaml
 F:	Documentation/devicetree/bindings/regulator/mediatek,mt6369-vusb.yaml
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-sspm.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6768-chipid.yaml
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
