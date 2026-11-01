@@ -10,7 +10,7 @@
 
 / {
 	compatible = "mediatek,mt6763";
-	interrupt-parent = <&sysirq>;
+	interrupt-parent = <&cirq>;
 	#address-cells = <2>;
 	#size-cells = <2>;
 
@@ -550,6 +550,36 @@
 			interrupt-controller;
 			reg = <0 0xc000000 0 0x40000>,
 			      <0 0xc100000 0 0x200000>;
+		};
+
+		sspm: system-controller@10460000 {
+			compatible = "mediatek,mt6763-sspm";
+			reg = <0 0x10460000 0 0x80>, <0 0x10461000 0 0x8>;
+			reg-names = "mbox1-data", "mbox1-control";
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_DVFSRC_CG>;
+			clock-names = "dvfsrc";
+			mediatek,spm = <&scpsys>;
+			mediatek,emi = <&emi>;
+			interrupts = <GIC_SPI 177 IRQ_TYPE_LEVEL_LOW>;
+
+			status = "disabled";
+		};
+
+		emi: memory-controller@10219000 {
+			compatible = "mediatek,mt6763-emi";
+			reg = <0 0x10219000 0 0x1000>,
+			      <0 0x1022d000 0 0x1000>,
+			      <0 0x10235000 0 0x1000>;
+			reg-names = "emi", "channel0", "channel1";
+		};
+
+		cirq: interrupt-controller@10204000 {
+			compatible = "mediatek,mt6763-cirq", "mediatek,mtk-cirq";
+			reg = <0 0x10204000 0 0x400>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+			interrupt-parent = <&sysirq>;
+			mediatek,ext-irq-range = <72 279>;
 		};
 
 		sysirq: interrupt-controller@c530620 {
