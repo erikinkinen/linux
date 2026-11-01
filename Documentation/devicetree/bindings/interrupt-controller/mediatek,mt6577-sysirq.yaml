@@ -27,6 +27,7 @@ properties:
               - mediatek,mt6589-sysirq
               - mediatek,mt6592-sysirq
               - mediatek,mt6755-sysirq
+              - mediatek,mt6763-sysirq
               - mediatek,mt6765-sysirq
               - mediatek,mt6768-sysirq
               - mediatek,mt6779-sysirq
@@ -64,7 +65,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt6797-sysirq
+            enum:
+              - mediatek,mt6763-sysirq
+              - mediatek,mt6797-sysirq
     then:
       properties:
         reg:
