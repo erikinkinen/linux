@@ -98,4 +98,28 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_MT6763_SSPM
+	bool "MediaTek MT6763 boot-firmware SSPM handoff"
+	depends on ARM64 && ARCH_MEDIATEK
+	help
+	  Validate and reserve the SSPM suspend mailbox initialized by boot
+	  firmware. Suspend preparation/completion handshakes require an explicit
+	  firmware-ABI compatible in the device tree. The generic mailbox alone
+	  does not enable power-management commands or deep CPU suspend.
+	  Do not enable alongside another driver using mailbox 1, including
+	  downstream MCDI clients.
+
+config MTK_MT6763_SLEEP
+	bool "MT6763 legacy firmware suspend support"
+	depends on MTK_MT6763_SSPM && SUSPEND && CPU_IDLE && CPU_PM && ARM_PSCI_FW && REGULATOR
+	default y
+	help
+	  Replace its broken SYSTEM_SUSPEND with the vendor state5 CPU suspend
+	  sequence, SSPM preparation and a bounded periodic wake timer (600 seconds
+	  by default). This requires an explicit firmware-ABI description and
+	  supported DRAM topology from EMI. The v1 interface supports the
+	  LPDDR4X/two-channel program; v2 also supports LPDDR3/one-channel.
+	  An external buck, when fitted, must be described
+	  by its regulator supply. No regulator voltage or enable state is changed.
+
 endmenu
