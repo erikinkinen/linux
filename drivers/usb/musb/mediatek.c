@@ -61,6 +61,12 @@ struct mtk_glue {
 	u16 saved_rxtogen;
 };
 
+static bool mtk_musb_firmware_phy_context(struct device_node *np)
+{
+	return of_device_is_compatible(np, "mediatek,mt6763-musb") ||
+	       of_device_is_compatible(np, "mediatek,mt6768-musb");
+}
+
 static int mtk_musb_clks_get(struct mtk_glue *glue)
 {
 	struct device *dev = glue->dev;
@@ -480,8 +486,8 @@ static int mtk_musb_probe(struct platform_device *pdev)
 
 	pdata->config = &mtk_musb_hdrc_config;
 	glue->ops = mtk_musb_ops;
-	/* Dropping SESSION on MT6763 loses the connected peripheral on resume. */
-	if (of_device_is_compatible(np, "mediatek,mt6763-musb"))
+	/* These mobile integrations retain the peripheral session across sleep. */
+	if (mtk_musb_firmware_phy_context(np))
 		glue->ops.quirks |= MUSB_PRESERVE_SESSION;
 	pdata->platform_ops = &glue->ops;
 	pdata->mode = usb_get_dr_mode(dev);
@@ -583,7 +589,7 @@ static int mtk_musb_suspend(struct device *dev)
 	int ret;
 
 	/* s2idle preserves the PHY and its active USB session. */
-	if (!of_device_is_compatible(dev->of_node, "mediatek,mt6763-musb") ||
+	if (!mtk_musb_firmware_phy_context(dev->of_node) ||
 	    is_host_active(musb) || !glue->phy_powered ||
 	    !pm_suspend_via_firmware())
 		return 0;
@@ -602,7 +608,7 @@ static int mtk_musb_suspend(struct device *dev)
 		return ret;
 	}
 	glue->phy_suspended = true;
-	dev_dbg(dev, "MT6763 firmware suspend: peripheral PHY quiesced\n");
+	dev_dbg(dev, "firmware suspend: peripheral PHY quiesced\n");
 	return 0;
 }
 
@@ -633,7 +639,7 @@ static int mtk_musb_resume(struct device *dev)
 #endif
 	musb_writel(musb->mregs, USB_L1INTM, glue->saved_l1intm);
 	glue->phy_suspended = false;
-	dev_dbg(dev, "MT6763 firmware resume: PHY and glue context restored\n");
+	dev_dbg(dev, "firmware resume: PHY and glue context restored\n");
 	return 0;
 
 power_off_phy:
