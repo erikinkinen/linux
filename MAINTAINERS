@@ -30804,6 +30804,7 @@ F:	drivers/cpuidle/cpuidle-mt6789-protocol.h
 F:	drivers/cpuidle/cpuidle-mt6789.c
 F:	drivers/gpu/drm/panel/panel-synaptics-td4321.c
 F:	drivers/input/keyboard/mt6363-keys.c
+F:	drivers/input/touchscreen/omnivision-tcm.c
 F:	drivers/interconnect/mediatek/mt6789.c
 F:	drivers/mfd/mtk-spmi-pmic.c
 F:	drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6763.c

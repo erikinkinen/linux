@@ -1416,5 +1416,16 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
 
+config TOUCHSCREEN_OMNIVISION_TCM
+	tristate "OmniVision TCM I2C touchscreen"
+	depends on I2C
+	depends on DRM_PANEL || !DRM_PANEL
+	help
+	  Say Y here for an OmniVision touchscreen running TCM application
+	  firmware on an I2C bus. Firmware is supplied by the controller;
+	  this driver does not perform firmware flashing or host download.
+
+	  To compile this driver as a module, choose M here. The module will
+	  be called omnivision-tcm.
 
 endif
