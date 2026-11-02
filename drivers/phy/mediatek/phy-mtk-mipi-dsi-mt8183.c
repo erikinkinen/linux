@@ -76,12 +76,22 @@ static int mtk_mipi_tx_pll_enable(struct clk_hw *hw)
 
 	mtk_phy_set_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_PWR_ON);
 	mtk_phy_clear_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
-	udelay(1);
+	if (mipi_tx->driver_data->analog_settle_us)
+		usleep_range(mipi_tx->driver_data->analog_settle_us,
+			     mipi_tx->driver_data->analog_settle_us + 100);
+	else
+		udelay(1);
 	mtk_phy_clear_bits(base + MIPITX_PLL_PWR, AD_DSI_PLL_SDM_ISO_EN);
 	pcw = div_u64(((u64)mipi_tx->data_rate * txdiv) << 24, 26000000);
 	writel(pcw, base + MIPITX_PLL_CON0);
 	mtk_phy_update_field(base + MIPITX_PLL_CON1, RG_DSI_PLL_POSDIV, txdiv0);
+	if (mipi_tx->driver_data->analog_settle_us)
+		usleep_range(mipi_tx->driver_data->analog_settle_us,
+			     mipi_tx->driver_data->analog_settle_us + 100);
 	mtk_phy_set_bits(base + MIPITX_PLL_CON1, RG_DSI_PLL_EN);
+	if (mipi_tx->driver_data->analog_settle_us)
+		usleep_range(mipi_tx->driver_data->analog_settle_us,
+			     mipi_tx->driver_data->analog_settle_us + 100);
 
 	return 0;
 }
@@ -113,6 +123,15 @@ static const struct clk_ops mtk_mipi_tx_pll_ops = {
 	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
 };
 
+/* MT6768 analog settling can sleep, so perform its PLL setup in prepare. */
+static const struct clk_ops mt6768_mipi_tx_pll_ops = {
+	.prepare = mtk_mipi_tx_pll_enable,
+	.unprepare = mtk_mipi_tx_pll_disable,
+	.determine_rate = mtk_mipi_tx_pll_determine_rate,
+	.set_rate = mtk_mipi_tx_pll_set_rate,
+	.recalc_rate = mtk_mipi_tx_pll_recalc_rate,
+};
+
 static void mtk_mipi_tx_config_calibration_data(struct mtk_mipi_tx *mipi_tx)
 {
 	int i, j;
@@ -138,7 +157,11 @@ static void mtk_mipi_tx_power_on_signal(struct phy *phy)
 
 	/* BG_LPF_EN / BG_CORE_EN */
 	writel(RG_DSI_PAD_TIEL_SEL | RG_DSI_BG_CORE_EN, base + MIPITX_LANE_CON);
-	usleep_range(30, 100);
+	if (mipi_tx->driver_data->analog_settle_us)
+		usleep_range(mipi_tx->driver_data->analog_settle_us,
+			     mipi_tx->driver_data->analog_settle_us + 100);
+	else
+		usleep_range(30, 100);
 	writel(RG_DSI_BG_CORE_EN | RG_DSI_BG_LPF_EN, base + MIPITX_LANE_CON);
 
 	/* Switch OFF each Lane */
@@ -174,6 +197,13 @@ static void mtk_mipi_tx_power_off_signal(struct phy *phy)
 
 const struct mtk_mipitx_data mt8183_mipitx_data = {
 	.mipi_tx_clk_ops = &mtk_mipi_tx_pll_ops,
+	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
+	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
+};
+
+const struct mtk_mipitx_data mt6768_mipitx_data = {
+	.analog_settle_us = 1000,
+	.mipi_tx_clk_ops = &mt6768_mipi_tx_pll_ops,
 	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
 	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
 };
