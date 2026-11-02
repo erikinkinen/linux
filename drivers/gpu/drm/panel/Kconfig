@@ -224,6 +224,15 @@ config DRM_PANEL_LVDS
 	  handling of power supplies or control signals. It implements automatic
 	  backlight handling if the panel is attached to a backlight controller.
 
+config DRM_PANEL_SYNAPTICS_TD4321
+	tristate "Synaptics TD4321 1080x2340 panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	help
+	  Enable the four-lane AUO LCD panel with a Synaptics TD4321
+	  controller, as used in the Volla Phone 22. The panel requires an
+	  I/O supply, positive and negative bias regulators and an external
+	  backlight; those resources must be described in the device tree.
+
 config DRM_PANEL_HIMAX_HX8279
 	tristate "Himax HX8279-based panels"
 	depends on OF
