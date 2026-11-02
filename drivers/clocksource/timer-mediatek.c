@@ -271,7 +271,7 @@ static void mtk_gpt_suspend(struct clock_event_device *clk)
 	writel(0x3f, timer_of_base(to) + GPT_IRQ_ACK_REG);
 }
 
-static struct timer_of to = {
+static const struct timer_of mtk_timer_template = {
 	.flags = TIMER_OF_IRQ | TIMER_OF_BASE | TIMER_OF_CLOCK,
 
 	.clkevt = {
@@ -285,30 +285,30 @@ static struct timer_of to = {
 	},
 };
 
-static int mtk_syst_init(struct platform_device *pdev)
+static int mtk_syst_init(struct platform_device *pdev, struct timer_of *to)
 {
 	struct device_node *node = pdev->dev.of_node;
 	int ret;
 
-	to.clkevt.features = CLOCK_EVT_FEAT_DYNIRQ | CLOCK_EVT_FEAT_ONESHOT;
-	to.clkevt.set_state_shutdown = mtk_syst_clkevt_shutdown;
-	to.clkevt.set_state_oneshot = mtk_syst_clkevt_oneshot;
-	to.clkevt.tick_resume = mtk_syst_clkevt_resume;
-	to.clkevt.set_next_event = mtk_syst_clkevt_next_event;
-	to.of_irq.handler = mtk_syst_handler;
+	to->clkevt.features = CLOCK_EVT_FEAT_DYNIRQ | CLOCK_EVT_FEAT_ONESHOT;
+	to->clkevt.set_state_shutdown = mtk_syst_clkevt_shutdown;
+	to->clkevt.set_state_oneshot = mtk_syst_clkevt_oneshot;
+	to->clkevt.tick_resume = mtk_syst_clkevt_resume;
+	to->clkevt.set_next_event = mtk_syst_clkevt_next_event;
+	to->of_irq.handler = mtk_syst_handler;
 
-	ret = timer_of_init(node, &to);
+	ret = timer_of_init(node, to);
 	if (ret)
 		return ret;
 
-	clockevents_config_and_register(&to.clkevt, timer_of_rate(&to),
+	clockevents_config_and_register(&to->clkevt, timer_of_rate(to),
 					TIMER_SYNC_TICKS, 0xffffffff);
-	enable_irq(timer_of_irq(&to));
+	enable_irq(timer_of_irq(to));
 
 	return 0;
 }
 
-static int mtk_gpt_init(struct platform_device *pdev)
+static int mtk_gpt_init(struct platform_device *pdev, struct timer_of *to)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct clk *clk_bus;
@@ -316,24 +316,24 @@ static int mtk_gpt_init(struct platform_device *pdev)
 
 	clk_bus = devm_clk_get_optional_enabled(&pdev->dev, "bus");
 
-	to.clkevt.features = CLOCK_EVT_FEAT_PERIODIC | CLOCK_EVT_FEAT_ONESHOT;
-	to.clkevt.set_state_shutdown = mtk_gpt_clkevt_shutdown;
-	to.clkevt.set_state_periodic = mtk_gpt_clkevt_set_periodic;
-	to.clkevt.set_state_oneshot = mtk_gpt_clkevt_shutdown;
-	to.clkevt.tick_resume = mtk_gpt_clkevt_shutdown;
-	to.clkevt.set_next_event = mtk_gpt_clkevt_next_event;
-	to.clkevt.suspend = mtk_gpt_suspend;
-	to.clkevt.resume = mtk_gpt_resume;
-	to.of_irq.handler = mtk_gpt_interrupt;
+	to->clkevt.features = CLOCK_EVT_FEAT_PERIODIC | CLOCK_EVT_FEAT_ONESHOT;
+	to->clkevt.set_state_shutdown = mtk_gpt_clkevt_shutdown;
+	to->clkevt.set_state_periodic = mtk_gpt_clkevt_set_periodic;
+	to->clkevt.set_state_oneshot = mtk_gpt_clkevt_shutdown;
+	to->clkevt.tick_resume = mtk_gpt_clkevt_shutdown;
+	to->clkevt.set_next_event = mtk_gpt_clkevt_next_event;
+	to->clkevt.suspend = mtk_gpt_suspend;
+	to->clkevt.resume = mtk_gpt_resume;
+	to->of_irq.handler = mtk_gpt_interrupt;
 
-	ret = timer_of_init(node, &to);
+	ret = timer_of_init(node, to);
 	if (ret)
 		return ret;
 
 	/* Configure clock source */
-	mtk_gpt_setup(&to, TIMER_CLK_SRC, GPT_CTRL_OP_FREERUN);
-	clocksource_mmio_init(timer_of_base(&to) + GPT_CNT_REG(TIMER_CLK_SRC),
-			      node->name, timer_of_rate(&to), 300, 32,
+	mtk_gpt_setup(to, TIMER_CLK_SRC, GPT_CTRL_OP_FREERUN);
+	clocksource_mmio_init(timer_of_base(to) + GPT_CNT_REG(TIMER_CLK_SRC),
+			      node->name, timer_of_rate(to), 300, 32,
 			      clocksource_mmio_readl_up);
 
 	/*
@@ -345,33 +345,39 @@ static int mtk_gpt_init(struct platform_device *pdev)
 	    of_machine_is_compatible("mediatek,mt6580") ||
 	    of_machine_is_compatible("mediatek,mt6582") ||
 	    of_machine_is_compatible("mediatek,mt6592")) {
-		gpt_sched_reg = timer_of_base(&to) + GPT_CNT_REG(TIMER_CLK_SRC);
+		gpt_sched_reg = timer_of_base(to) + GPT_CNT_REG(TIMER_CLK_SRC);
 		sched_clock_register(mtk_gpt_read_sched_clock, 32,
-				     timer_of_rate(&to));
+				     timer_of_rate(to));
 	}
 
 	/* Configure clock event */
-	mtk_gpt_setup(&to, TIMER_CLK_EVT, GPT_CTRL_OP_REPEAT);
+	mtk_gpt_setup(to, TIMER_CLK_EVT, GPT_CTRL_OP_REPEAT);
 	/* Stop it so that nothing is pending when its irq is enabled */
-	mtk_gpt_clkevt_time_stop(&to, TIMER_CLK_EVT);
-	mtk_gpt_enable_irq(&to, TIMER_CLK_EVT);
-	clockevents_config_and_register(&to.clkevt, timer_of_rate(&to),
+	mtk_gpt_clkevt_time_stop(to, TIMER_CLK_EVT);
+	mtk_gpt_enable_irq(to, TIMER_CLK_EVT);
+	clockevents_config_and_register(&to->clkevt, timer_of_rate(to),
 					TIMER_SYNC_TICKS, 0xffffffff);
 
-	enable_irq(timer_of_irq(&to));
+	enable_irq(timer_of_irq(to));
 
 	return 0;
 }
 
 static int mtk_timer_probe(struct platform_device *pdev)
 {
-	int (*timer_init)(struct platform_device *pdev);
+	int (*timer_init)(struct platform_device *pdev, struct timer_of *to);
+	struct timer_of *to;
+
+	to = devm_kmemdup(&pdev->dev, &mtk_timer_template,
+			  sizeof(*to), GFP_KERNEL);
+	if (!to)
+		return -ENOMEM;
 
 	timer_init = of_device_get_match_data(&pdev->dev);
 	if (!timer_init)
 		return -ENODEV;
 
-	return timer_init(pdev);
+	return timer_init(pdev, to);
 }
 
 static const struct of_device_id mtk_timer_match_table[] = {
@@ -385,6 +391,7 @@ static struct platform_driver mtk_timer_driver = {
 	.driver = {
 		.name = "mediatek-timer",
 		.of_match_table = mtk_timer_match_table,
+		.suppress_bind_attrs = true,
 	},
 };
 module_platform_driver(mtk_timer_driver);
