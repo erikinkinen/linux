@@ -30761,6 +30761,7 @@ F:	Documentation/devicetree/bindings/firmware/mediatek,mt6763-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-suspend.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/ovti,tcm-i2c.yaml
 F:	Documentation/devicetree/bindings/memory-controllers/mediatek,mt6763-emi.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6356.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6363-spmi.yaml
