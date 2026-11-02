@@ -243,6 +243,15 @@ config DRM_PANEL_SYNAPTICS_TD4321
 	  I/O supply, positive and negative bias regulators and an external
 	  backlight; those resources must be described in the device tree.
 
+config DRM_PANEL_FOCALTECH_FT8720
+	tristate "FocalTech FT8720 1080x2340 panel (WIP)"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y here for the four-lane TCL LCD panel with a FocalTech FT8720
+	  controller. It requires an I/O supply, positive and negative bias
+	  regulators and an external backlight.
+	  This implementation has not yet been validated on hardware.
+
 config DRM_PANEL_HIMAX_HX8279
 	tristate "Himax HX8279-based panels"
 	depends on OF
