@@ -95,6 +95,17 @@ static void mtk_disp_pwm_disable_clks(struct mtk_disp_pwm *mdp)
 	clk_disable_unprepare(mdp->clk_main);
 }
 
+static void mtk_disp_pwm_commit(struct mtk_disp_pwm *mdp)
+{
+	if (!mdp->data->has_commit)
+		return;
+
+	mtk_disp_pwm_update_bits(mdp, mdp->data->commit,
+				 mdp->data->commit_mask, mdp->data->commit_mask);
+	mtk_disp_pwm_update_bits(mdp, mdp->data->commit,
+				 mdp->data->commit_mask, 0);
+}
+
 static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 			      const struct pwm_state *state)
 {
@@ -115,6 +126,7 @@ static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 
 		mtk_disp_pwm_update_bits(mdp, DISP_PWM_EN,
 					 mdp->data->enable_mask, 0x0);
+		mtk_disp_pwm_commit(mdp);
 		mtk_disp_pwm_disable_clks(mdp);
 
 		mdp->enabled = false;
@@ -174,17 +186,9 @@ static int mtk_disp_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 				 PWM_PERIOD_MASK | PWM_HIGH_WIDTH_MASK,
 				 value);
 
-	if (mdp->data->has_commit) {
-		mtk_disp_pwm_update_bits(mdp, mdp->data->commit,
-					 mdp->data->commit_mask,
-					 mdp->data->commit_mask);
-		mtk_disp_pwm_update_bits(mdp, mdp->data->commit,
-					 mdp->data->commit_mask,
-					 0x0);
-	}
-
 	mtk_disp_pwm_update_bits(mdp, DISP_PWM_EN, mdp->data->enable_mask,
 				 mdp->data->enable_mask);
+	mtk_disp_pwm_commit(mdp);
 	mdp->enabled = true;
 
 	return 0;
