@@ -14,6 +14,15 @@ config MTK_MT6763_SMP
 	  SiP CPU power interface. The driver initializes before SMP bring-up.
 	  Enable this only for firmware exposing that additional SiP interface.
 
+config MTK_MT6768_SMP
+	bool "MediaTek MT6768 legacy firmware CPU power management"
+	depends on ARM64 && SMP && OF && HAVE_ARM_SMCCC
+	help
+	  Complete core power-down after PSCI CPU_OFF on firmware requiring
+	  the additional MediaTek SiP CPU power interface. The CPU hotplug
+	  callbacks perform the firmware handshake after the core is stopped.
+	  Enable this only for firmware exposing that additional SiP interface.
+
 config MTK_CMDQ
 	tristate "MediaTek CMDQ Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
