@@ -91,6 +91,7 @@
 
 #define SMI_COMMON_INIT_REGS_NR		6
 #define SMI_LARB_PORT_NR_MAX		32
+#define SMI_LARB_NR_MAX			32
 
 #define MTK_SMI_FLAG_THRT_UPDATE	BIT(0)
 #define MTK_SMI_FLAG_SW_FLAG		BIT(1)
@@ -141,6 +142,7 @@ struct mtk_smi_larb_gen {
 	const u8			*clamp_port;
 	const char			*optional_clk_name;
 	bool				has_dual_gals;
+	unsigned int			num_larbs;
 };
 
 struct mtk_smi {
@@ -263,12 +265,19 @@ static int mtk_smi_larb_config_port_gen2_general(struct device *dev)
 {
 	struct mtk_smi_larb *larb = dev_get_drvdata(dev);
 	u32 reg, flags_general = larb->larb_gen->flags_general;
-	const u8 *larbostd = larb->larb_gen->ostd ? larb->larb_gen->ostd[larb->larbid] : NULL;
+	const u8 *larbostd;
 	struct arm_smccc_res res;
 	int i;
 
+	if (larb->larbid < 0 || larb->larbid >= SMI_LARB_NR_MAX)
+		return -EINVAL;
 	if (BIT(larb->larbid) & larb->larb_gen->larb_direct_to_common_mask)
 		return 0;
+
+	if (larb->larb_gen->num_larbs &&
+	    larb->larbid >= larb->larb_gen->num_larbs)
+		return -EINVAL;
+	larbostd = larb->larb_gen->ostd ? larb->larb_gen->ostd[larb->larbid] : NULL;
 
 	if (MTK_SMI_CAPS(flags_general, MTK_SMI_FLAG_THRT_UPDATE)) {
 		reg = readl_relaxed(larb->base + SMI_LARB_CMD_THRT_CON);
