@@ -71,6 +71,9 @@ struct mtk_ddp_comp_dev {
 static const struct of_device_id mtk_disp_generic_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt6768-disp-dither" },
 	{ .compatible = "mediatek,mt6768-disp-wdma" },
+	{ .compatible = "mediatek,mt6789-disp-dither" },
+	{ .compatible = "mediatek,mt6789-disp-dsc" },
+	{ .compatible = "mediatek,mt6789-disp-postmask" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mtk_disp_generic_driver_dt_match);
