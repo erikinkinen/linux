@@ -9,13 +9,27 @@
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/mt6397/core.h>
+#include <linux/mfd/mt6358/registers.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/reboot.h>
 #include <linux/rtc.h>
 #include <linux/mfd/mt6397/rtc.h>
+
+#define MT6358_RTC_PDN1_GPIO_USERS	GENMASK(12, 8)
+#define MT6358_RTC_CON_F32KOB		BIT(5)
+#define MT6358_RTC_BBPU_PWREN		BIT(0)
+#define MT6358_RTC_BBPU_CLR		BIT(1)
+#define MT6358_RTC_BBPU_RELOAD		BIT(5)
+#define MT6358_RTC_EOSC32_CK_PDN		BIT(2)
+#define MT6358_XO_EN32K_MAN		BIT(0)
+#define MT6358_SDN_DLY_ENB		BIT(10)
+#define MT6358_PWRHOLD			BIT(0)
+#define MT6358_TMA_KEY			0x9ca7
 
 static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 {
@@ -36,6 +50,129 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 			"failed to write WRTGR: %d\n", ret);
 
 	return ret;
+}
+
+static int mt6358_rtc_enable_sdn_delay(struct mt6397_rtc *rtc)
+{
+	int ret, lock_ret;
+
+	ret = regmap_write(rtc->regmap, MT6358_TOP_TMA_KEY, MT6358_TMA_KEY);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(rtc->regmap, MT6358_PSEQ_ELR11,
+				 MT6358_SDN_DLY_ENB, 0);
+	lock_ret = regmap_write(rtc->regmap, MT6358_TOP_TMA_KEY, 0);
+
+	return ret ?: lock_ret;
+}
+
+static int mt6358_rtc_power_off(struct mt6397_rtc *rtc)
+{
+	unsigned int val;
+	int ret;
+
+	lockdep_assert_held(&rtc->lock);
+
+	ret = regmap_write(rtc->regmap, MT6358_SCK_TOP_CKPDN_CON0_CLR,
+			   MT6358_RTC_EOSC32_CK_PDN);
+	if (ret)
+		return ret;
+
+	/* Keep the existing oscillator calibration window, and use RTC mode. */
+	ret = regmap_update_bits(rtc->regmap, MT6358_DCXO_CW02,
+				 MT6358_XO_EN32K_MAN, 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(rtc->regmap, MT6358_RTC_PDN1, &val);
+	if (ret)
+		return ret;
+	if (!(val & MT6358_RTC_PDN1_GPIO_USERS)) {
+		ret = regmap_update_bits(rtc->regmap, MT6358_RTC_CON,
+					 MT6358_RTC_CON_F32KOB,
+					 MT6358_RTC_CON_F32KOB);
+		if (ret)
+			return ret;
+		ret = mtk_rtc_write_trigger(rtc);
+		if (ret)
+			return ret;
+	}
+
+	ret = regmap_write(rtc->regmap, MT6358_RTC_BBPU,
+			   RTC_BBPU_KEY | MT6358_RTC_BBPU_CLR | MT6358_RTC_BBPU_PWREN);
+	if (ret)
+		return ret;
+	ret = regmap_write(rtc->regmap, MT6358_RTC_AL_MASK, RTC_AL_MASK_DOW);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(rtc->regmap, MT6358_RTC_BBPU, val,
+				       !(val & MT6358_RTC_BBPU_CLR),
+				       MTK_RTC_POLL_DELAY_US, 500000);
+	if (ret)
+		return ret;
+
+	ret = mt6358_rtc_enable_sdn_delay(rtc);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(rtc->regmap, MT6358_RTC_BBPU, &val);
+	if (ret)
+		return ret;
+	ret = regmap_write(rtc->regmap, MT6358_RTC_BBPU,
+			   val | RTC_BBPU_KEY | MT6358_RTC_BBPU_RELOAD);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		return ret;
+
+	return regmap_update_bits(rtc->regmap, MT6358_RG_PPCCTL0, MT6358_PWRHOLD, 0);
+}
+
+static int mt6358_rtc_power_off_prepare(struct sys_off_data *data)
+{
+	struct mt6397_rtc *rtc = data->cb_data;
+	int ret;
+
+	/* Share the alarm/nvmem transaction lock, including every WRTGR commit. */
+	mutex_lock(&rtc->lock);
+	ret = mt6358_rtc_power_off(rtc);
+	mutex_unlock(&rtc->lock);
+	if (ret)
+		dev_err(rtc->rtc_dev->dev.parent, "failed to power off PMIC: %d\n", ret);
+
+	return NOTIFY_DONE;
+}
+
+static int mt6358_rtc_register_power_off(struct platform_device *pdev,
+					 struct mt6397_rtc *rtc, unsigned int chip_id)
+{
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_POWER_RESET_MT6358) ||
+	    !device_property_read_bool(&pdev->dev, "system-power-controller"))
+		return 0;
+	if (chip_id != MT6358_CHIP_ID)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				     "unsupported PMIC power-off sequence\n");
+
+	/* A final non-sleeping system-off handler must remain available. */
+	if (!kernel_can_power_off())
+		return -EPROBE_DEFER;
+
+	ret = devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
+					    SYS_OFF_PRIO_DEFAULT,
+					    mt6358_rtc_power_off_prepare, rtc);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "failed to register power-off preparation\n");
+
+	return 0;
 }
 
 static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
@@ -382,7 +519,11 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 
 	nvmem_cfg.priv = rtc;
 
-	return devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
+	ret = devm_rtc_nvmem_register(rtc->rtc_dev, &nvmem_cfg);
+	if (ret)
+		return ret;
+
+	return mt6358_rtc_register_power_off(pdev, rtc, mt6397_chip->chip_id);
 }
 
 #ifdef CONFIG_PM_SLEEP
