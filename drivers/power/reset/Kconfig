@@ -208,6 +208,18 @@ config POWER_RESET_MT6323
 
 	  Say Y if you have a board where MT6323 could be found.
 
+config POWER_RESET_MT6358
+	bool "MediaTek MT6358 RTC power-off support"
+	depends on RTC_DRV_MT6397
+	help
+	  Allow the MT6397-family RTC driver to prepare the MT6358 PMIC for
+	  shutdown and release its power hold through the parent regmap.
+	  The board must mark the RTC as its system-power-controller and
+	  provide a final system-off handler, such as PSCI. PMIC transactions
+	  run in the sleepable power-off preparation phase.
+
+	  Say Y if you have a board where MT6358 could be found.
+
 config POWER_RESET_QNAP
 	bool "QNAP power-off driver"
 	depends on PLAT_ORION
