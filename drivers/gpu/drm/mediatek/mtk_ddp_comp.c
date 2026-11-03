@@ -7,6 +7,8 @@
  */
 
 #include <linux/clk.h>
+#include <linux/component.h>
+#include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
@@ -65,6 +67,18 @@ struct mtk_ddp_comp_dev {
 	void __iomem *regs;
 	struct cmdq_client_reg cmdq_reg;
 };
+
+static const struct of_device_id mtk_disp_generic_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6768-disp-dither" },
+	{ .compatible = "mediatek,mt6768-disp-wdma" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mtk_disp_generic_driver_dt_match);
+
+bool mtk_ddp_comp_has_generic_driver(struct device_node *node)
+{
+	return of_match_node(mtk_disp_generic_driver_dt_match, node);
+}
 
 void mtk_ddp_write(struct cmdq_pkt *cmdq_pkt, unsigned int value,
 		   struct cmdq_client_reg *cmdq_reg, void __iomem *regs,
@@ -679,7 +693,8 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 	    type == MTK_DISP_RDMA ||
 	    type == MTK_DPI ||
 	    type == MTK_DP_INTF ||
-	    type == MTK_DSI)
+	    type == MTK_DSI ||
+	    mtk_ddp_comp_has_generic_driver(node))
 		return 0;
 
 	priv = devm_kzalloc_obj(dev, *priv);
@@ -708,3 +723,60 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 
 	return 0;
 }
+
+static int mtk_disp_generic_bind(struct device *dev, struct device *master,
+				 void *data)
+{
+	return 0;
+}
+
+static const struct component_ops mtk_disp_generic_component_ops = {
+	.bind = mtk_disp_generic_bind,
+};
+
+static int mtk_disp_generic_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct mtk_ddp_comp_dev *priv;
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	int ret;
+#endif
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	priv->clk = devm_clk_get(dev, NULL);
+	if (IS_ERR(priv->clk))
+		return dev_err_probe(dev, PTR_ERR(priv->clk),
+				     "failed to get component clock\n");
+
+	priv->regs = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(priv->regs))
+		return dev_err_probe(dev, PTR_ERR(priv->regs),
+				     "failed to map component registers\n");
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	ret = cmdq_dev_get_client_reg(dev, &priv->cmdq_reg, 0);
+	if (ret)
+		dev_dbg(dev, "get mediatek,gce-client-reg fail!\n");
+#endif
+
+	platform_set_drvdata(pdev, priv);
+
+	return component_add(dev, &mtk_disp_generic_component_ops);
+}
+
+static void mtk_disp_generic_remove(struct platform_device *pdev)
+{
+	component_del(&pdev->dev, &mtk_disp_generic_component_ops);
+}
+
+struct platform_driver mtk_disp_generic_driver = {
+	.probe = mtk_disp_generic_probe,
+	.remove = mtk_disp_generic_remove,
+	.driver = {
+		.name = "mediatek-disp-generic",
+		.of_match_table = mtk_disp_generic_driver_dt_match,
+	},
+};
