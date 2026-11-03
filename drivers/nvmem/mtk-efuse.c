@@ -15,6 +15,7 @@
 
 struct mtk_efuse_pdata {
 	bool uses_post_processing;
+	bool has_socinfo;
 };
 
 struct mtk_efuse_priv {
@@ -102,7 +103,7 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 	struct nvmem_config econfig = {};
 	struct mtk_efuse_priv *priv;
 	const struct mtk_efuse_pdata *pdata;
-	struct platform_device *socinfo;
+	struct platform_device *socinfo = NULL;
 
 	priv = devm_kzalloc_obj(dev, *priv);
 	if (!priv)
@@ -126,10 +127,12 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 	if (IS_ERR(nvmem))
 		return PTR_ERR(nvmem);
 
-	socinfo = platform_device_register_data(&pdev->dev, "mtk-socinfo",
-						PLATFORM_DEVID_AUTO, NULL, 0);
-	if (IS_ERR(socinfo))
-		dev_info(dev, "MediaTek SoC Information will be unavailable\n");
+	if (pdata->has_socinfo) {
+		socinfo = platform_device_register_data(&pdev->dev, "mtk-socinfo",
+							PLATFORM_DEVID_AUTO, NULL, 0);
+		if (IS_ERR(socinfo))
+			dev_info(dev, "MediaTek SoC Information will be unavailable\n");
+	}
 
 	platform_set_drvdata(pdev, socinfo);
 	return 0;
@@ -137,13 +140,22 @@ static int mtk_efuse_probe(struct platform_device *pdev)
 
 static const struct mtk_efuse_pdata mtk_mt8186_efuse_pdata = {
 	.uses_post_processing = true,
+	.has_socinfo = true,
 };
 
 static const struct mtk_efuse_pdata mtk_efuse_pdata = {
 	.uses_post_processing = false,
+	.has_socinfo = true,
+};
+
+static const struct mtk_efuse_pdata mtk_mt6768_efuse_pdata = {
+	/* SoC identification is provided by the separate chip-ID block. */
+	.uses_post_processing = true,
+	.has_socinfo = false,
 };
 
 static const struct of_device_id mtk_efuse_of_match[] = {
+	{ .compatible = "mediatek,mt6768-efuse", .data = &mtk_mt6768_efuse_pdata },
 	{ .compatible = "mediatek,mt8173-efuse", .data = &mtk_efuse_pdata },
 	{ .compatible = "mediatek,mt8186-efuse", .data = &mtk_mt8186_efuse_pdata },
 	{ .compatible = "mediatek,efuse", .data = &mtk_efuse_pdata },
