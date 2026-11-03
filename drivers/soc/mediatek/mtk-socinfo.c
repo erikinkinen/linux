@@ -3,6 +3,7 @@
  * Copyright (c) 2023 MediaTek Inc.
  */
 #include <linux/kernel.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -43,6 +44,7 @@ struct socinfo_data {
 static const char *cell_names[MAX_CELLS] = {"socinfo-data1", "socinfo-data2"};
 
 static struct socinfo_data socinfo_data_table[] = {
+	MTK_SOCINFO_ENTRY("MT6768", "MT6769Z", "Helio G85", 0x00000707, 0x00008A00),
 	MTK_SOCINFO_ENTRY("MT8173", "MT8173V/AC", "MT8173", 0x6CA20004, 0x10000000),
 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000840),
 	MTK_SOCINFO_ENTRY("MT8183", "MT8183V/AZA", "Kompanio 500", 0x00010043, 0x00000940),
@@ -130,18 +132,31 @@ out:
 
 static int mtk_socinfo_get_socinfo_data(struct mtk_socinfo *mtk_socinfop)
 {
+	struct device *dev = mtk_socinfop->dev;
 	unsigned int i, j;
 	unsigned int num_cell_data = 0;
 	u32 cell_data[MAX_CELLS] = {0};
 	bool match_socinfo;
 	int match_socinfo_index = -1;
 
-	for (i = 0; i < MAX_CELLS; i++) {
-		cell_data[i] = mtk_socinfo_read_cell(mtk_socinfop->dev, cell_names[i]);
-		if (cell_data[i] != CELL_NOT_USED)
-			num_cell_data++;
-		else
-			break;
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6768-chipid")) {
+		void __iomem *base;
+
+		base = devm_platform_ioremap_resource(to_platform_device(dev), 0);
+		if (IS_ERR(base))
+			return PTR_ERR(base);
+		/* Hardware code and subcode are separate 32-bit ID registers. */
+		cell_data[0] = readl(base);
+		cell_data[1] = readl(base + sizeof(u32));
+		num_cell_data = 2;
+	} else {
+		for (i = 0; i < MAX_CELLS; i++) {
+			cell_data[i] = mtk_socinfo_read_cell(dev, cell_names[i]);
+			if (cell_data[i] != CELL_NOT_USED)
+				num_cell_data++;
+			else
+				break;
+		}
 	}
 
 	if (!num_cell_data)
@@ -202,11 +217,18 @@ static void mtk_socinfo_remove(struct platform_device *pdev)
 	soc_device_unregister(mtk_socinfop->soc_dev);
 }
 
+static const struct of_device_id mtk_socinfo_of_match[] = {
+	{ .compatible = "mediatek,mt6768-chipid" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mtk_socinfo_of_match);
+
 static struct platform_driver mtk_socinfo = {
 	.probe = mtk_socinfo_probe,
 	.remove = mtk_socinfo_remove,
 	.driver = {
 		.name = "mtk-socinfo",
+		.of_match_table = mtk_socinfo_of_match,
 	},
 };
 module_platform_driver(mtk_socinfo);
