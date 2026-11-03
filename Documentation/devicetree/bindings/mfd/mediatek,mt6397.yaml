@@ -89,6 +89,11 @@ properties:
           The 32 kHz clock the RTC drives out to other chips.
         const: 0
 
+      system-power-controller:
+        type: boolean
+        description:
+          The MT6358 RTC controls the PMIC shutdown sequence and power hold.
+
       nvmem-layout:
         $ref: /schemas/nvmem/layouts/nvmem-layout.yaml
         description:
@@ -100,6 +105,17 @@ properties:
 
     required:
       - compatible
+
+    allOf:
+      - if:
+          properties:
+            compatible:
+              not:
+                contains:
+                  const: mediatek,mt6358-rtc
+        then:
+          properties:
+            system-power-controller: false
 
   regulators:
     type: object
