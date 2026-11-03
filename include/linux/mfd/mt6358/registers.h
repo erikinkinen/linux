@@ -13,6 +13,8 @@
 #define MT6358_MISC_TOP_INT_CON0              0x188
 #define MT6358_MISC_TOP_INT_STATUS0           0x194
 #define MT6358_TOP_INT_STATUS0                0x19e
+#define MT6358_TOP_TMA_KEY                    0x3a8
+#define MT6358_SCK_TOP_CKPDN_CON0_CLR          0x51e
 #define MT6358_SCK_TOP_INT_CON0               0x52e
 #define MT6358_SCK_TOP_INT_STATUS0            0x53a
 #define MT6358_EOSC_CALI_CON0                 0x540
@@ -73,8 +75,11 @@
 #define MT6358_RTC_TC_YEA_SEC                 0x614
 #define MT6358_RTC_SEC_CK_PDN                 0x616
 #define MT6358_RTC_SEC_WRTGR                  0x618
+#define MT6358_DCXO_CW02                      0x790
 #define MT6358_PSC_TOP_INT_CON0               0x910
 #define MT6358_PSC_TOP_INT_STATUS0            0x91c
+#define MT6358_RG_PPCCTL0                     0xa08
+#define MT6358_PSEQ_ELR11                     0xa62
 #define MT6358_BM_TOP_INT_CON0                0xc32
 #define MT6358_BM_TOP_INT_CON1                0xc38
 #define MT6358_BM_TOP_INT_STATUS0             0xc4a

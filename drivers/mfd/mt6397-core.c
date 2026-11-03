@@ -39,7 +39,7 @@
 #define MT6331_RTC_SIZE		0x40
 
 #define MT6358_RTC_BASE		0x0588
-#define MT6358_RTC_SIZE		0x3c
+#define MT6358_RTC_SIZE		0x3e
 
 #define MT6397_RTC_BASE		0xe000
 #define MT6397_RTC_SIZE		0x3e
