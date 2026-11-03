@@ -997,6 +997,7 @@ static struct platform_driver clk_mt6763_drv = {
 	.driver = {
 		.name = "clk-mt6763",
 		.of_match_table = of_match_clk_mt6763,
+		.suppress_bind_attrs = true,
 	},
 };
 
