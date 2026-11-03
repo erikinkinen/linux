@@ -1443,6 +1443,11 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 
+		soc_data: chipid@8000000 {
+			compatible = "mediatek,mt6768-chipid";
+			reg = <0 0x08000000 0 0x10>;
+		};
+
 		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
 			reg = <0 0xc000000 0 0x40000>,
