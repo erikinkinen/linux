@@ -11,12 +11,29 @@ maintainers:
 
 allOf:
   - $ref: pwm.yaml#
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6789-pwm
+    then:
+      properties:
+        clocks:
+          items:
+            - description: Register bus clock
+            - description: Functional clock
+            - description: PWM1 clock
+            - description: PWM2 clock
+            - description: PWM3 clock
+        clock-names:
+          minItems: 5
+          maxItems: 5
 
 properties:
   compatible:
     oneOf:
       - enum:
           - mediatek,mt2712-pwm
+          - mediatek,mt6789-pwm
           - mediatek,mt6795-pwm
           - mediatek,mt6991-pwm
           - mediatek,mt7622-pwm
