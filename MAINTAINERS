@@ -17380,6 +17380,7 @@ L:	linux-pm@vger.kernel.org
 L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
+F:	drivers/cpuidle/cpuidle-mt6789*
 
 MEDIATEK IOMMU DRIVER
 M:	Yong Wu <yong.wu@mediatek.com>
@@ -30794,6 +30795,9 @@ F:	drivers/clk/mediatek/clk-mt6878-pericfg.c
 F:	drivers/clk/mediatek/clk-mt6878-top.c
 F:	drivers/clk/mediatek/clk-mt6878-vlp.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
+F:	drivers/cpuidle/cpuidle-mt6789-protocol.c
+F:	drivers/cpuidle/cpuidle-mt6789-protocol.h
+F:	drivers/cpuidle/cpuidle-mt6789.c
 F:	drivers/input/keyboard/mt6363-keys.c
 F:	drivers/mfd/mtk-spmi-pmic.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6763.c
