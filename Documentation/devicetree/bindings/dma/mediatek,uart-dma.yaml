@@ -47,6 +47,7 @@ properties:
           - const: mediatek,mt6985-uart-dma
       - enum:
           - mediatek,mt6577-uart-dma
+          - mediatek,mt6789-uart-dma
           - mediatek,mt6795-uart-dma
           - mediatek,mt6835-uart-dma
           - mediatek,mt6985-uart-dma
