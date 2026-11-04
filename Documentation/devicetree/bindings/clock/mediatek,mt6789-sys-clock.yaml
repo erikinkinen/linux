@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6789-sys-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6789 System Clock Controllers
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  APMIXEDSYS provides PLLs, TOPCKGEN provides clock muxes and dividers, and
+  INFRACFG_AO provides infrastructure clock gates, reset and bus protection.
+  MCUSYS provides clock selectors for the CPU clusters and their interconnect.
+
+properties:
+  compatible:
+    items:
+      - enum:
+          - mediatek,mt6789-apmixedsys
+          - mediatek,mt6789-infracfg_ao
+          - mediatek,mt6789-mcusys
+          - mediatek,mt6789-topckgen
+      - const: syscon
+
+  reg:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+  '#reset-cells':
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - '#clock-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6789-infracfg_ao
+    then:
+      required:
+        - '#reset-cells'
+    else:
+      properties:
+        '#reset-cells': false
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@10001000 {
+        compatible = "mediatek,mt6789-infracfg_ao", "syscon";
+        reg = <0x10001000 0x1000>;
+        #clock-cells = <1>;
+        #reset-cells = <1>;
+    };
