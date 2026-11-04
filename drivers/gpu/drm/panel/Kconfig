@@ -142,6 +142,16 @@ config DRM_PANEL_CHIPONE_ICNA35XX
 	  around the Chipone ICNA3512 and ICNA3520 display controllers,
 	  such as some Tianma panels used in AYN Odin2 Portal and Thor.
 
+config DRM_PANEL_CHIPONE_ICNL9911C
+	tristate "Chipone ICNL9911C panel driver"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	depends on GPIOLIB && REGULATOR
+	help
+	  Enable the Holitech 720x1560 DSI panel module fitted to the
+	  Volla Phone X23. It uses a Chipone ICNL9911C display controller.
+	  The panel's power supplies, reset GPIO and external backlight
+	  must be described by the board's device tree.
+
 config DRM_PANEL_CHIPWEALTH_CH13726A
 	tristate "CHIPWEALTH CH13726A-based DSI panel"
 	depends on OF
