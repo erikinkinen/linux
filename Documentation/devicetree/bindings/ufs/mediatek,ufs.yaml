@@ -13,6 +13,7 @@ maintainers:
 properties:
   compatible:
     enum:
+      - mediatek,mt6789-ufshci
       - mediatek,mt8183-ufshci
       - mediatek,mt8192-ufshci
       - mediatek,mt8195-ufshci
@@ -31,6 +32,18 @@ properties:
   reg:
     maxItems: 1
 
+  resets:
+    minItems: 3
+    maxItems: 4
+
+  reset-names:
+    minItems: 3
+    items:
+      - const: hci_rst
+      - const: unipro_rst
+      - const: crypto_rst
+      - const: mphy_rst
+
   vcc-supply: true
 
   mediatek,ufs-disable-mcq:
@@ -41,7 +54,6 @@ required:
   - compatible
   - clocks
   - clock-names
-  - phys
   - reg
   - vcc-supply
 
@@ -49,6 +61,16 @@ unevaluatedProperties: false
 
 allOf:
   - $ref: ufs-common.yaml
+
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: mediatek,mt6789-ufshci
+    then:
+      required:
+        - phys
 
   - if:
       properties:
@@ -71,12 +93,31 @@ allOf:
             - const: ufs_tx_symbol
             - const: ufs_mem_sub
     else:
-      properties:
-        clocks:
-          maxItems: 1
-        clock-names:
-          items:
-            - const: ufs
+      if:
+        properties:
+          compatible:
+            const: mediatek,mt6789-ufshci
+      then:
+        properties:
+          clocks:
+            minItems: 7
+            maxItems: 7
+          clock-names:
+            items:
+              - const: ufs
+              - const: ufs_mp
+              - const: unipro_tick
+              - const: unipro_sys
+              - const: ufs_aes
+              - const: ufsfde_ck
+              - const: ufs_ck
+      else:
+        properties:
+          clocks:
+            maxItems: 1
+          clock-names:
+            items:
+              - const: ufs
 
 examples:
   - |
