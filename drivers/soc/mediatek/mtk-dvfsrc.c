@@ -204,6 +204,9 @@ static const struct dvfsrc_opp *dvfsrc_get_current_opp(struct mtk_dvfsrc *dvfsrc
 {
 	u32 level = dvfsrc->dvd->get_current_level(dvfsrc);
 
+	if (level >= dvfsrc->curr_opps->num_opp)
+		return NULL;
+
 	return &dvfsrc->curr_opps->opps[level];
 }
 
@@ -234,7 +237,7 @@ static int dvfsrc_wait_for_vcore_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 	const struct dvfsrc_opp *curr;
 
 	return readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
-					 curr->vcore_opp >= level, STARTUP_TIME_US,
+					 curr && curr->vcore_opp >= level, STARTUP_TIME_US,
 					 DVFSRC_POLL_TIMEOUT_US);
 }
 
@@ -245,13 +248,13 @@ static int dvfsrc_wait_for_opp_level_v1(struct mtk_dvfsrc *dvfsrc, u32 level)
 
 	target = &dvfsrc->curr_opps->opps[level];
 	ret = readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
-					curr->dram_opp >= target->dram_opp &&
+					curr && curr->dram_opp >= target->dram_opp &&
 					curr->vcore_opp >= target->vcore_opp,
 					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
 			 "timeout! target OPP: %u, dram: %d, vcore: %d\n", level,
-			 curr->dram_opp, curr->vcore_opp);
+			 curr ? curr->dram_opp : -1, curr ? curr->vcore_opp : -1);
 		return ret;
 	}
 
@@ -265,12 +268,13 @@ static int dvfsrc_wait_for_opp_level_v2(struct mtk_dvfsrc *dvfsrc, u32 level)
 
 	target = &dvfsrc->curr_opps->opps[level];
 	ret = readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
-					curr->dram_opp >= target->dram_opp &&
+					curr && curr->dram_opp >= target->dram_opp &&
 					curr->vcore_opp >= target->vcore_opp,
 					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev,
-			 "timeout! target OPP: %u, dram: %d\n", level, curr->dram_opp);
+			 "timeout! target OPP: %u, dram: %d\n", level,
+			 curr ? curr->dram_opp : -1);
 		return ret;
 	}
 
@@ -531,11 +535,11 @@ static int dvfsrc_wait_for_opp_level_mt6768(struct mtk_dvfsrc *dvfsrc, u32 level
 
 	target = &dvfsrc->curr_opps->opps[level];
 	ret = readx_poll_timeout_atomic(dvfsrc_get_current_opp, dvfsrc, curr,
-					curr->dram_opp >= target->dram_opp,
+					curr && curr->dram_opp >= target->dram_opp,
 					STARTUP_TIME_US, DVFSRC_POLL_TIMEOUT_US);
 	if (ret < 0) {
 		dev_warn(dvfsrc->dev, "timeout! target OPP: %u, dram: %d\n",
-			 level, curr->dram_opp);
+			 level, curr ? curr->dram_opp : -1);
 		return ret;
 	}
 
@@ -658,6 +662,9 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
 	case MTK_DVFSRC_CMD_OPP:
 		if (!dvfsrc->dvd->set_opp_level)
 			return 0;
+
+		if (data >= dvfsrc->curr_opps->num_opp)
+			return -EINVAL;
 
 		dvfsrc->dvd->set_opp_level(dvfsrc, data);
 		break;
