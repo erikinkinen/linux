@@ -39,6 +39,7 @@ properties:
   compatible:
     enum:
       - mediatek,mt6768-emi
+      - mediatek,mt6789-emi
       - mediatek,mt8183-emi
       - mediatek,mt8195-emi
       - mediatek,mt8196-emi
