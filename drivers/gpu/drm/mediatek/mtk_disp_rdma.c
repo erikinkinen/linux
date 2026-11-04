@@ -20,6 +20,8 @@
 
 #define DISP_REG_RDMA_INT_ENABLE		0x0000
 #define DISP_REG_RDMA_INT_STATUS		0x0004
+#define DISP_REG_RDMA_SHADOW_UPDATE	0x00bc
+#define RDMA_BYPASS_SHADOW		BIT(1)
 #define RDMA_TARGET_LINE_INT				BIT(5)
 #define RDMA_FIFO_UNDERFLOW_INT				BIT(4)
 #define RDMA_EOF_ABNORMAL_INT				BIT(3)
@@ -70,6 +72,7 @@ static const u32 mt8173_formats[] = {
 
 struct mtk_disp_rdma_data {
 	unsigned int fifo_size;
+	bool bypass_shadow;
 	const u32 *formats;
 	size_t num_formats;
 };
@@ -172,6 +175,12 @@ void mtk_rdma_clk_disable(struct device *dev)
 
 void mtk_rdma_start(struct device *dev)
 {
+	struct mtk_disp_rdma *rdma = dev_get_drvdata(dev);
+
+	if (rdma->data->bypass_shadow)
+		rdma_update_bits(dev, DISP_REG_RDMA_SHADOW_UPDATE,
+				 RDMA_BYPASS_SHADOW, RDMA_BYPASS_SHADOW);
+
 	rdma_update_bits(dev, DISP_REG_RDMA_GLOBAL_CON, RDMA_ENGINE_EN,
 			 RDMA_ENGINE_EN);
 }
@@ -396,6 +405,7 @@ static const struct mtk_disp_rdma_data mt6768_rdma_driver_data = {
 };
 
 static const struct mtk_disp_rdma_data mt6789_rdma_driver_data = {
+	.bypass_shadow = true,
 	.fifo_size = SZ_32K + SZ_8K + SZ_4K + SZ_2K + SZ_1K +
 		     SZ_512 + SZ_256 + SZ_64 + SZ_32,
 	.formats = mt8173_formats,
