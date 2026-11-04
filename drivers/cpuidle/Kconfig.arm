@@ -14,6 +14,17 @@ config ARM_CPUIDLE
 	  initialized by calling the CPU operations init idle hook
 	  provided by architecture code.
 
+config ARM_MT6789_CPUIDLE
+	bool "MediaTek MT6789 LPM v1 CPU idle driver"
+	depends on ARM64 && ARCH_MEDIATEK && ARM_PSCI_FW && CPU_PM && PM_SLEEP
+	depends on OF_IRQ
+	select CPU_IDLE_MULTIPLE_DRIVERS
+	help
+	  Initialize the MT6789 LPM v1 firmware interface and register PC-mode
+	  CPU idle states after its retained interrupts and resource constraints
+	  are configured. Requires boot-initialized secure firmware and the
+	  native low-power controller described in device tree.
+
 config ARM_PSCI_CPUIDLE
 	bool "PSCI CPU idle Driver"
 	depends on ARM_PSCI_FW
