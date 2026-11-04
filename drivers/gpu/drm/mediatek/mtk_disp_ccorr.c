@@ -29,8 +29,12 @@
 #define DISP_CCORR_COEF_3			0x008C
 #define DISP_CCORR_COEF_4			0x0090
 
+#define DISP_CCORR_SHADOW				0x00a0
+#define CCORR_BYPASS_SHADOW			BIT(2)
+
 struct mtk_disp_ccorr_data {
 	u32 matrix_bits;
+	bool has_shadow_bypass;
 };
 
 struct mtk_disp_ccorr {
@@ -69,6 +73,10 @@ void mtk_ccorr_config(struct device *dev, unsigned int w,
 void mtk_ccorr_start(struct device *dev)
 {
 	struct mtk_disp_ccorr *ccorr = dev_get_drvdata(dev);
+
+	if (ccorr->data->has_shadow_bypass)
+		writel(readl(ccorr->regs + DISP_CCORR_SHADOW) | CCORR_BYPASS_SHADOW,
+		       ccorr->regs + DISP_CCORR_SHADOW);
 
 	writel(CCORR_EN, ccorr->regs + DISP_CCORR_EN);
 }
@@ -177,7 +185,14 @@ static const struct mtk_disp_ccorr_data mt8192_ccorr_driver_data = {
 	.matrix_bits = 11,
 };
 
+static const struct mtk_disp_ccorr_data mt6789_ccorr_driver_data = {
+	.matrix_bits = 11,
+	.has_shadow_bypass = true,
+};
+
 static const struct of_device_id mtk_disp_ccorr_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6789-disp-ccorr",
+	  .data = &mt6789_ccorr_driver_data },
 	{ .compatible = "mediatek,mt8183-disp-ccorr",
 	  .data = &mt8183_ccorr_driver_data},
 	{ .compatible = "mediatek,mt8192-disp-ccorr",
