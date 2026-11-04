@@ -20,6 +20,7 @@ properties:
       - enum:
           - mediatek,mt6572-gce
           - mediatek,mt6779-gce
+          - mediatek,mt6789-gce
           - mediatek,mt8173-gce
           - mediatek,mt8183-gce
           - mediatek,mt8186-gce
@@ -64,6 +65,29 @@ required:
   - clocks
 
 additionalProperties: false
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt6768-gce
+              - mediatek,mt6789-gce
+    then:
+      properties:
+        clocks:
+          minItems: 2
+        clock-names:
+          minItems: 2
+      required:
+        - clock-names
+    else:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names:
+          maxItems: 1
 
 examples:
   - |
