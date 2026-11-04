@@ -24,6 +24,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6768-dvfsrc
+          - mediatek,mt6789-dvfsrc
           - mediatek,mt6893-dvfsrc
           - mediatek,mt8183-dvfsrc
           - mediatek,mt8195-dvfsrc
@@ -50,6 +51,16 @@ properties:
 required:
   - compatible
   - reg
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6789-dvfsrc
+    then:
+      required:
+        - clocks
 
 additionalProperties: false
 
