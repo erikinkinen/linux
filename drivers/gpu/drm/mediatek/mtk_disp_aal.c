@@ -32,8 +32,12 @@
 #define DISP_AAL_LUT_BITS			10
 #define DISP_AAL_LUT_SIZE			512
 
+#define DISP_AAL_SHADOW_CTRL			0x00f0
+#define AAL_BYPASS_SHADOW				BIT(0)
+
 struct mtk_disp_aal_data {
 	bool has_gamma;
+	bool has_shadow_bypass;
 };
 
  /**
@@ -138,6 +142,10 @@ void mtk_aal_start(struct device *dev)
 {
 	struct mtk_disp_aal *aal = dev_get_drvdata(dev);
 
+	if (aal->data && aal->data->has_shadow_bypass)
+		writel(readl(aal->regs + DISP_AAL_SHADOW_CTRL) | AAL_BYPASS_SHADOW,
+		       aal->regs + DISP_AAL_SHADOW_CTRL);
+
 	writel(AAL_EN, aal->regs + DISP_AAL_EN);
 }
 
@@ -209,7 +217,12 @@ static const struct mtk_disp_aal_data mt8173_aal_driver_data = {
 	.has_gamma = true,
 };
 
+static const struct mtk_disp_aal_data mt6789_aal_driver_data = {
+	.has_shadow_bypass = true,
+};
+
 static const struct of_device_id mtk_disp_aal_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6789-disp-aal", .data = &mt6789_aal_driver_data },
 	{ .compatible = "mediatek,mt8173-disp-aal", .data = &mt8173_aal_driver_data },
 	{ .compatible = "mediatek,mt8183-disp-aal" },
 	{ /* sentinel */ }
