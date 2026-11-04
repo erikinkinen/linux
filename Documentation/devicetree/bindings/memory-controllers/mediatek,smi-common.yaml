@@ -50,6 +50,8 @@ properties:
           - mediatek,mt6763-smi-common
           - mediatek,mt6768-smi-common
           - mediatek,mt6779-smi-common
+          - mediatek,mt6789-smi-common
+          - mediatek,mt6789-smi-sub-common
           - mediatek,mt6795-smi-common
           - mediatek,mt6797-smi-common
           - mediatek,mt6893-smi-common
@@ -130,6 +132,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6789-smi-sub-common
               - mediatek,mt8188-smi-sub-common
               - mediatek,mt8189-smi-sub-common
               - mediatek,mt8195-smi-sub-common
@@ -139,12 +142,30 @@ allOf:
       properties:
         clocks:
           minItems: 3
-          maxItems: 3
+          maxItems: 4
         clock-names:
+          minItems: 3
           items:
             - const: apb
             - const: smi
             - const: gals0
+            - const: gals1
+      if:
+        properties:
+          compatible:
+            const: mediatek,mt6789-smi-sub-common
+      then:
+        properties:
+          clocks:
+            minItems: 4
+          clock-names:
+            minItems: 4
+      else:
+        properties:
+          clocks:
+            maxItems: 3
+          clock-names:
+            maxItems: 3
     else:
       properties:
         mediatek,smi: false
@@ -156,6 +177,7 @@ allOf:
             - mediatek,mt6768-smi-common
             - mediatek,mt6763-smi-common
             - mediatek,mt6779-smi-common
+            - mediatek,mt6789-smi-common
             - mediatek,mt8183-smi-common
             - mediatek,mt8186-smi-common
             - mediatek,mt8192-smi-common
