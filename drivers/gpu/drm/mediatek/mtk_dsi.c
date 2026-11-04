@@ -52,6 +52,7 @@
 #define DSI_RESET			BIT(0)
 #define DSI_EN				BIT(1)
 #define DPHY_RESET			BIT(2)
+#define DSI_CM_WAIT_FIFO_FULL_EN		BIT(27)
 
 #define DSI_MODE_CTRL		0x14
 #define MODE				(3)
@@ -176,6 +177,7 @@
 	((type) == MIPI_DSI_RX_DCS_LONG_READ_RESPONSE))
 
 struct mtk_phy_timing {
+	u32 cont_det;
 	u32 lpx;
 	u32 da_hs_prepare;
 	u32 da_hs_zero;
@@ -195,16 +197,24 @@ struct mtk_phy_timing {
 };
 
 struct phy;
+struct mtk_dsi;
 
 struct mtk_dsi_driver_data {
+	void (*calculate_phy_timing)(u32 rate_mhz, struct mtk_phy_timing *timing);
+	void (*config_vdo_timing)(struct mtk_dsi *dsi);
+	enum drm_mode_status (*validate_mode)(struct mtk_dsi *dsi,
+					      const struct drm_display_mode *mode);
 	bool hs_clock_on_video_start;
 	bool controller_ulps;
+	bool defer_phy_power_on;
 	bool ack_cmd_irq_while_busy;
 	bool has_relay_clk;
 	const u32 reg_cmdq_off;
 	const u32 reg_vm_cmd_off;
 	const u32 reg_shadow_dbg_off;
 	bool has_shadow_ctl;
+	bool shadow_bypass_only;
+	bool wait_fifo_full;
 	bool has_size_ctl;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
@@ -237,6 +247,7 @@ struct mtk_dsi {
 	int refcount;
 	bool enabled;
 	bool lanes_ready;
+	bool phy_powered;
 	u32 irq_data;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
@@ -257,6 +268,34 @@ static void mtk_dsi_mask(struct mtk_dsi *dsi, u32 offset, u32 mask, u32 data)
 	u32 temp = readl(dsi->regs + offset);
 
 	writel((temp & ~mask) | (data & mask), dsi->regs + offset);
+}
+
+static void mt6789_dsi_phy_timing(u32 rate_mhz, struct mtk_phy_timing *timing)
+{
+	u32 ui = max(1000 / rate_mhz, 1U);
+	u32 cycle_ns = 8000 / rate_mhz;
+	u32 prepare, zero;
+
+	/* MT6789 byte-clock timing counts, including controller constraints. */
+	timing->lpx = 75 / cycle_ns + 1;
+	prepare = (64 + 5 * ui) / cycle_ns + 1;
+	zero = (200 + 10 * ui) / cycle_ns;
+	timing->da_hs_zero = zero > prepare ? zero - prepare : zero;
+	timing->da_hs_trail = max(9 * ui / cycle_ns, (80 + 5 * ui) / cycle_ns);
+	timing->ta_go = 4 * timing->lpx;
+	timing->ta_sure = 3 * timing->lpx / 2;
+	timing->ta_get = 5 * timing->lpx;
+	timing->da_hs_exit = (125 / cycle_ns + 1) | 1;
+	timing->clk_hs_prepare = 64 / cycle_ns;
+	zero = 350 / cycle_ns;
+	timing->clk_hs_zero = zero > timing->clk_hs_prepare ?
+		zero - timing->clk_hs_prepare : zero;
+	timing->clk_hs_trail = 80 / cycle_ns;
+	timing->clk_hs_exit = 125 / cycle_ns + 1;
+	timing->clk_hs_post = (90 + 52 * ui) / cycle_ns;
+	timing->cont_det = 3;
+	timing->lpx = ALIGN(timing->lpx, 2);
+	timing->da_hs_prepare = max(ALIGN(prepare, 2), 6U);
 }
 
 static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
@@ -281,6 +320,9 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 	timing->clk_hs_trail = timing->clk_hs_prepare;
 	timing->clk_hs_zero = timing->clk_hs_trail * 4;
 	timing->clk_hs_exit = 2 * timing->clk_hs_trail;
+	timing->cont_det = 0;
+	if (dsi->driver_data->calculate_phy_timing)
+		dsi->driver_data->calculate_phy_timing(data_rate_mhz, timing);
 
 	timcon0 = FIELD_PREP(LPX, timing->lpx) |
 		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
@@ -292,7 +334,8 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 		  FIELD_PREP(TA_GET, timing->ta_get) |
 		  FIELD_PREP(DA_HS_EXIT, timing->da_hs_exit);
 
-	timcon2 = FIELD_PREP(DA_HS_SYNC, 1) |
+	timcon2 = FIELD_PREP(CONT_DET, timing->cont_det) |
+		  FIELD_PREP(DA_HS_SYNC, 1) |
 		  FIELD_PREP(CLK_ZERO, timing->clk_hs_zero) |
 		  FIELD_PREP(CLK_TRAIL, timing->clk_hs_trail);
 
@@ -309,6 +352,9 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 static void mtk_dsi_enable(struct mtk_dsi *dsi)
 {
 	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_EN, DSI_EN);
+	if (dsi->driver_data->wait_fifo_full)
+		mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_CM_WAIT_FIFO_FULL_EN,
+			     DSI_CM_WAIT_FIFO_FULL_EN);
 }
 
 static void mtk_dsi_disable(struct mtk_dsi *dsi)
@@ -581,6 +627,54 @@ static void mtk_dsi_config_vdo_timing_per_line_lp(struct mtk_dsi *dsi)
 	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
 }
 
+static enum drm_mode_status
+mt6789_dsi_mode_valid(struct mtk_dsi *dsi, const struct drm_display_mode *mode)
+{
+	u32 bpp = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3;
+	u32 hsa, hbp, hfp;
+
+	if (mode->hsync_start < mode->hdisplay ||
+	    mode->hsync_end < mode->hsync_start ||
+	    mode->htotal < mode->hsync_end)
+		return MODE_H_ILLEGAL;
+
+	hsa = (mode->hsync_end - mode->hsync_start) * bpp;
+	hbp = (mode->htotal - mode->hsync_end) * bpp;
+	hfp = (mode->hsync_start - mode->hdisplay) * bpp;
+
+	/* Blanking packets must accommodate their headers and checksums. */
+	if (hfp < 12)
+		return MODE_H_ILLEGAL;
+	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
+		if (hsa < 10 || hbp < 10)
+			return MODE_H_ILLEGAL;
+	} else if (hsa < 4 || hbp + hsa < 10) {
+		return MODE_H_ILLEGAL;
+	}
+
+	return MODE_OK;
+}
+
+static void mt6789_dsi_config_vdo_timing(struct mtk_dsi *dsi)
+{
+	struct videomode *vm = &dsi->vm;
+	u32 bpp = dsi->format == MIPI_DSI_FMT_RGB565 ? 2 : 3;
+	u32 hsa, hbp, hfp;
+
+	/* Hardware consumes video blanking packets in four-byte units. */
+	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) {
+		hsa = vm->hsync_len * bpp - 10;
+		hbp = vm->hback_porch * bpp - 10;
+	} else {
+		hsa = vm->hsync_len * bpp - 4;
+		hbp = (vm->hback_porch + vm->hsync_len) * bpp - 10;
+	}
+	hfp = vm->hfront_porch * bpp - 12;
+	writel(ALIGN(hsa, 4), dsi->regs + DSI_HSA_WC);
+	writel(ALIGN(hbp, 4), dsi->regs + DSI_HBP_WC);
+	writel(ALIGN(hfp, 4), dsi->regs + DSI_HFP_WC);
+}
+
 static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 {
 	struct videomode *vm = &dsi->vm;
@@ -595,7 +689,9 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 			FIELD_PREP(DSI_WIDTH, vm->hactive),
 			dsi->regs + DSI_SIZE_CON);
 
-	if (dsi->driver_data->support_per_frame_lp)
+	if (dsi->driver_data->config_vdo_timing)
+		dsi->driver_data->config_vdo_timing(dsi);
+	else if (dsi->driver_data->support_per_frame_lp)
 		mtk_dsi_config_vdo_timing_per_frame_lp(dsi);
 	else
 		mtk_dsi_config_vdo_timing_per_line_lp(dsi);
@@ -757,7 +853,7 @@ static s32 mtk_dsi_switch_to_cmd_mode(struct mtk_dsi *dsi, u8 irq_flag, u32 t)
 
 static int mtk_dsi_controller_ulps_exit(struct mtk_dsi *dsi)
 {
-	u32 status, wakeup;
+	u32 status = 0, wakeup;
 	int ret;
 
 	/* Each wake-up period unit is 1024 byte-clock cycles; exceed 1 ms. */
@@ -766,15 +862,25 @@ static int mtk_dsi_controller_ulps_exit(struct mtk_dsi *dsi)
 	writel(~(u32)SLEEPOUT_DONE, dsi->regs + DSI_INTSTA);
 	mtk_dsi_mask(dsi, DSI_MODE_CTRL, SLEEP_MODE, SLEEP_MODE);
 	mtk_dsi_mask(dsi, DSI_TIME_CON0, GENMASK(15, 0), wakeup);
+	if (dsi->driver_data->defer_phy_power_on) {
+		/* Transfer the prepared PLL reference to the PHY at lane handoff. */
+		ret = phy_power_on(dsi->phy);
+		if (ret)
+			goto cleanup;
+		dsi->phy_powered = true;
+		clk_disable_unprepare(dsi->hs_clk);
+	}
 	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, 0);
 	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, SLEEPOUT_START);
 	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, status,
 				 status & SLEEPOUT_DONE, 10, 100000);
+cleanup:
 	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, 0);
 	mtk_dsi_mask(dsi, DSI_MODE_CTRL, SLEEP_MODE, 0);
+	mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LANE_ULPM_AS_L0, 0);
 	writel(~(u32)SLEEPOUT_DONE, dsi->regs + DSI_INTSTA);
 	if (ret)
-		dev_err(dsi->host.dev, "DSI ULPS exit timed out: %#x\n", status);
+		dev_err(dsi->host.dev, "DSI ULPS exit failed: %d, status %#x\n", ret, status);
 	return ret;
 }
 
@@ -820,7 +926,17 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 		goto err_refcount;
 	}
 
-	ret = phy_power_on(dsi->phy);
+	/* Timing must follow the rate selected by the PHY clock provider. */
+	dsi->data_rate = clk_get_rate(dsi->hs_clk);
+
+	if (dsi->driver_data->defer_phy_power_on) {
+		/* Keep software lane ownership until the controller is configured. */
+		ret = clk_prepare_enable(dsi->hs_clk);
+	} else {
+		ret = phy_power_on(dsi->phy);
+		if (!ret)
+			dsi->phy_powered = true;
+	}
 	if (ret)
 		goto err_refcount;
 
@@ -840,7 +956,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 
 	mtk_dsi_enable(dsi);
-	if (dsi->driver_data->controller_ulps) {
+	if (dsi->driver_data->controller_ulps &&
+	    !dsi->driver_data->defer_phy_power_on) {
 		mtk_dsi_rxtx_control(dsi);
 		mtk_dsi_reset_dphy(dsi);
 		ret = mtk_dsi_controller_ulps_exit(dsi);
@@ -849,7 +966,8 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 
 	if (dsi->driver_data->has_shadow_ctl)
-		writel(FORCE_COMMIT | BYPASS_SHADOW,
+		writel(BYPASS_SHADOW |
+		       (dsi->driver_data->shadow_bypass_only ? 0 : FORCE_COMMIT),
 		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
 
 	mtk_dsi_reset_engine(dsi);
@@ -868,6 +986,16 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
 	mtk_dsi_set_interrupt_enable(dsi);
+	if (dsi->driver_data->defer_phy_power_on) {
+		/* Sleep-out uses the newly programmed byte-clock timing. */
+		mtk_dsi_rxtx_control(dsi);
+		mtk_dsi_reset_dphy(dsi);
+		ret = mtk_dsi_controller_ulps_exit(dsi);
+		if (ret)
+			goto err_disable_digital_clk;
+		mtk_dsi_reset_engine(dsi);
+		mtk_dsi_set_cmd_mode(dsi);
+	}
 
 	return 0;
 err_disable_digital_clk:
@@ -878,7 +1006,12 @@ err_disable_relay_clk:
 err_disable_engine_clk:
 	clk_disable_unprepare(dsi->engine_clk);
 err_phy_power_off:
-	phy_power_off(dsi->phy);
+	if (dsi->phy_powered) {
+		phy_power_off(dsi->phy);
+		dsi->phy_powered = false;
+	} else if (dsi->driver_data->defer_phy_power_on) {
+		clk_disable_unprepare(dsi->hs_clk);
+	}
 err_refcount:
 	dsi->refcount--;
 	return ret;
@@ -939,6 +1072,7 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	clk_disable_unprepare(dsi->relay_clk);
 
 	phy_power_off(dsi->phy);
+	dsi->phy_powered = false;
 
 	dsi->lanes_ready = false;
 }
@@ -1045,6 +1179,9 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 
 	if (mode->clock * bpp / dsi->lanes > 1500000)
 		return MODE_CLOCK_HIGH;
+
+	if (dsi->driver_data->validate_mode)
+		return dsi->driver_data->validate_mode(dsi, mode);
 
 	return MODE_OK;
 }
@@ -1471,10 +1608,21 @@ static const struct mtk_dsi_driver_data mt6768_dsi_driver_data = {
 };
 
 static const struct mtk_dsi_driver_data mt6789_dsi_driver_data = {
+	.calculate_phy_timing = mt6789_dsi_phy_timing,
+	.config_vdo_timing = mt6789_dsi_config_vdo_timing,
+	.validate_mode = mt6789_dsi_mode_valid,
+	.controller_ulps = true,
+	.defer_phy_power_on = true,
+	.hs_clock_on_video_start = true,
+	.wait_fifo_full = true,
+	.shadow_bypass_only = true,
+	.ack_cmd_irq_while_busy = true,
 	.reg_cmdq_off = 0xd00,
-	.has_shadow_ctl = false,
+	.reg_vm_cmd_off = 0x200,
+	.reg_shadow_dbg_off = 0x190,
+	.has_shadow_ctl = true,
 	.has_size_ctl = true,
-	.support_per_frame_lp = true,
+	.cmdq_long_packet_ctl = true,
 };
 
 static const struct mtk_dsi_driver_data mt8173_dsi_driver_data = {
