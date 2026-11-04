@@ -199,6 +199,20 @@ config TOUCHSCREEN_CHIPONE_ICN8318
 	  To compile this driver as a module, choose M here: the
 	  module will be called chipone_icn8318.
 
+config TOUCHSCREEN_CHIPONE_ICNL9911C
+	tristate "Chipone ICNL9911C SPI touchscreen"
+	depends on SPI && GPIOLIB
+	depends on DRM_PANEL || !DRM_PANEL
+	select CRC32
+	select FW_LOADER
+	help
+	  Support the normal-firmware SPI interface of Chipone ICNL9911C
+	  touch controllers, with recovery through a board-specific firmware
+	  image loaded into SRAM and optional display-panel power following.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called chipone_icnl9911c.
+
 config TOUCHSCREEN_CHIPONE_ICN8505
 	tristate "chipone icn8505 touchscreen controller"
 	depends on I2C && ACPI

@@ -6460,6 +6460,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/input/touchscreen/chipone,icnl9911c.yaml
+F:	drivers/input/touchscreen/chipone_icnl9911c.c
 
 CHROME HARDWARE PLATFORM SUPPORT
 M:	Benson Leung <bleung@chromium.org>
@@ -30820,6 +30821,7 @@ F:	drivers/cpuidle/cpuidle-mt6789.c
 F:	drivers/gpu/drm/panel/panel-chipone-icnl9911c.c
 F:	drivers/gpu/drm/panel/panel-synaptics-td4321.c
 F:	drivers/input/keyboard/mt6363-keys.c
+F:	drivers/input/touchscreen/chipone_icnl9911c.c
 F:	drivers/input/touchscreen/omnivision-tcm.c
 F:	drivers/interconnect/mediatek/mt6789.c
 F:	drivers/mfd/mtk-spmi-pmic.c
