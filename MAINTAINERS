@@ -22577,6 +22577,7 @@ L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
 F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt65xx-pinctrl.yaml
 F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt6779-pinctrl.yaml
+F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt6789-pinctrl.yaml
 F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt7622-pinctrl.yaml
 F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt8183-pinctrl.yaml
 F:	drivers/pinctrl/mediatek/
@@ -30746,6 +30747,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-infracfg.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mdpsys.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
+F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt6789-pinctrl.yaml
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
 F:	drivers/clk/mediatek/clk-mt6763.c
 F:	drivers/clk/mediatek/clk-mt6789-apmixed.c

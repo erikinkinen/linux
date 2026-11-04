@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/pinctrl/mediatek,mt6789-pinctrl.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6789 pin controller
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The MT6789 pin controller provides mux and configuration controls for 188
+  GPIO pins, six IO configuration banks, and an external interrupt controller.
+
+allOf:
+  - $ref: pinctrl.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6789-pinctrl
+
+  reg:
+    items:
+      - description: GPIO registers
+      - description: Right bottom IO configuration
+      - description: Bottom middle IO configuration
+      - description: Bottom right IO configuration
+      - description: Left middle IO configuration
+      - description: Bottom left IO configuration
+      - description: Right top IO configuration
+      - description: External interrupt registers
+
+  reg-names:
+    items:
+      - const: base
+      - const: rb
+      - const: bm
+      - const: br
+      - const: lm
+      - const: bl
+      - const: rt
+      - const: eint
+
+  gpio-controller: true
+
+  '#gpio-cells':
+    const: 2
+
+  gpio-ranges:
+    maxItems: 1
+
+  gpio-line-names: true
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 2
+
+  interrupts:
+    maxItems: 1
+
+patternProperties:
+  '-pins$':
+    type: object
+    additionalProperties: false
+
+    patternProperties:
+      '^pins':
+        type: object
+        $ref: pincfg-node.yaml#
+        additionalProperties: false
+
+        properties:
+          pinmux:
+            $ref: /schemas/types.yaml#/definitions/uint32-array
+            description:
+              Pin number and mux function encoded by the constants in
+              dt-bindings/pinctrl/mediatek,mt6789-pinfunc.h.
+            minItems: 1
+            maxItems: 188
+
+          drive-strength:
+            enum: [2, 4, 6, 8, 10, 12, 14, 16]
+
+          bias-pull-up:
+            description:
+              Enable pull-up. PUPD/R0/R1 pins may specify 100 through 103
+              using MTK_PUPD_SET_R1R0 constants; RSEL pins may specify 200
+              through 207 using MTK_PULL_SET_RSEL constants.
+            oneOf:
+              - type: boolean
+              - enum: [100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207]
+
+          bias-pull-down:
+            description:
+              Enable pull-down, with the same optional PUPD/R0/R1 or RSEL
+              selector encoding as bias-pull-up.
+            oneOf:
+              - type: boolean
+              - enum: [100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207]
+
+          bias-disable: true
+          input-enable: true
+          input-disable: true
+          input-schmitt-enable: true
+          input-schmitt-disable: true
+          output-high: true
+          output-low: true
+
+        required:
+          - pinmux
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - gpio-controller
+  - '#gpio-cells'
+  - gpio-ranges
+  - interrupt-controller
+  - '#interrupt-cells'
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/pinctrl/mediatek,mt6789-pinfunc.h>
+
+    pio: pinctrl@10005000 {
+        compatible = "mediatek,mt6789-pinctrl";
+        reg = <0x10005000 0x1000>,
+              <0x11c30000 0x1000>,
+              <0x11d10000 0x1000>,
+              <0x11d40000 0x1000>,
+              <0x11e20000 0x1000>,
+              <0x11e60000 0x1000>,
+              <0x11ea0000 0x1000>,
+              <0x1000b000 0x1000>;
+        reg-names = "base", "rb", "bm", "br", "lm", "bl", "rt", "eint";
+        gpio-controller;
+        #gpio-cells = <2>;
+        gpio-ranges = <&pio 0 0 188>;
+        interrupt-controller;
+        #interrupt-cells = <2>;
+        interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>;
+
+        gpio-pins {
+            pins {
+                pinmux = <PINMUX_GPIO0__FUNC_GPIO0>;
+                output-low;
+            };
+        };
+    };
