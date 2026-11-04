@@ -90,6 +90,7 @@
 #define	OVL_CON_HORZ_FLIP	BIT(10)
 
 #define OVL_COLOR_ALPHA		GENMASK(31, 24)
+#define OVL_BYPASS_SHADOW		BIT(22)
 
 static inline bool is_10bit_rgb(u32 fmt)
 {
@@ -151,6 +152,7 @@ struct mtk_disp_ovl_data {
 	unsigned int layer_nr;
 	bool fmt_rgb565_is_0;
 	bool smi_id_en;
+	bool bypass_shadow;
 	bool quiesce_at_probe;
 	bool poll_reset;
 	u32 datapath_mask;
@@ -285,7 +287,8 @@ void mtk_ovl_start(struct device *dev)
 		reg |= ovl->data->datapath_value;
 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
 	}
-	writel_relaxed(0x1, ovl->regs + DISP_REG_OVL_EN);
+	writel_relaxed(BIT(0) | (ovl->data->bypass_shadow ? OVL_BYPASS_SHADOW : 0),
+		       ovl->regs + DISP_REG_OVL_EN);
 }
 
 void mtk_ovl_stop(struct device *dev)
@@ -795,6 +798,34 @@ static const struct mtk_disp_ovl_data mt8183_ovl_2l_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
 
+static const struct mtk_disp_ovl_data mt6789_ovl_driver_data = {
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 4,
+	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
+	.bypass_shadow = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
+static const struct mtk_disp_ovl_data mt6789_ovl_2l_driver_data = {
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 2,
+	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
+	.bypass_shadow = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
 static const struct mtk_disp_ovl_data mt8192_ovl_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -837,6 +868,10 @@ static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6789-disp-ovl",
+	  .data = &mt6789_ovl_driver_data},
+	{ .compatible = "mediatek,mt6789-disp-ovl-2l",
+	  .data = &mt6789_ovl_2l_driver_data},
 	{ .compatible = "mediatek,mt6763-disp-ovl",
 	  .data = &mt6763_ovl_driver_data},
 	{ .compatible = "mediatek,mt6763-disp-ovl-2l",
