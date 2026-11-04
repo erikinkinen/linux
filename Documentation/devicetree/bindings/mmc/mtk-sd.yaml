@@ -37,6 +37,7 @@ properties:
       - items:
           - enum:
               - mediatek,mt6768-mmc
+              - mediatek,mt6789-mmc
               - mediatek,mt6893-mmc
               - mediatek,mt8186-mmc
               - mediatek,mt8188-mmc
@@ -221,7 +222,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt2712-mmc
+            enum:
+              - mediatek,mt2712-mmc
+              - mediatek,mt6789-mmc
     then:
       properties:
         clocks:
