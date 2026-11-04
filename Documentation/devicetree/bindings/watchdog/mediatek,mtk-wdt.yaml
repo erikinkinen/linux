@@ -19,7 +19,9 @@ allOf:
       properties:
         compatible:
           contains:
-            const: mediatek,mt6878-wdt
+            enum:
+              - mediatek,mt6789-wdt
+              - mediatek,mt6878-wdt
     then:
       properties:
         reboot-mode:
@@ -67,6 +69,11 @@ properties:
           - const: mediatek,mt6797-wdt
           - const: mediatek,mt6589-wdt
         deprecated: true
+      - items:
+          - const: mediatek,mt6789-wdt
+          - const: mediatek,mt6589-wdt
+          - const: syscon
+          - const: simple-mfd
 
       - items:
           - const: mediatek,mt6878-wdt
