@@ -21,6 +21,7 @@ properties:
       - enum:
           - mediatek,mt6763-scpsys
           - mediatek,mt6768-scpsys
+          - mediatek,mt6789-scpsys
           - mediatek,mt6795-scpsys
           - mediatek,mt6893-scpsys
           - mediatek,mt8167-scpsys
