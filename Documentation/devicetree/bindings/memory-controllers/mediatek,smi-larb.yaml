@@ -22,6 +22,7 @@ properties:
           - mediatek,mt6763-smi-larb
           - mediatek,mt6768-smi-larb
           - mediatek,mt6779-smi-larb
+          - mediatek,mt6789-smi-larb
           - mediatek,mt6795-smi-larb
           - mediatek,mt6893-smi-larb
           - mediatek,mt8167-smi-larb
@@ -51,17 +52,20 @@ properties:
 
   clocks:
     description: |
-      apb and smi are mandatory. gals(global async local sync) is optional.
+      apb and smi are mandatory. An optional third input supplies either
+      the GALS bridge or, on MT6768 LARB4, the JPEG encoder clock.
+      MT6789 can have two optional GALS bridge clocks.
     minItems: 2
     items:
       - description: apb is Advanced Peripheral Bus clock, It's the clock for
           setting the register.
       - description: smi is the clock for transfer data and command.
-      - description: the clock for gals.
+      - description: GALS bridge or JPEG encoder clock, depending on the SoC.
+      - description: Second GALS bridge clock.
 
   clock-names:
     minItems: 2
-    maxItems: 3
+    maxItems: 4
 
   power-domains:
     maxItems: 1
@@ -114,14 +118,52 @@ allOf:
             - const: gals
 
     else:
-      properties:
-        clocks:
-          minItems: 2
-          maxItems: 2
-        clock-names:
-          items:
-            - const: apb
-            - const: smi
+      if:  # HW has gals
+        properties:
+          compatible:
+            enum:
+              - mediatek,mt8183-smi-larb
+              - mediatek,mt8186-smi-larb
+              - mediatek,mt8188-smi-larb
+              - mediatek,mt8189-smi-larb
+              - mediatek,mt8195-smi-larb
+      then:
+        properties:
+          clocks:
+            minItems: 2
+            maxItems: 3
+          clock-names:
+            minItems: 2
+            items:
+              - const: apb
+              - const: smi
+              - const: gals
+      else:
+        if:
+          properties:
+            compatible:
+              const: mediatek,mt6789-smi-larb
+        then:
+          properties:
+            clocks:
+              minItems: 2
+              maxItems: 4
+            clock-names:
+              minItems: 2
+              items:
+                - const: apb
+                - const: smi
+                - const: gals0
+                - const: gals1
+        else:
+          properties:
+            clocks:
+              minItems: 2
+              maxItems: 2
+            clock-names:
+              items:
+                - const: apb
+                - const: smi
 
   - if:
       properties:
@@ -131,6 +173,7 @@ allOf:
               - mediatek,mt2701-smi-larb
               - mediatek,mt2712-smi-larb
               - mediatek,mt6779-smi-larb
+              - mediatek,mt6789-smi-larb
               - mediatek,mt8186-smi-larb
               - mediatek,mt8188-smi-larb
               - mediatek,mt8189-smi-larb
