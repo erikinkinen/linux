@@ -75,7 +75,7 @@ static void fhctl_parse_dt(const u8 *compatible_node,
 {
 	void __iomem *base;
 	struct device_node *node;
-	u32 num_clocks, pll_id, ssc_rate;
+	u32 num_clocks, pll_id;
 	int offset, i;
 
 	node = of_find_compatible_node(NULL, NULL, compatible_node);
@@ -83,6 +83,8 @@ static void fhctl_parse_dt(const u8 *compatible_node,
 		pr_warn("cannot find \"%s\"\n", compatible_node);
 		return;
 	}
+	if (!of_device_is_available(node))
+		goto out_node_put;
 
 	base = of_iomap(node, 0);
 	if (!base) {
@@ -98,10 +100,12 @@ static void fhctl_parse_dt(const u8 *compatible_node,
 
 	for (i = 0; i < num_clocks; i++) {
 		struct mtk_pllfh_data *pllfh;
+		u32 ssc_rate = 0;
 
 		offset = i * 2;
 
-		of_property_read_u32_index(node, "clocks", offset + 1, &pll_id);
+		if (of_property_read_u32_index(node, "clocks", offset + 1, &pll_id))
+			continue;
 		of_property_read_u32_index(node,
 					   "mediatek,hopping-ssc-percent",
 					   i, &ssc_rate);
