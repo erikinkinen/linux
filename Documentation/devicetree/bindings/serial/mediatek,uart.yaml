@@ -34,6 +34,7 @@ properties:
               - mediatek,mt6765-uart
               - mediatek,mt6768-uart
               - mediatek,mt6779-uart
+              - mediatek,mt6789-uart
               - mediatek,mt6795-uart
               - mediatek,mt6797-uart
               - mediatek,mt6833-uart
