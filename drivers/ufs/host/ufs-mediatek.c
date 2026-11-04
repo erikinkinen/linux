@@ -49,7 +49,20 @@ static const struct ufs_dev_quirk ufs_mtk_dev_fixups[] = {
 	{}
 };
 
+struct ufs_mtk_soc_data {
+	unsigned long quirks;
+	u32 caps;
+	bool single_ref_clk_notify;
+};
+
+static const struct ufs_mtk_soc_data mt6789_ufs_data = {
+	.quirks = UFSHCD_QUIRK_BROKEN_LSDBS_CAP,
+	.caps = UFS_MTK_CAP_DISABLE_MCQ,
+	.single_ref_clk_notify = true,
+};
+
 static const struct of_device_id ufs_mtk_of_match[] = {
+	{ .compatible = "mediatek,mt6789-ufshci", .data = &mt6789_ufs_data },
 	{ .compatible = "mediatek,mt8183-ufshci" },
 	{ .compatible = "mediatek,mt8195-ufshci" },
 	{},
@@ -341,6 +354,8 @@ static int ufs_mtk_bind_mphy(struct ufs_hba *hba)
 static int ufs_mtk_setup_ref_clk(struct ufs_hba *hba, bool on)
 {
 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
+	const struct ufs_mtk_soc_data *soc = of_device_get_match_data(hba->dev);
+	bool single_notify = soc && soc->single_ref_clk_notify;
 	struct arm_smccc_res res;
 	ktime_t timeout, time_checked;
 	u32 value;
@@ -348,7 +363,8 @@ static int ufs_mtk_setup_ref_clk(struct ufs_hba *hba, bool on)
 	if (host->ref_clk_enabled == on)
 		return 0;
 
-	ufs_mtk_ref_clk_notify(on, PRE_CHANGE, res);
+	if (!single_notify || on)
+		ufs_mtk_ref_clk_notify(on, PRE_CHANGE, res);
 
 	if (on) {
 		ufshcd_writel(hba, REFCLK_REQUEST, REG_UFS_REFCLK_CTRL);
@@ -372,6 +388,11 @@ static int ufs_mtk_setup_ref_clk(struct ufs_hba *hba, bool on)
 
 	dev_err(hba->dev, "missing ack of refclk req, reg: 0x%x\n", value);
 
+	if (single_notify) {
+		ufs_mtk_ref_clk_notify(host->ref_clk_enabled, PRE_CHANGE, res);
+		return -ETIMEDOUT;
+	}
+
 	/*
 	 * If clock on timeout, assume clock is off, notify tfa do clock
 	 * off setting.(keep DIFN disable, release resource)
@@ -390,7 +411,10 @@ out:
 	if (on)
 		ufshcd_delay_us(host->ref_clk_ungating_wait_us, 10);
 
-	ufs_mtk_ref_clk_notify(on, POST_CHANGE, res);
+	if (!single_notify)
+		ufs_mtk_ref_clk_notify(on, POST_CHANGE, res);
+	else if (!on)
+		ufs_mtk_ref_clk_notify(false, PRE_CHANGE, res);
 
 	return 0;
 }
@@ -1316,6 +1340,13 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	if (!id) {
 		err = -EINVAL;
 		goto out;
+	}
+
+	if (id->data) {
+		const struct ufs_mtk_soc_data *soc = id->data;
+
+		hba->quirks |= soc->quirks;
+		host->caps |= soc->caps;
 	}
 
 	/* Initialize host capability */
