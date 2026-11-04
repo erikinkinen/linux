@@ -49,6 +49,7 @@ properties:
               - mediatek,mt8516-pwrap
       - items:
           - enum:
+              - mediatek,mt6789-pwrap
               - mediatek,mt8186-pwrap
               - mediatek,mt8195-pwrap
           - const: syscon
