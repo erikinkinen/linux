@@ -1205,6 +1205,45 @@ static const struct component_master_ops mtk_iommu_com_ops = {
 	.unbind		= mtk_iommu_unbind,
 };
 
+static struct device_node *mtk_iommu_get_smi_common(struct device_node *larbnode)
+{
+	struct device_node *common, *slow, *next;
+	bool advance_slow = false;
+	int ret = -EINVAL;
+
+	common = of_parse_phandle(larbnode, "mediatek,smi", 0);
+	if (!common)
+		return ERR_PTR(-EINVAL);
+	slow = of_node_get(common);
+
+	while (of_property_present(common, "mediatek,smi")) {
+		next = of_parse_phandle(common, "mediatek,smi", 0);
+		if (!next)
+			goto err_put_nodes;
+		of_node_put(common);
+		common = next;
+
+		/* Advance a second cursor at half speed to detect phandle cycles. */
+		if (advance_slow) {
+			next = of_parse_phandle(slow, "mediatek,smi", 0);
+			of_node_put(slow);
+			slow = next;
+		}
+		advance_slow = !advance_slow;
+		if (common == slow) {
+			ret = -ELOOP;
+			goto err_put_nodes;
+		}
+	}
+	of_node_put(slow);
+	return common;
+
+err_put_nodes:
+	of_node_put(slow);
+	of_node_put(common);
+	return ERR_PTR(ret);
+}
+
 static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **match,
 				  struct mtk_iommu_data *data)
 {
@@ -1220,7 +1259,7 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 		return -EINVAL;
 
 	for (i = 0; i < larb_nr; i++) {
-		struct device_node *smicomm_node, *smi_subcomm_node;
+		struct device_node *smicomm_node;
 		u32 id;
 
 		larbnode = of_parse_phandle(dev->of_node, "mediatek,larbs", i);
@@ -1261,22 +1300,11 @@ static int mtk_iommu_mm_dts_parse(struct device *dev, struct component_match **m
 			goto err_larbdev_put;
 		}
 
-		/* Get smi-(sub)-common dev from the last larb. */
-		smi_subcomm_node = of_parse_phandle(larbnode, "mediatek,smi", 0);
-		if (!smi_subcomm_node) {
-			ret = -EINVAL;
+		smicomm_node = mtk_iommu_get_smi_common(plarbdev->dev.of_node);
+		if (IS_ERR(smicomm_node)) {
+			ret = PTR_ERR(smicomm_node);
 			goto err_larbdev_put;
 		}
-
-		/*
-		 * It may have two level smi-common. the node is smi-sub-common if it
-		 * has a new mediatek,smi property. otherwise it is smi-commmon.
-		 */
-		smicomm_node = of_parse_phandle(smi_subcomm_node, "mediatek,smi", 0);
-		if (smicomm_node)
-			of_node_put(smi_subcomm_node);
-		else
-			smicomm_node = smi_subcomm_node;
 
 		/*
 		 * All the larbs that connect to one IOMMU must connect with the same
