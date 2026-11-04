@@ -89,7 +89,7 @@ struct mtk_dvfsrc {
 	const struct dvfsrc_soc_data *dvd;
 	const struct dvfsrc_opp_desc *curr_opps;
 	void __iomem *regs;
-	int dram_type;
+	unsigned long dram_type;
 };
 
 struct dvfsrc_soc_data {
@@ -97,6 +97,7 @@ struct dvfsrc_soc_data {
 	const u8 *bw_units;
 	const bool has_emi_ddr;
 	const struct dvfsrc_opp_desc *opps_desc;
+	unsigned int num_opp_desc;
 	bool start_on_sync_state;
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
@@ -724,6 +725,24 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
 }
 EXPORT_SYMBOL(mtk_dvfsrc_query_info);
 
+static int dvfsrc_init_opp_desc(struct mtk_dvfsrc *dvfsrc)
+{
+	const struct dvfsrc_soc_data *data = dvfsrc->dvd;
+	const struct dvfsrc_opp_desc *desc;
+
+	if (data->get_hw_opps)
+		return data->get_hw_opps(dvfsrc);
+
+	if (!data->opps_desc || dvfsrc->dram_type >= data->num_opp_desc)
+		return -EINVAL;
+	desc = &data->opps_desc[dvfsrc->dram_type];
+	if (!desc->opps || !desc->num_opp)
+		return -EINVAL;
+	dvfsrc->curr_opps = desc;
+
+	return 0;
+}
+
 static int mtk_dvfsrc_probe(struct platform_device *pdev)
 {
 	struct arm_smccc_res ares;
@@ -753,16 +772,12 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 
 	dvfsrc->dram_type = ares.a1;
 
-	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
+	dev_dbg(&pdev->dev, "DRAM Type: %lu\n", dvfsrc->dram_type);
 
 	/* Newer versions of the DVFSRC MCU have pre-programmed gear tables */
-	if (dvfsrc->dvd->get_hw_opps) {
-		ret = dvfsrc->dvd->get_hw_opps(dvfsrc);
-		if (ret)
-			return ret;
-	} else {
-		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
-	}
+	ret = dvfsrc_init_opp_desc(dvfsrc);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to select DVFSRC OPP table\n");
 	platform_set_drvdata(pdev, dvfsrc);
 
 	ret = devm_of_platform_populate(&pdev->dev);
@@ -849,6 +864,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt6768_desc[] = {
 
 static const struct dvfsrc_soc_data mt6768_data = {
 	.opps_desc = dvfsrc_opp_mt6768_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6768_desc),
 	.regs = dvfsrc_mt6768_regs,
 	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
 	.get_target_level = dvfsrc_get_target_level_v1,
@@ -885,6 +901,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt6789_desc[] = {
 static const struct dvfsrc_soc_data mt6789_data = {
 	.start_on_sync_state = true,
 	.opps_desc = dvfsrc_opp_mt6789_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6789_desc),
 	.regs = dvfsrc_mt8195_regs,
 	.get_target_level = dvfsrc_get_target_level_v2,
 	.get_current_level = dvfsrc_get_current_level_v2,
@@ -919,6 +936,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt6893_desc[] = {
 
 static const struct dvfsrc_soc_data mt6893_data = {
 	.opps_desc = dvfsrc_opp_mt6893_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6893_desc),
 	.regs = dvfsrc_mt8195_regs,
 	.get_target_level = dvfsrc_get_target_level_v2,
 	.get_current_level = dvfsrc_get_current_level_v2,
@@ -960,6 +978,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt8183_desc[] = {
 
 static const struct dvfsrc_soc_data mt8183_data = {
 	.opps_desc = dvfsrc_opp_mt8183_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt8183_desc),
 	.regs = dvfsrc_mt8183_regs,
 	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
 	.get_target_level = dvfsrc_get_target_level_v1,
@@ -992,6 +1011,7 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt8195_desc[] = {
 
 static const struct dvfsrc_soc_data mt8195_data = {
 	.opps_desc = dvfsrc_opp_mt8195_desc,
+	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt8195_desc),
 	.regs = dvfsrc_mt8195_regs,
 	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
 	.get_target_level = dvfsrc_get_target_level_v2,
