@@ -17374,6 +17374,13 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/i2c/i2c-mt65xx.yaml
 F:	drivers/i2c/busses/i2c-mt65xx.c
 
+MEDIATEK MT6789 LOW-POWER CONTROLLER
+M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
+L:	linux-pm@vger.kernel.org
+L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
+S:	Maintained
+F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
+
 MEDIATEK IOMMU DRIVER
 M:	Yong Wu <yong.wu@mediatek.com>
 L:	iommu@lists.linux.dev
@@ -30749,6 +30756,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6763-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-smp.yaml
+F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
 F:	Documentation/devicetree/bindings/memory-controllers/mediatek,mt6763-emi.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6356.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6363-spmi.yaml

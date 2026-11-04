@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/firmware/mediatek,mt6789-lpm.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6789 LPM v1 firmware interface
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  The boot-initialized MT6789 secure firmware provides platform-coordinated
+  CPU power management through PSCI CPU_SUSPEND and the LPM v1 SiP service
+  (SMC64 function 0x507). Its retained-interrupt table and resource constraints
+  must be configured before power-down states are registered. The SPM interrupt
+  reports completion of a system wake; the other interrupts are retained by
+  firmware and continue to belong to their peripheral drivers.
+  The CPU power-management SRAM information area is initialized before the
+  firmware handoff, preserving its first eight bytes.
+
+properties:
+  compatible:
+    const: mediatek,mt6789-lpm
+
+  reg:
+    maxItems: 1
+    description: CPU power-management SRAM, 0x500 bytes
+
+  interrupts:
+    items:
+      - description: Secure power manager wake completion
+      - description: USB controller retained interrupt
+      - description: Bluetooth interface receive DMA retained interrupt
+      - description: Bluetooth interface transmit DMA retained interrupt
+      - description: Modem watchdog retained interrupt
+      - description: Matrix keypad retained interrupt
+
+  interrupt-names:
+    items:
+      - const: spm
+      - const: usb
+      - const: btif-rx
+      - const: btif-tx
+      - const: modem
+      - const: keypad
+
+  wakeup-source: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-names
+  - wakeup-source
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        power-management@11b000 {
+            compatible = "mediatek,mt6789-lpm";
+            reg = <0 0x0011b000 0 0x500>;
+            interrupts = <GIC_SPI 255 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 128 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 185 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 110 IRQ_TYPE_EDGE_RISING>,
+                         <GIC_SPI 106 IRQ_TYPE_EDGE_RISING>;
+            interrupt-names = "spm", "usb", "btif-rx", "btif-tx",
+                              "modem", "keypad";
+            wakeup-source;
+        };
+    };
