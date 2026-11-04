@@ -30772,6 +30772,7 @@ VOLLA MOBILE DEVICE SUPPORT
 M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
+F:	include/dt-bindings/reset/mediatek,mt6789-wdt.h
 F:	include/dt-bindings/reset/mediatek,mt6877-wdt.h
 
 VOLTAGE AND CURRENT REGULATOR FRAMEWORK
