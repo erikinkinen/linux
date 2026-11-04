@@ -116,6 +116,7 @@
  * struct mtk_spi_compatible - device data structure
  * @need_pad_sel:	Enable pad (pins) selection in SPI controller
  * @must_tx:		Must explicitly send dummy TX bytes to do RX only transfer
+ * @must_rx:		Must provide an RX buffer for TX only transfers
  * @enhance_timing:	Enable adjusting cfg register to enhance time accuracy
  * @dma_ext:		DMA address extension supported
  * @no_need_unprepare:	Don't unprepare the SPI clk during runtime
@@ -124,6 +125,7 @@
 struct mtk_spi_compatible {
 	bool need_pad_sel;
 	bool must_tx;
+	bool must_rx;
 	bool enhance_timing;
 	bool dma_ext;
 	bool no_need_unprepare;
@@ -212,6 +214,14 @@ static const struct mtk_spi_compatible mt8183_compat = {
 	.enhance_timing = true,
 };
 
+static const struct mtk_spi_compatible mt6789_compat = {
+	.need_pad_sel = true,
+	.must_tx = true,
+	.must_rx = true,
+	.enhance_timing = true,
+	.dma_ext = true,
+};
+
 static const struct mtk_spi_compatible mt6893_compat = {
 	.need_pad_sel = true,
 	.must_tx = true,
@@ -252,6 +262,9 @@ static const struct of_device_id mtk_spi_of_match[] = {
 	},
 	{ .compatible = "mediatek,mt6765-spi",
 		.data = (void *)&mt6765_compat,
+	},
+	{ .compatible = "mediatek,mt6789-spi",
+		.data = (void *)&mt6789_compat,
 	},
 	{ .compatible = "mediatek,mt6991-spi",
 		.data = (void *)&mt6991_compat,
@@ -1203,6 +1216,8 @@ static int mtk_spi_probe(struct platform_device *pdev)
 
 	if (mdata->dev_comp->must_tx)
 		host->flags = SPI_CONTROLLER_MUST_TX;
+	if (mdata->dev_comp->must_rx)
+		host->flags |= SPI_CONTROLLER_MUST_RX;
 	if (mdata->dev_comp->ipm_design)
 		host->mode_bits |= SPI_LOOP | SPI_RX_DUAL | SPI_TX_DUAL |
 				   SPI_RX_QUAD | SPI_TX_QUAD;
