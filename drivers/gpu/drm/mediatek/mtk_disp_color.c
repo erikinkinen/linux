@@ -26,8 +26,12 @@
 #define COLOR_BYPASS_ALL			BIT(7)
 #define COLOR_SEQ_SEL				BIT(13)
 
+#define DISP_COLOR_SHADOW_CTRL			0x0cb0
+#define COLOR_BYPASS_SHADOW			BIT(0)
+
 struct mtk_disp_color_data {
 	unsigned int color_offset;
+	bool has_shadow_bypass;
 };
 
 /*
@@ -70,6 +74,10 @@ void mtk_color_config(struct device *dev, unsigned int w,
 void mtk_color_start(struct device *dev)
 {
 	struct mtk_disp_color *color = dev_get_drvdata(dev);
+
+	if (color->data->has_shadow_bypass)
+		writel(readl(color->regs + DISP_COLOR_SHADOW_CTRL) | COLOR_BYPASS_SHADOW,
+		       color->regs + DISP_COLOR_SHADOW_CTRL);
 
 	writel(COLOR_BYPASS_ALL | COLOR_SEQ_SEL,
 	       color->regs + DISP_COLOR_CFG_MAIN);
@@ -144,7 +152,14 @@ static const struct mtk_disp_color_data mt8173_color_driver_data = {
 	.color_offset = DISP_COLOR_START_MT8173,
 };
 
+static const struct mtk_disp_color_data mt6789_color_driver_data = {
+	.color_offset = DISP_COLOR_START_MT8173,
+	.has_shadow_bypass = true,
+};
+
 static const struct of_device_id mtk_disp_color_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6789-disp-color",
+	  .data = &mt6789_color_driver_data },
 	{ .compatible = "mediatek,mt2701-disp-color",
 	  .data = &mt2701_color_driver_data},
 	{ .compatible = "mediatek,mt8167-disp-color",
