@@ -189,6 +189,7 @@ static const struct of_device_id mtk_mipi_tx_match[] = {
 	{ .compatible = "mediatek,mt2701-mipi-tx", .data = &mt2701_mipitx_data },
 	{ .compatible = "mediatek,mt6763-mipi-tx", .data = &mt6763_mipitx_data },
 	{ .compatible = "mediatek,mt6768-mipi-tx", .data = &mt6768_mipitx_data },
+	{ .compatible = "mediatek,mt6789-mipi-tx", .data = &mt6789_mipitx_data },
 	{ .compatible = "mediatek,mt8173-mipi-tx", .data = &mt8173_mipitx_data },
 	{ .compatible = "mediatek,mt8183-mipi-tx", .data = &mt8183_mipitx_data },
 	{ .compatible = "mediatek,mt8196-mipi-tx", .data = &mt8196_mipitx_data },
