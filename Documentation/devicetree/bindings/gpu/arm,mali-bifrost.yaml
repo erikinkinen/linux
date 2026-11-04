@@ -48,6 +48,7 @@ properties:
       - items:
           - enum:
               - allwinner,sun55i-a523-mali
+              - mediatek,mt6789-mali
               - mediatek,mt8188-mali
               - mediatek,mt8192-mali
               - mediatek,mt8370-mali
@@ -239,6 +240,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6789-mali
               - mediatek,mt8186-mali
               - mediatek,mt8370-mali
     then:
