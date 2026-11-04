@@ -27,6 +27,7 @@ properties:
           - mediatek,mt2701-disp-rdma
           - mediatek,mt6763-disp-rdma
           - mediatek,mt6768-disp-rdma
+          - mediatek,mt6789-disp-rdma
           - mediatek,mt8173-disp-rdma
           - mediatek,mt8183-disp-rdma
           - mediatek,mt8195-disp-rdma

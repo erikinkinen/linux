@@ -23,6 +23,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6763-disp-ovl-2l
+          - mediatek,mt6789-disp-ovl-2l
           - mediatek,mt8183-disp-ovl-2l
           - mediatek,mt8192-disp-ovl-2l
       - items:
