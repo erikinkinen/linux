@@ -18,6 +18,7 @@ properties:
   compatible:
     oneOf:
       - const: mediatek,cpufreq-hw
+      - const: mediatek,mt6789-cpufreq-hw
       - items:
           - const: mediatek,mt6983-cpufreq-hw
           - const: mediatek,cpufreq-hw
