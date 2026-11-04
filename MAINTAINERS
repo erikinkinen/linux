@@ -30824,6 +30824,7 @@ F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-sspm.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6768-chipid.yaml
 F:	Documentation/devicetree/bindings/sound/mediatek,mt6768-audio.yaml
 F:	Documentation/devicetree/bindings/sound/mediatek,mt6768-sound.yaml
+F:	arch/arm64/boot/dts/mediatek/mt6366.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6763.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6763v.dtsi
 F:	arch/arm64/boot/dts/mediatek/mt6768.dtsi
