@@ -30,6 +30,7 @@ properties:
               - mediatek,mt6595-keypad
               - mediatek,mt6763-keypad
               - mediatek,mt6768-keypad
+              - mediatek,mt6789-keypad
               - mediatek,mt6873-keypad
               - mediatek,mt6895-keypad
               - mediatek,mt8173-keypad
