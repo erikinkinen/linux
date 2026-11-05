@@ -154,8 +154,14 @@ static const struct mtk_efuse_pdata mtk_mt6768_efuse_pdata = {
 	.has_socinfo = false,
 };
 
+static const struct mtk_efuse_pdata mtk_mt6789_efuse_pdata = {
+	/* The legacy SoC-info identification cells are not available. */
+	.has_socinfo = false,
+};
+
 static const struct of_device_id mtk_efuse_of_match[] = {
 	{ .compatible = "mediatek,mt6768-efuse", .data = &mtk_mt6768_efuse_pdata },
+	{ .compatible = "mediatek,mt6789-efuse", .data = &mtk_mt6789_efuse_pdata },
 	{ .compatible = "mediatek,mt8173-efuse", .data = &mtk_efuse_pdata },
 	{ .compatible = "mediatek,mt8186-efuse", .data = &mtk_mt8186_efuse_pdata },
 	{ .compatible = "mediatek,efuse", .data = &mtk_efuse_pdata },
