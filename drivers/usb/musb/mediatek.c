@@ -67,6 +67,12 @@ static bool mtk_musb_firmware_phy_context(struct device_node *np)
 	       of_device_is_compatible(np, "mediatek,mt6768-musb");
 }
 
+static bool mtk_musb_preserve_session(struct device_node *np)
+{
+	return mtk_musb_firmware_phy_context(np) ||
+	       of_device_is_compatible(np, "mediatek,mt6789-musb");
+}
+
 static int mtk_musb_clks_get(struct mtk_glue *glue)
 {
 	struct device *dev = glue->dev;
@@ -487,7 +493,7 @@ static int mtk_musb_probe(struct platform_device *pdev)
 	pdata->config = &mtk_musb_hdrc_config;
 	glue->ops = mtk_musb_ops;
 	/* These mobile integrations retain the peripheral session across sleep. */
-	if (mtk_musb_firmware_phy_context(np))
+	if (mtk_musb_preserve_session(np))
 		glue->ops.quirks |= MUSB_PRESERVE_SESSION;
 	pdata->platform_ops = &glue->ops;
 	pdata->mode = usb_get_dr_mode(dev);
