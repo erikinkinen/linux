@@ -33,6 +33,10 @@
 #include "mtk_drm_drv.h"
 
 #define DSI_START		0x00
+#define SLEEPOUT_START			BIT(2)
+#define SLEEPOUT_DONE			BIT(6)
+#define SLEEPIN_DONE			BIT(15)
+#define DSI_TIME_CON0		0xa0
 
 #define DSI_INTEN		0x08
 
@@ -57,6 +61,8 @@
 #define BURST_MODE			3
 #define FRM_MODE			BIT(16)
 #define MIX_MODE			BIT(17)
+#define SLEEP_MODE			BIT(20)
+#define LANE_ULPM_AS_L0			BIT(3)
 
 #define DSI_TXRX_CTRL		0x18
 #define VC_NUM				BIT(1)
@@ -191,6 +197,8 @@ struct mtk_phy_timing {
 struct phy;
 
 struct mtk_dsi_driver_data {
+	bool hs_clock_on_video_start;
+	bool controller_ulps;
 	bool ack_cmd_irq_while_busy;
 	const u32 reg_cmdq_off;
 	const u32 reg_vm_cmd_off;
@@ -745,18 +753,43 @@ static s32 mtk_dsi_switch_to_cmd_mode(struct mtk_dsi *dsi, u8 irq_flag, u32 t)
 	}
 }
 
+static int mtk_dsi_controller_ulps_exit(struct mtk_dsi *dsi)
+{
+	u32 status, wakeup;
+	int ret;
+
+	/* Each wake-up period unit is 1024 byte-clock cycles; exceed 1 ms. */
+	wakeup = DIV_ROUND_UP(dsi->data_rate, 1024 * 8 * 1000) + 1;
+	mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LANE_ULPM_AS_L0, LANE_ULPM_AS_L0);
+	writel(~(u32)SLEEPOUT_DONE, dsi->regs + DSI_INTSTA);
+	mtk_dsi_mask(dsi, DSI_MODE_CTRL, SLEEP_MODE, SLEEP_MODE);
+	mtk_dsi_mask(dsi, DSI_TIME_CON0, GENMASK(15, 0), wakeup);
+	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, 0);
+	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, SLEEPOUT_START);
+	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, status,
+				 status & SLEEPOUT_DONE, 10, 100000);
+	mtk_dsi_mask(dsi, DSI_START, SLEEPOUT_START, 0);
+	mtk_dsi_mask(dsi, DSI_MODE_CTRL, SLEEP_MODE, 0);
+	writel(~(u32)SLEEPOUT_DONE, dsi->regs + DSI_INTSTA);
+	if (ret)
+		dev_err(dsi->host.dev, "DSI ULPS exit timed out: %#x\n", status);
+	return ret;
+}
+
 static void mtk_dsi_lane_ready(struct mtk_dsi *dsi)
 {
 	if (!dsi->lanes_ready) {
-		dsi->lanes_ready = true;
 		mtk_dsi_rxtx_control(dsi);
 		usleep_range(30, 100);
-		mtk_dsi_reset_dphy(dsi);
-		mtk_dsi_clk_ulp_mode_leave(dsi);
-		mtk_dsi_lane0_ulp_mode_leave(dsi);
+		if (!dsi->driver_data->controller_ulps) {
+			mtk_dsi_reset_dphy(dsi);
+			mtk_dsi_clk_ulp_mode_leave(dsi);
+			mtk_dsi_lane0_ulp_mode_leave(dsi);
+		}
 		mtk_dsi_clk_hs_mode(dsi, 0);
 		usleep_range(1000, 3000);
 		/* The reaction time after pulling up the mipi signal for dsi_rx */
+		dsi->lanes_ready = true;
 	}
 }
 
@@ -802,6 +835,13 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 
 	mtk_dsi_enable(dsi);
+	if (dsi->driver_data->controller_ulps) {
+		mtk_dsi_rxtx_control(dsi);
+		mtk_dsi_reset_dphy(dsi);
+		ret = mtk_dsi_controller_ulps_exit(dsi);
+		if (ret)
+			goto err_disable_digital_clk;
+	}
 
 	if (dsi->driver_data->has_shadow_ctl)
 		writel(FORCE_COMMIT | BYPASS_SHADOW,
@@ -825,6 +865,9 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_set_interrupt_enable(dsi);
 
 	return 0;
+err_disable_digital_clk:
+	mtk_dsi_disable(dsi);
+	clk_disable_unprepare(dsi->digital_clk);
 err_disable_engine_clk:
 	clk_disable_unprepare(dsi->engine_clk);
 err_phy_power_off:
@@ -853,10 +896,34 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 
 	mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
 	mtk_dsi_reset_engine(dsi);
-	mtk_dsi_lane0_ulp_mode_enter(dsi);
-	mtk_dsi_clk_ulp_mode_enter(dsi);
+	if (dsi->driver_data->controller_ulps) {
+		u32 status;
+		int ret;
+
+		mtk_dsi_clk_hs_mode(dsi, 0);
+		writel(~(u32)SLEEPIN_DONE, dsi->regs + DSI_INTSTA);
+		mtk_dsi_mask(dsi, DSI_PHY_LD0CON,
+			     LANE_ULPM_AS_L0, LANE_ULPM_AS_L0);
+		mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_ULPM_EN, LC_ULPM_EN);
+		udelay(1);
+		mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LD0_ULPM_EN, LD0_ULPM_EN);
+		ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, status,
+					 status & SLEEPIN_DONE, 10, 100000);
+		if (ret)
+			dev_err(dsi->host.dev, "DSI ULPS entry timed out: %#x\n", status);
+		writel(~(u32)SLEEPIN_DONE, dsi->regs + DSI_INTSTA);
+	} else {
+		mtk_dsi_lane0_ulp_mode_enter(dsi);
+		mtk_dsi_clk_ulp_mode_enter(dsi);
+	}
 	/* set the lane number as 0 to pull down mipi */
 	writel(0, dsi->regs + DSI_TXRX_CTRL);
+	if (dsi->driver_data->controller_ulps) {
+		/* Drain completion handlers before their register clock disappears. */
+		writel(0, dsi->regs + DSI_INTEN);
+		readl(dsi->regs + DSI_INTEN);
+		synchronize_irq(dsi->irq);
+	}
 
 	mtk_dsi_disable(dsi);
 
@@ -874,7 +941,8 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 		return;
 
 	mtk_dsi_set_mode(dsi);
-	if (dsi->mode_flags & MIPI_DSI_MODE_LPM)
+	if (dsi->driver_data->hs_clock_on_video_start ||
+	    (dsi->mode_flags & MIPI_DSI_MODE_LPM))
 		mtk_dsi_clk_hs_mode(dsi, 1);
 	mtk_dsi_start(dsi);
 
@@ -942,7 +1010,8 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	}
 
 	mtk_dsi_lane_ready(dsi);
-	if (!(dsi->mode_flags & MIPI_DSI_MODE_LPM))
+	if (!dsi->driver_data->hs_clock_on_video_start &&
+	    !(dsi->mode_flags & MIPI_DSI_MODE_LPM))
 		mtk_dsi_clk_hs_mode(dsi, 1);
 }
 
