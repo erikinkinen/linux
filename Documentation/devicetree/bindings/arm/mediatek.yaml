@@ -490,6 +490,19 @@ properties:
           - enum:
               - mediatek,mt8516-pumpkin
           - const: mediatek,mt8516
+      - description: Volla Phone 22 / Gigaset GS5
+        oneOf:
+          - items:
+              - enum:
+                  - gigaset,gs5
+                  - volla,mimameid
+              - const: mediatek,mt6769z
+              - const: mediatek,mt6768
+          - items:
+              - const: volla,mimameid
+              - const: gigaset,gs5
+              - const: mediatek,mt6769z
+              - const: mediatek,mt6768
 additionalProperties: true
 
 ...
