@@ -191,6 +191,7 @@ struct mtk_phy_timing {
 struct phy;
 
 struct mtk_dsi_driver_data {
+	bool ack_cmd_irq_while_busy;
 	const u32 reg_cmdq_off;
 	const u32 reg_vm_cmd_off;
 	const u32 reg_shadow_dbg_off;
@@ -201,6 +202,7 @@ struct mtk_dsi_driver_data {
 };
 
 struct mtk_dsi {
+	int irq;
 	struct device *dev;
 	struct mipi_dsi_host host;
 	struct drm_encoder encoder;
@@ -637,8 +639,15 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 	if (ret == 0) {
 		drm_warn(drm, "Wait DSI IRQ(0x%08x) Timeout\n", irq_flag);
 
+		/* Drain the receive thread and exclude new IRQs during reset. */
+		if (dsi->driver_data->ack_cmd_irq_while_busy)
+			disable_irq(dsi->irq);
 		mtk_dsi_enable(dsi);
 		mtk_dsi_reset_engine(dsi);
+		if (dsi->driver_data->ack_cmd_irq_while_busy) {
+			mtk_dsi_set_interrupt_enable(dsi);
+			enable_irq(dsi->irq);
+		}
 	}
 
 	return ret;
@@ -663,6 +672,62 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 		wake_up(&dsi->irq_wait_queue);
 	}
 
+	return IRQ_HANDLED;
+}
+
+static irqreturn_t mtk_dsi_fast_ack_irq(int irq, void *dev_id)
+{
+	struct mtk_dsi *dsi = dev_id;
+	u32 status;
+
+	status = readl(dsi->regs + DSI_INTSTA) &
+		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG);
+	if (!status)
+		return IRQ_NONE;
+
+	/* Receive data needs RACK; it must not busy-wait in the hard IRQ. */
+	if (status & LPRX_RD_RDY_INT_FLAG)
+		return IRQ_WAKE_THREAD;
+
+	/* Command/video completion can arrive while the engine is busy again. */
+	writel(~status, dsi->regs + DSI_INTSTA);
+	mtk_dsi_irq_data_set(dsi, status);
+	/* The waitqueue lock is not hard-IRQ safe on PREEMPT_RT. */
+	return IRQ_WAKE_THREAD;
+}
+
+static u32 mtk_dsi_receive_ack(struct mtk_dsi *dsi)
+{
+	mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+	return readl(dsi->regs + DSI_INTSTA);
+}
+
+static irqreturn_t mtk_dsi_receive_irq_thread(int irq, void *dev_id)
+{
+	struct mtk_dsi *dsi = dev_id;
+	u32 status, tmp;
+	int ret;
+
+	status = readl(dsi->regs + DSI_INTSTA) &
+		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG);
+	/* The primary handler may already have acknowledged all completion bits. */
+	if (!status)
+		goto wake_waiters;
+
+	ret = read_poll_timeout(mtk_dsi_receive_ack, tmp, !(tmp & DSI_BUSY),
+				10, 10000, false, dsi);
+	if (ret) {
+		/* The command waiter will drain this thread, reset and enable IRQs. */
+		writel(0, dsi->regs + DSI_INTEN);
+		dev_err_ratelimited(dsi->host.dev, "DSI receive handshake timed out: %08x\n",
+				    tmp);
+		return IRQ_HANDLED;
+	}
+
+	mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
+	mtk_dsi_irq_data_set(dsi, status);
+wake_waiters:
+	wake_up(&dsi->irq_wait_queue);
 	return IRQ_HANDLED;
 }
 
@@ -1259,13 +1324,18 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	irq_num = platform_get_irq(pdev, 0);
 	if (irq_num < 0)
 		return irq_num;
+	dsi->irq = irq_num;
 
 	init_waitqueue_head(&dsi->irq_wait_queue);
 
 	platform_set_drvdata(pdev, dsi);
-
-	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
-			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+	if (dsi->driver_data->ack_cmd_irq_while_busy)
+		ret = devm_request_threaded_irq(dev, irq_num, mtk_dsi_fast_ack_irq,
+						mtk_dsi_receive_irq_thread, IRQF_ONESHOT,
+						dev_name(dev), dsi);
+	else
+		ret = devm_request_irq(dev, irq_num, mtk_dsi_irq,
+				       IRQF_TRIGGER_NONE, dev_name(dev), dsi);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
 
