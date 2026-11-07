@@ -936,8 +936,10 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 	int ret;
 
 	ret = mtk_dsi_poweron(dsi);
-	if (ret < 0)
+	if (ret < 0) {
 		drm_err(drm, "failed to power on dsi\n");
+		return;
+	}
 
 	mtk_dsi_lane_ready(dsi);
 	if (!(dsi->mode_flags & MIPI_DSI_MODE_LPM))
