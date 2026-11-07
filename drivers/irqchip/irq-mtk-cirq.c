@@ -55,11 +55,31 @@ static const u32 mtk_cirq_regoffs_v2[] = {
 #define CIRQ_EDGE	0x2
 #define CIRQ_FLUSH	0x4
 
+struct mtk_cirq_soc_data {
+	const u32 *offsets;
+	u32 capture_control;
+};
+
+static const struct mtk_cirq_soc_data mtk_cirq_v1 = {
+	.offsets = mtk_cirq_regoffs_v1,
+	.capture_control = CIRQ_EN | CIRQ_EDGE,
+};
+
+static const struct mtk_cirq_soc_data mtk_cirq_v2 = {
+	.offsets = mtk_cirq_regoffs_v2,
+	.capture_control = CIRQ_EN | CIRQ_EDGE,
+};
+
+static const struct mtk_cirq_soc_data mt6768_cirq = {
+	.offsets = mtk_cirq_regoffs_v1,
+	.capture_control = CIRQ_EN,
+};
+
 struct mtk_cirq_chip_data {
 	void __iomem *base;
 	unsigned int ext_irq_start;
 	unsigned int ext_irq_end;
-	const u32 *offsets;
+	const struct mtk_cirq_soc_data *soc;
 	struct irq_domain *domain;
 };
 
@@ -68,7 +88,7 @@ static struct mtk_cirq_chip_data *cirq_data;
 static void __iomem *mtk_cirq_reg(struct mtk_cirq_chip_data *chip_data,
 				  enum mtk_cirq_regoffs_index idx)
 {
-	return chip_data->base + chip_data->offsets[idx];
+	return chip_data->base + chip_data->soc->offsets[idx];
 }
 
 static void __iomem *mtk_cirq_irq_reg(struct mtk_cirq_chip_data *chip_data,
@@ -247,11 +267,11 @@ static int mtk_cirq_suspend(void *data)
 		writel_relaxed(mask, reg);
 	}
 
-	/* set edge_only mode, record edge-triggered interrupts */
-	/* enable cirq */
+	/* Program the capture mode before enabling the retained inputs. */
 	reg = mtk_cirq_reg(cirq_data, CIRQ_CONTROL);
 	value = readl_relaxed(reg);
-	value |= (CIRQ_EDGE | CIRQ_EN);
+	value &= ~(CIRQ_EN | CIRQ_EDGE);
+	value |= cirq_data->soc->capture_control;
 	writel_relaxed(value, reg);
 
 	return 0;
@@ -290,10 +310,11 @@ static inline void mtk_cirq_syscore_init(void) {}
 #endif
 
 static const struct of_device_id mtk_cirq_of_match[] = {
-	{ .compatible = "mediatek,mt2701-cirq", .data = &mtk_cirq_regoffs_v1 },
-	{ .compatible = "mediatek,mt8135-cirq", .data = &mtk_cirq_regoffs_v1 },
-	{ .compatible = "mediatek,mt8173-cirq", .data = &mtk_cirq_regoffs_v1 },
-	{ .compatible = "mediatek,mt8192-cirq", .data = &mtk_cirq_regoffs_v2 },
+	{ .compatible = "mediatek,mt2701-cirq", .data = &mtk_cirq_v1 },
+	{ .compatible = "mediatek,mt6768-cirq", .data = &mt6768_cirq },
+	{ .compatible = "mediatek,mt8135-cirq", .data = &mtk_cirq_v1 },
+	{ .compatible = "mediatek,mt8173-cirq", .data = &mtk_cirq_v1 },
+	{ .compatible = "mediatek,mt8192-cirq", .data = &mtk_cirq_v2 },
 	{ /* sentinel */ }
 };
 
@@ -337,7 +358,7 @@ static int __init mtk_cirq_of_init(struct device_node *node,
 		ret = -ENODEV;
 		goto out_unmap;
 	}
-	cirq_data->offsets = match->data;
+	cirq_data->soc = match->data;
 
 	irq_num = cirq_data->ext_irq_end - cirq_data->ext_irq_start + 1;
 	domain = irq_domain_create_hierarchy(domain_parent, 0, irq_num, of_fwnode_handle(node),
