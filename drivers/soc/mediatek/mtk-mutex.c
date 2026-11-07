@@ -371,6 +371,8 @@ enum mtk_mutex_sof_id {
 struct mtk_mutex_data {
 	const u8 *mutex_mod;
 	const u8 *mutex_table_mod;
+	/* Output module masks in MOD0, independent of SOF selection. */
+	const u32 *mutex_mod_output;
 	const u16 *mutex_sof;
 	const u16 mutex_mod_reg;
 	const u16 mutex_mod1_reg;
@@ -428,6 +430,10 @@ static const u8 mt6768_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_PWM0] = MT6768_MUTEX_MOD_DISP_PWM0,
 	[DDP_COMPONENT_RDMA0] = MT6768_MUTEX_MOD_DISP_RDMA0,
 	[DDP_COMPONENT_WDMA0] = MT6768_MUTEX_MOD_DISP_WDMA0,
+};
+
+static const u32 mt6768_mutex_mod_output[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_DSI0] = BIT(MT6768_MUTEX_MOD_DISP_DSI0),
 };
 
 static const u8 mt6768_mutex_table_mod[MUTEX_MOD_IDX_MAX] = {
@@ -791,6 +797,7 @@ static const struct mtk_mutex_data mt2712_mutex_driver_data = {
 
 static const struct mtk_mutex_data mt6768_mutex_driver_data = {
 	.mutex_mod = mt6768_mutex_mod,
+	.mutex_mod_output = mt6768_mutex_mod_output,
 	.mutex_sof = mt8183_mutex_sof,
 	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
 	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
@@ -939,6 +946,29 @@ void mtk_mutex_unprepare(struct mtk_mutex *mutex)
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_unprepare);
 
+static void mtk_mutex_update_output(struct mtk_mutex_ctx *mtx,
+				    unsigned int mutex_id,
+				    enum mtk_ddp_comp_id id, bool enable)
+{
+	u32 mask, reg;
+	unsigned int offset;
+
+	if (!mtx->data->mutex_mod_output)
+		return;
+
+	mask = mtx->data->mutex_mod_output[id];
+	if (!mask)
+		return;
+
+	offset = DISP_REG_MUTEX_MOD(mtx, 0, mutex_id);
+	reg = readl_relaxed(mtx->regs + offset);
+	if (enable)
+		reg |= mask;
+	else
+		reg &= ~mask;
+	writel_relaxed(reg, mtx->regs + offset);
+}
+
 void mtk_mutex_add_comp(struct mtk_mutex *mutex,
 			enum mtk_ddp_comp_id id)
 {
@@ -987,6 +1017,7 @@ void mtk_mutex_add_comp(struct mtk_mutex *mutex,
 	writel_relaxed(mtx->data->mutex_sof[sof_id],
 		       mtx->regs +
 		       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg, mutex->id));
+	mtk_mutex_update_output(mtx, mutex->id, id, true);
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_add_comp);
 
@@ -1014,6 +1045,7 @@ void mtk_mutex_remove_comp(struct mtk_mutex *mutex,
 			       mtx->regs +
 			       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg,
 						  mutex->id));
+		mtk_mutex_update_output(mtx, mutex->id, id, false);
 		break;
 	default:
 		offset = DISP_REG_MUTEX_MOD(mtx, mtx->data->mutex_mod[id], mutex->id);
