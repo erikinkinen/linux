@@ -3,6 +3,8 @@
  * Copyright (C) 2020 MediaTek Inc.
  */
 
+#include <linux/arm-smccc.h>
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/interrupt.h>
 #include <linux/iopoll.h>
@@ -11,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_address.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #define VIO_MOD_TO_REG_IND(m)	((m) / 32)
 #define VIO_MOD_TO_REG_OFF(m)	((m) % 32)
@@ -47,6 +50,9 @@ struct mtk_devapc_data {
 	/* numbers of violation index */
 	u32 vio_idx_num;
 	const struct mtk_devapc_regs_ofs *regs_ofs;
+	const u32 *vio_irq_mask;
+	/* Zero when SRAM/ROM violations do not use a separate acknowledgment. */
+	u32 sramrom_vio_idx;
 };
 
 struct mtk_devapc_context {
@@ -55,51 +61,87 @@ struct mtk_devapc_context {
 	struct clk *infra_clk;
 	const struct mtk_devapc_data *data;
 	unsigned int irq;
+	bool sramrom_disabled;
 };
+
+static u32 devapc_irq_mask(struct mtk_devapc_context *ctx, unsigned int word)
+{
+	u32 remaining = ctx->data->vio_idx_num - word * 32;
+	u32 mask = GENMASK(min(remaining, 32U) - 1, 0);
+	u32 sramrom_idx = ctx->data->sramrom_vio_idx;
+
+	if (ctx->data->vio_irq_mask)
+		mask &= ctx->data->vio_irq_mask[word];
+	if (ctx->sramrom_disabled && word == VIO_MOD_TO_REG_IND(sramrom_idx))
+		mask &= ~BIT(VIO_MOD_TO_REG_OFF(sramrom_idx));
+
+	return mask;
+}
+
+static void devapc_ack_sramrom(struct mtk_devapc_context *ctx)
+{
+	u32 idx = ctx->data->sramrom_vio_idx;
+	struct arm_smccc_res res;
+	void __iomem *reg;
+	u32 bit;
+
+	if (!idx || ctx->sramrom_disabled)
+		return;
+
+	bit = BIT(VIO_MOD_TO_REG_OFF(idx));
+	reg = ctx->infra_base + ctx->data->regs_ofs->vio_sta_offset +
+	      4 * VIO_MOD_TO_REG_IND(idx);
+	if (!(readl(reg) & bit))
+		return;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_CLR_SRAMROM_VIO,
+		      0, 0, 0, 0, 0, 0, 0, &res);
+	if (res.a0 > 1) {
+		reg = ctx->infra_base + ctx->data->regs_ofs->vio_mask_offset +
+		      4 * VIO_MOD_TO_REG_IND(idx);
+		writel(readl(reg) | bit, reg);
+		ctx->sramrom_disabled = true;
+		dev_err_ratelimited(ctx->dev,
+				    "Cannot acknowledge SRAM/ROM violation: %#lx\n",
+				    res.a0);
+		return;
+	}
+
+	dev_info_ratelimited(ctx->dev,
+			     "%s %s violation: master %#lx domain %#lx address %#lx\n",
+			    res.a0 ? "SRAM" : "ROM",
+			    res.a1 & BIT(31) ? "write" : "read",
+			    FIELD_GET(GENMASK(23, 8), res.a1),
+			    FIELD_GET(GENMASK(27, 24), res.a1), res.a2);
+}
 
 static void clear_vio_status(struct mtk_devapc_context *ctx)
 {
 	void __iomem *reg;
-	int i;
+	unsigned int i;
 
 	reg = ctx->infra_base + ctx->data->regs_ofs->vio_sta_offset;
+	devapc_ack_sramrom(ctx);
 
-	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num); i++)
-		writel(GENMASK(31, 0), reg + 4 * i);
-
-	if (VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num))
-		writel(GENMASK(VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num) - 1, 0),
-		       reg + 4 * i);
+	for (i = 0; i < DIV_ROUND_UP(ctx->data->vio_idx_num, 32); i++)
+		writel(devapc_irq_mask(ctx, i), reg + 4 * i);
 }
 
 static void mask_module_irq(struct mtk_devapc_context *ctx, bool mask)
 {
 	void __iomem *reg;
-	u32 val;
-	int i;
+	u32 val, valid;
+	unsigned int i;
 
 	reg = ctx->infra_base + ctx->data->regs_ofs->vio_mask_offset;
 
-	if (mask)
-		val = GENMASK(31, 0);
-	else
-		val = 0;
-
-	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num); i++)
+	for (i = 0; i < DIV_ROUND_UP(ctx->data->vio_idx_num, 32); i++) {
+		valid = GENMASK(min(ctx->data->vio_idx_num - i * 32, 32U) - 1, 0);
+		val = readl(reg + 4 * i) | valid;
+		if (!mask)
+			val &= ~devapc_irq_mask(ctx, i);
 		writel(val, reg + 4 * i);
-
-	if (!VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num))
-		return;
-
-	val = readl(reg + 4 * i);
-	if (mask)
-		val |= GENMASK(VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num) - 1,
-			       0);
-	else
-		val &= ~GENMASK(VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num) - 1,
-				0);
-
-	writel(val, reg + 4 * i);
+	}
 }
 
 #define PHY_DEVAPC_TIMEOUT	0x10000
@@ -234,6 +276,20 @@ static const struct mtk_devapc_regs_ofs devapc_regs_ofs_mt6779 = {
 	.vio_shift_con_offset = 0xF20,
 };
 
+/* Sources 271-282 are not interrupt sources owned by this driver. */
+static const u32 mt6768_vio_irq_mask[] = {
+	GENMASK(31, 0), GENMASK(31, 0), GENMASK(31, 0), GENMASK(31, 0),
+	GENMASK(31, 0), GENMASK(31, 0), GENMASK(31, 0), GENMASK(31, 0),
+	GENMASK(14, 0),
+};
+
+static const struct mtk_devapc_data mt6768_devapc_data = {
+	.vio_idx_num = 283,
+	.regs_ofs = &devapc_regs_ofs_mt6779,
+	.vio_irq_mask = mt6768_vio_irq_mask,
+	.sramrom_vio_idx = 270,
+};
+
 static const struct mtk_devapc_data devapc_mt6779 = {
 	.vio_idx_num = 511,
 	.regs_ofs = &devapc_regs_ofs_mt6779,
@@ -246,6 +302,9 @@ static const struct mtk_devapc_data devapc_mt8186 = {
 
 static const struct of_device_id mtk_devapc_dt_match[] = {
 	{
+		.compatible = "mediatek,mt6768-devapc",
+		.data = &mt6768_devapc_data,
+	}, {
 		.compatible = "mediatek,mt6779-devapc",
 		.data = &devapc_mt6779,
 	}, {
