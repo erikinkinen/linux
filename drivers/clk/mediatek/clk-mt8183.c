@@ -805,20 +805,6 @@ static const struct mtk_gate infra_clks[] = {
 	GATE_INFRA3(CLK_INFRA_FBIST2FPC, "infra_fbist2fpc", "msdc50_0_sel", 24),
 };
 
-static const struct mtk_gate_regs peri_cg_regs = {
-	.set_ofs = 0x20c,
-	.clr_ofs = 0x20c,
-	.sta_ofs = 0x20c,
-};
-
-#define GATE_PERI(_id, _name, _parent, _shift)			\
-	GATE_MTK(_id, _name, _parent, &peri_cg_regs, _shift,	\
-		&mtk_clk_gate_ops_no_setclr_inv)
-
-static const struct mtk_gate peri_clks[] = {
-	GATE_PERI(CLK_PERI_AXI, "peri_axi", "axi_sel", 31),
-};
-
 static u16 infra_rst_ofs[] = {
 	INFRA_RST0_SET_OFFSET,
 	INFRA_RST1_SET_OFFSET,
@@ -866,11 +852,6 @@ static const struct mtk_clk_desc mcu_desc = {
 	.clk_lock = &mt8183_clk_lock,
 };
 
-static const struct mtk_clk_desc peri_desc = {
-	.clks = peri_clks,
-	.num_clks = ARRAY_SIZE(peri_clks),
-};
-
 static const struct mtk_clk_desc topck_desc = {
 	.fixed_clks = top_fixed_clks,
 	.num_fixed_clks = ARRAY_SIZE(top_fixed_clks),
@@ -890,7 +871,6 @@ static const struct mtk_clk_desc topck_desc = {
 static const struct of_device_id of_match_clk_mt8183[] = {
 	{ .compatible = "mediatek,mt8183-infracfg", .data = &infra_desc },
 	{ .compatible = "mediatek,mt8183-mcucfg", .data = &mcu_desc },
-	{ .compatible = "mediatek,mt8183-pericfg", .data = &peri_desc, },
 	{ .compatible = "mediatek,mt8183-topckgen", .data = &topck_desc },
 	{ /* sentinel */ }
 };

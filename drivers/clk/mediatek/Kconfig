@@ -705,6 +705,16 @@ config COMMON_CLK_MT8183_MMSYS
 	help
 	  This driver supports MediaTek MT8183 mmsys clocks.
 
+config COMMON_CLK_MT8183_PERICFG
+	tristate "Clock driver for MediaTek MT8183 pericfg"
+	depends on COMMON_CLK_MT8183
+	default COMMON_CLK_MT8183
+	help
+	  Provide the peripheral AXI clock gate on MediaTek MT8183.
+	  This separates peripheral clocks from the top-level provider.
+	  The provider defaults to the SoC clock support setting.
+	  The driver can also be built as a module.
+
 config COMMON_CLK_MT8183_VDECSYS
 	tristate "Clock driver for MediaTek MT8183 vdecsys"
 	depends on COMMON_CLK_MT8183
