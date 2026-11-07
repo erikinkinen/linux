@@ -425,6 +425,8 @@ patternProperties:
     description: CZ.NIC, z.s.p.o.
   "^dallas,.*":
     description: Maxim Integrated Products (formerly Dallas Semiconductor)
+  "^daria,.*":
+    description: DARIA (Multi Ways International L.L.C.)
   "^dataimage,.*":
     description: DataImage, Inc.
   "^davicom,.*":
@@ -696,6 +698,8 @@ patternProperties:
     description: Giantec Semiconductor, Inc.
   "^giantplus,.*":
     description: Giantplus Technology Co., Ltd.
+  "^gigaset,.*":
+    description: Gigaset Technologies GmbH
   "^gira,.*":
     description: Gira Giersiepen GmbH & Co. KG
   "^glinet,.*":
