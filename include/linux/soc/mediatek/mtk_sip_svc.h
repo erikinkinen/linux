@@ -31,4 +31,7 @@
 /* IOMMU related SMC call */
 #define MTK_SIP_KERNEL_IOMMU_CONTROL	MTK_SIP_SMC_CMD(0x514)
 
+/* DEVAPC SRAM/ROM violation acknowledgment */
+#define MTK_SIP_KERNEL_CLR_SRAMROM_VIO	MTK_SIP_SMC_CMD(0x26c)
+
 #endif
