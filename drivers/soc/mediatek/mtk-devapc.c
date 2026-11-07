@@ -64,11 +64,12 @@ static void clear_vio_status(struct mtk_devapc_context *ctx)
 
 	reg = ctx->infra_base + ctx->data->regs_ofs->vio_sta_offset;
 
-	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num) - 1; i++)
+	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num); i++)
 		writel(GENMASK(31, 0), reg + 4 * i);
 
-	writel(GENMASK(VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num) - 1, 0),
-	       reg + 4 * i);
+	if (VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num))
+		writel(GENMASK(VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num) - 1, 0),
+		       reg + 4 * i);
 }
 
 static void mask_module_irq(struct mtk_devapc_context *ctx, bool mask)
@@ -84,8 +85,11 @@ static void mask_module_irq(struct mtk_devapc_context *ctx, bool mask)
 	else
 		val = 0;
 
-	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num) - 1; i++)
+	for (i = 0; i < VIO_MOD_TO_REG_IND(ctx->data->vio_idx_num); i++)
 		writel(val, reg + 4 * i);
+
+	if (!VIO_MOD_TO_REG_OFF(ctx->data->vio_idx_num))
+		return;
 
 	val = readl(reg + 4 * i);
 	if (mask)
