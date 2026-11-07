@@ -13,8 +13,10 @@ description:
   In MediaTek SoCs, the CIRQ is a low power interrupt controller designed to
   work outside of MCUSYS which comprises with Cortex-Ax cores, CCI and GIC.
   The external interrupts (outside MCUSYS) will feed through CIRQ and connect
-  to GIC in MCUSYS. When CIRQ is enabled, it will record the edge-sensitive
-  interrupts and generate a pulse signal to parent interrupt controller when
+  to GIC in MCUSYS. When CIRQ is enabled, it records external interrupts
+  in its SoC-specific capture mode. MT6768 retains level-sensitive inputs
+  as well as edges; the other supported integrations record edges only.
+  CIRQ generates a pulse signal to the parent interrupt controller when a
   flush command is executed. With CIRQ, MCUSYS can be completely turned off
   to improve the system power consumption without losing interrupts.
 
@@ -23,6 +25,7 @@ properties:
     items:
       - enum:
           - mediatek,mt2701-cirq
+          - mediatek,mt6768-cirq
           - mediatek,mt8135-cirq
           - mediatek,mt8173-cirq
           - mediatek,mt8192-cirq
