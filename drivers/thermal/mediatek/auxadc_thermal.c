@@ -837,7 +837,7 @@ static int raw_to_mcelsius_v1(struct mtk_thermal *mt, int sensno, s32 raw)
 	tmp = 203450520 << 3;
 	tmp /= mt->conf->cali_val + mt->o_slope;
 	tmp /= 10000 + mt->adc_ge;
-	tmp *= raw - mt->vts[sensno] - 3350;
+	tmp *= raw - mt->vts[mt->conf->vts_index[sensno]] - 3350;
 	tmp >>= 3;
 
 	return mt->degc_cali * 500 - tmp;
@@ -1295,7 +1295,7 @@ static int mtk_thermal_get_calibration_data(struct device *dev,
 	/* Start with default values */
 	mt->adc_ge = 512;
 	mt->adc_oe = 512;
-	for (i = 0; i < mt->conf->num_sensors; i++)
+	for (i = 0; i < MAX_NUM_VTS; i++)
 		mt->vts[i] = 260;
 	mt->degc_cali = 40;
 	mt->o_slope = 0;
