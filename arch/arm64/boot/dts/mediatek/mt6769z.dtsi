@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2026 Erik Inkinen <erik.inkinen@erikinkinen.fi> */
+
+#include "mt6768.dtsi"
+
+&rng {
+	compatible = "mediatek,mt6769-rng", "mediatek,mt6768-rng";
+};
