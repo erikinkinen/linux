@@ -6661,10 +6661,15 @@ sub process {
 # check for $InitAttributeData (ie: __initdata) with const
 		if ($line =~ /\bconst\b/ && $line =~ /($InitAttributeData)/) {
 			my $attr = $1;
+			# A writable pointer may refer to const init data.
+			my $mutable_pointer = $line =~ /\*\s*
+				(?:(?:volatile|restrict|__restrict|__restrict__|
+				      __rcu|__percpu|__iomem|__user)\s+)*
+				$Ident(?:\s*\[[^]]*\])*\s+$attr\s*[=;]/x;
 			$attr =~ /($InitAttributePrefix)(.*)/;
 			my $attr_prefix = $1;
 			my $attr_type = $2;
-			if (ERROR("INIT_ATTRIBUTE",
+			if (!$mutable_pointer && ERROR("INIT_ATTRIBUTE",
 				  "Use of const init definition must use ${attr_prefix}initconst\n" . $herecurr) &&
 			    $fix) {
 				$fixed[$fixlinenr] =~
