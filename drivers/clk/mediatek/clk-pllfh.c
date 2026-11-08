@@ -144,6 +144,15 @@ static int pllfh_init(struct mtk_fh *fh, struct mtk_pllfh_data *pllfh_data)
 	regs->reg_slope0 = base + offset->offset_slope0;
 	regs->reg_slope1 = base + offset->offset_slope1;
 
+	if (offset->offset_hp_en_set) {
+		regs->reg_hp_en_set = base + offset->offset_hp_en_set;
+		regs->reg_hp_en_clr = base + offset->offset_hp_en_clr;
+		regs->reg_clk_con_set = base + offset->offset_clk_con_set;
+		regs->reg_clk_con_clr = base + offset->offset_clk_con_clr;
+		regs->reg_rst_con_set = base + offset->offset_rst_con_set;
+		regs->reg_rst_con_clr = base + offset->offset_rst_con_clr;
+	}
+
 	regs->reg_cfg = fhx_base + offset->offset_cfg;
 	regs->reg_updnlmt = fhx_base + offset->offset_updnlmt;
 	regs->reg_dds = fhx_base + offset->offset_dds;
