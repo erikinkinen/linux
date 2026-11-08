@@ -218,7 +218,7 @@ static int fhctl_hopping(struct mtk_fh *fh, unsigned int new_dds,
 
 	spin_unlock_irqrestore(lock, flags);
 
-	if (postdiv && postdiv < pll_postdiv)
+	if (!ret && postdiv && postdiv < pll_postdiv)
 		__set_postdiv(pll, postdiv);
 
 	return ret;
