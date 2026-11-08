@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Copyright (c) 2026 Erik Inkinen <erik.inkinen@erikinkinen.fi> */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include "mt6769z.dtsi"
+#include "mt6358.dtsi"
+
+/ {
+	model = "Volla Phone 22";
+	compatible = "volla,mimameid", "gigaset,gs5",
+		     "mediatek,mt6769z", "mediatek,mt6768";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm0 0 157538>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <128>;
+	};
+
+	firmware {
+		cpu-power {
+			compatible = "mediatek,mt6768-smp-v1";
+		};
+
+		system-suspend {
+			compatible = "mediatek,mt6768-suspend-v1";
+			interrupt-parent = <&cirq>;
+			interrupts = <GIC_SPI 195 IRQ_TYPE_LEVEL_LOW>;
+			mediatek,spm = <&scpsys>;
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 1 0>;
+	};
+
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 78 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		atf@4ce00000 {
+			reg = <0 0x4ce00000 0 0x60000>;
+			no-map;
+		};
+
+		debug-kinfo@4d000000 {
+			reg = <0 0x4d000000 0 0x10000>;
+			no-map;
+		};
+
+		ramoops@4d010000 {
+			compatible = "ramoops";
+			reg = <0 0x4d010000 0 0xe0000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			max-reason = <5>;
+		};
+
+		minirdump@4d0f0000 {
+			reg = <0 0x4d0f0000 0 0x10000>;
+			no-map;
+		};
+
+		modem-shared@6c000000 {
+			reg = <0 0x6c000000 0 0x900000>;
+			no-map;
+		};
+
+		tee@70000000 {
+			reg = <0 0x70000000 0 0x3c00000>;
+			no-map;
+		};
+
+		spm@77ff0000 {
+			reg = <0 0x77ff0000 0 0x10000>;
+			no-map;
+		};
+
+		modem-cache@78000000 {
+			reg = <0 0x78000000 0 0x1600000>;
+			no-map;
+		};
+
+		framebuffer@7cfb0000 {
+			reg = <0 0x7cfb0000 0 0x2250000>;
+			no-map;
+		};
+
+		tee-shared@7f200000 {
+			reg = <0 0x7f200000 0 0x200000>;
+			no-map;
+		};
+
+		tee-secmem@7f400000 {
+			reg = <0 0x7f400000 0 0x200000>;
+			no-map;
+		};
+
+		gz-log@7f600000 {
+			reg = <0 0x7f600000 0 0x41000>;
+			no-map;
+		};
+
+		firmware@7f700000 {
+			reg = <0 0x7f700000 0 0xc0000>;
+			no-map;
+		};
+
+		log-store@7f7c0000 {
+			reg = <0 0x7f7c0000 0 0x40000>;
+			no-map;
+		};
+
+		gz@7f800000 {
+			reg = <0 0x7f800000 0 0x800000>;
+			no-map;
+		};
+
+		scp@90900000 {
+			reg = <0 0x90900000 0 0xf600000>;
+			no-map;
+		};
+
+		modem-tags@9fff0000 {
+			reg = <0 0x9fff0000 0 0x10000>;
+			no-map;
+		};
+
+		modem-fw@a2000000 {
+			reg = <0 0xa2000000 0 0x10000000>;
+			no-map;
+		};
+
+		tee-log@bfc00000 {
+			reg = <0 0xbfc00000 0 0x20000>;
+			no-map;
+		};
+
+		atf-log@bfe00000 {
+			reg = <0 0xbfe00000 0 0x40000>;
+			no-map;
+		};
+
+		atf-ramdump@bff80000 {
+			reg = <0 0xbff80000 0 0x80000>;
+			no-map;
+		};
+
+		dram-training@13ffff000 {
+			reg = <0x1 0x3ffff000 0 0x1000>;
+			no-map;
+		};
+	};
+};
+
+&cci {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu0 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu1 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu2 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu3 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu4 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu5 {
+	proc-supply = <&mt6358_vproc12_reg>;
+	sram-supply = <&mt6358_vsram_proc12_reg>;
+};
+
+&cpu6 {
+	proc-supply = <&mt6358_vproc11_reg>;
+	sram-supply = <&mt6358_vsram_proc11_reg>;
+};
+
+&cpu7 {
+	proc-supply = <&mt6358_vproc11_reg>;
+	sram-supply = <&mt6358_vsram_proc11_reg>;
+};
+
+&cpu_sleep {
+	/* The firmware stalls when entering this state through PSCI alone. */
+	status = "disabled";
+};
+
+&dsi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "auo,td4321";
+		reg = <0>;
+		reset-gpios = <&pio 45 GPIO_ACTIVE_LOW>;
+		vddio-supply = <&panel_vddio>;
+		avdd-supply = <&panel_avdd>;
+		avee-supply = <&panel_avee>;
+		backlight = <&backlight>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_pins>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out>;
+			};
+		};
+	};
+};
+
+&dsi_out {
+	remote-endpoint = <&panel_in>;
+};
+
+&dvfsrc {
+	mediatek,spm-firmware-index = <1>;
+};
+
+&gpu {
+	/delete-property/ interconnects;
+};
+
+&i2c0 {
+	status = "okay";
+
+	touchscreen@2c {
+		compatible = "ovti,tcm-i2c";
+		reg = <0x2c>;
+		interrupt-parent = <&pio>;
+		interrupts = <1 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+
+		panel = <&panel>;
+		reset-gpios = <&pio 23 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&mt6358_vldo28_reg>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2340>;
+	};
+
+	regulator@3e {
+		compatible = "ti,tps65132";
+		reg = <0x3e>;
+
+		panel_avdd: outp {
+			regulator-name = "panel-avdd";
+			regulator-min-microvolt = <5500000>;
+			regulator-max-microvolt = <5500000>;
+			enable-gpios = <&pio 169 GPIO_ACTIVE_HIGH>;
+		};
+
+		panel_avee: outn {
+			regulator-name = "panel-avee";
+			regulator-min-microvolt = <5500000>;
+			regulator-max-microvolt = <5500000>;
+			enable-gpios = <&pio 165 GPIO_ACTIVE_HIGH>;
+		};
+	};
+};
+
+&i2c3 {
+	status = "okay";
+
+	nfc@8 {
+		compatible = "st,st21nfcb-i2c";
+		reg = <0x8>;
+		interrupt-parent = <&pio>;
+		interrupts = <9 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&pio 159 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&keyboard {
+	pinctrl-names = "default";
+	pinctrl-0 = <&keyboard_pins>;
+	linux,keymap = <MATRIX_KEY(0x00, 0x00, KEY_VOLUMEDOWN)>;
+	keypad,num-rows = <1>;
+	keypad,num-columns = <1>;
+	debounce-delay-ms = <32>;
+	status = "okay";
+};
+
+&mfg {
+	domain-supply = <&mt6358_vgpu_reg>;
+};
+
+&mfg_async {
+	domain-supply = <&mt6358_vsram_gpu_reg>;
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&mmc0 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc0_pins>;
+	pinctrl-1 = <&mmc0_pins>;
+	bus-width = <8>;
+	non-removable;
+	no-sd;
+	no-sdio;
+	max-frequency = <200000000>;
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+	vmmc-supply = <&mt6358_vemc_reg>;
+	vqmmc-supply = <&mt6358_vio18_reg>;
+	assigned-clocks = <&topckgen CLK_TOP_MSDC50_0_SEL>,
+			  <&topckgen CLK_TOP_MSDC50_0_HCLK_SEL>;
+	assigned-clock-parents = <&apmixedsys CLK_APMIXED_MSDCPLL>, <&clk26m>;
+	status = "okay";
+};
+
+&mt6358_vdram2_reg {
+	regulator-always-on;
+};
+
+&mt6358keys {
+	home {
+		linux,keycodes = <KEY_VOLUMEUP>;
+		wakeup-source;
+	};
+};
+
+&mt6358rtc {
+	system-power-controller;
+};
+
+&pio {
+	interrupt-parent = <&cirq>;
+
+	display_pwm_pins: display-pwm-pins {
+		pins {
+			pinmux = <PINMUX_GPIO43__FUNC_DISP_PWM>;
+			bias-disable;
+		};
+	};
+
+	keyboard_pins: keyboard-pins {
+		pins {
+			pinmux = <PINMUX_GPIO92__FUNC_KPROW0>,
+				 <PINMUX_GPIO93__FUNC_KPCOL0>;
+		};
+	};
+
+	mmc0_pins: mmc0-pins {
+		pins-cmd-data {
+			pinmux = <PINMUX_GPIO122__FUNC_MSDC0_CMD>,
+				 <PINMUX_GPIO123__FUNC_MSDC0_DAT0>,
+				 <PINMUX_GPIO128__FUNC_MSDC0_DAT1>,
+				 <PINMUX_GPIO125__FUNC_MSDC0_DAT2>,
+				 <PINMUX_GPIO132__FUNC_MSDC0_DAT3>,
+				 <PINMUX_GPIO126__FUNC_MSDC0_DAT4>,
+				 <PINMUX_GPIO129__FUNC_MSDC0_DAT5>,
+				 <PINMUX_GPIO127__FUNC_MSDC0_DAT6>,
+				 <PINMUX_GPIO130__FUNC_MSDC0_DAT7>;
+			input-enable;
+			drive-strength = <4>;
+		};
+
+		pins-clock {
+			pinmux = <PINMUX_GPIO124__FUNC_MSDC0_CLK>;
+			drive-strength = <4>;
+		};
+
+		pins-strobe {
+			pinmux = <PINMUX_GPIO131__FUNC_MSDC0_DSL>;
+			drive-strength = <4>;
+		};
+
+		pins-reset {
+			pinmux = <PINMUX_GPIO133__FUNC_MSDC0_RSTB>;
+			drive-strength = <4>;
+		};
+	};
+
+	panel_reset_pins: panel-reset-pins {
+		pins {
+			pinmux = <PINMUX_GPIO45__FUNC_GPIO45>;
+			bias-disable;
+		};
+	};
+
+	ts_int_active: touchscreen-int-pins {
+		pins {
+			pinmux = <PINMUX_GPIO1__FUNC_GPIO1>;
+			input-enable;
+		};
+	};
+
+	ts_reset_active: touchscreen-reset-pins {
+		pins {
+			pinmux = <PINMUX_GPIO23__FUNC_GPIO23>;
+			bias-disable;
+		};
+	};
+};
+
+&pmic {
+	interrupts-extended = <&pio 144 IRQ_TYPE_LEVEL_HIGH>;
+};
+
+&pwm0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&display_pwm_pins>;
+	status = "okay";
+};
+
+&rng {
+	/* The firmware does not expose a safe way to query this ID. */
+	mediatek,smc-id = <0xc200026a>;
+};
+
+&u2phy {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+};
+
+&usb {
+	dr_mode = "otg";
+	status = "okay";
+
+	usb_con: connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+	};
+};
