@@ -192,5 +192,25 @@
 			reg = <0 0xc530620 0 0x20>,
 			      <0 0xc530690 0 0x10>;
 		};
+
+		uart0: serial@11002000 {
+			compatible = "mediatek,mt6763-uart", "mediatek,mt6577-uart";
+			reg = <0 0x11002000 0 0x1000>;
+			interrupts = <GIC_SPI 91 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&clk26m>, <&infracfg_ao CLK_INFRACFG_AO_UART0_CG>;
+			clock-names = "baud", "bus";
+
+			status = "disabled";
+		};
+
+		uart1: serial@11003000 {
+			compatible = "mediatek,mt6763-uart", "mediatek,mt6577-uart";
+			reg = <0 0x11003000 0 0x1000>;
+			interrupts = <GIC_SPI 92 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&clk26m>, <&infracfg_ao CLK_INFRACFG_AO_UART1_CG>;
+			clock-names = "baud", "bus";
+
+			status = "disabled";
+		};
 	};
 };
