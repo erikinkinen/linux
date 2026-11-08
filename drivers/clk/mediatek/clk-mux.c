@@ -10,6 +10,8 @@
 #include <linux/container_of.h>
 #include <linux/dev_printk.h>
 #include <linux/err.h>
+#include <linux/iopoll.h>
+#include <linux/printk.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/regmap.h>
@@ -157,6 +159,131 @@ static void mtk_clk_mux_hwv_disable(struct clk_hw *hw)
 					0, MTK_WAIT_HWV_DONE_US);
 }
 
+/* MT6878 AP request echo and shared-voter completion bounds. */
+#define MTK_HWV_REQUEST_TIMEOUT_US	100000
+#define MTK_HWV_DONE_TIMEOUT_US		5000000
+
+static int mtk_clk_mux_hwv_release(struct mtk_clk_mux *mux)
+{
+	u32 mask = BIT(mux->data->gate_shift);
+	u32 val;
+	int ret;
+
+	ret = regmap_write(mux->regmap_hwv, mux->data->hwv_clr_ofs, mask);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(mux->regmap_hwv, mux->data->hwv_set_ofs,
+				       val, !(val & mask), 1, MTK_HWV_REQUEST_TIMEOUT_US);
+	if (ret)
+		return ret;
+
+	/* Other processors may retain a vote, so do not wait for gate-off. */
+	return regmap_read_poll_timeout(mux->regmap_hwv, mux->data->hwv_sta_ofs,
+					val, val & mask, 1, MTK_HWV_DONE_TIMEOUT_US);
+}
+
+static int mtk_clk_mux_hwv_read_ready(struct mtk_clk_mux *mux, bool *done, u32 *val)
+{
+	u32 mask = BIT(mux->data->gate_shift);
+	int ret;
+
+	if (!*done) {
+		ret = regmap_read(mux->regmap_hwv, mux->data->hwv_sta_ofs, val);
+		if (ret)
+			return ret;
+		*done = *val & mask;
+	}
+
+	if (*done)
+		return regmap_read(mux->regmap, mux->data->mux_ofs, val);
+
+	*val = mask;
+	return 0;
+}
+
+static int mtk_clk_mux_hwv_prepare(struct clk_hw *hw)
+{
+	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+	u32 mask = BIT(mux->data->gate_shift);
+	bool done = false;
+	u32 original, val;
+	int ret, status, cleanup;
+
+	ret = regmap_read(mux->regmap_hwv, mux->data->hwv_set_ofs, &original);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(mux->regmap_hwv, mux->data->hwv_set_ofs, mask);
+	if (ret)
+		goto restore_vote;
+
+	ret = regmap_read_poll_timeout(mux->regmap_hwv, mux->data->hwv_set_ofs,
+				       val, val & mask, 1, MTK_HWV_REQUEST_TIMEOUT_US);
+	if (ret)
+		goto restore_vote;
+
+	/* Latch DONE and bound the combined DONE/physical-gate wait. */
+	ret = read_poll_timeout(mtk_clk_mux_hwv_read_ready, status,
+				status || !(val & mask), 1, MTK_HWV_DONE_TIMEOUT_US,
+				false, mux, &done, &val);
+	if (!ret)
+		ret = status;
+	if (!ret)
+		return 0;
+
+restore_vote:
+	/* A failed prepare must not remove a pre-existing firmware AP vote. */
+	if (!(original & mask)) {
+		cleanup = mtk_clk_mux_hwv_release(mux);
+		if (cleanup)
+			pr_err_ratelimited("%s: failed to restore AP vote: %d\n",
+					   clk_hw_get_name(hw), cleanup);
+	}
+	return ret;
+}
+
+static void mtk_clk_mux_hwv_unprepare(struct clk_hw *hw)
+{
+	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+	int ret;
+
+	ret = mtk_clk_mux_hwv_release(mux);
+	if (ret)
+		pr_err_ratelimited("%s: failed to release AP vote: %d\n",
+				   clk_hw_get_name(hw), ret);
+}
+
+static int mtk_clk_mux_hwv_is_prepared(struct clk_hw *hw)
+{
+	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+	u32 val;
+	int ret;
+
+	ret = regmap_read(mux->regmap_hwv, mux->data->hwv_set_ofs, &val);
+	if (ret) {
+		pr_err_ratelimited("%s: failed to read AP vote: %d\n",
+				   clk_hw_get_name(hw), ret);
+		return 0;
+	}
+	return !!(val & BIT(mux->data->gate_shift));
+}
+
+static int mtk_clk_mux_hwv_is_enabled(struct clk_hw *hw)
+{
+	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
+	u32 val;
+	int ret;
+
+	ret = regmap_read(mux->regmap, mux->data->mux_ofs, &val);
+	if (ret) {
+		pr_err_ratelimited("%s: failed to read physical gate: %d\n",
+				   clk_hw_get_name(hw), ret);
+		return 0;
+	}
+	return !(val & BIT(mux->data->gate_shift));
+}
+
 static u8 mtk_clk_mux_get_parent(struct clk_hw *hw)
 {
 	struct mtk_clk_mux *mux = to_mtk_clk_mux(hw);
@@ -228,7 +355,8 @@ static int mtk_clk_mux_determine_rate(struct clk_hw *hw,
 
 static bool mtk_clk_mux_uses_hwv(const struct clk_ops *ops)
 {
-	if (ops == &mtk_mux_gate_hwv_fenc_clr_set_upd_ops)
+	if (ops == &mtk_mux_gate_hwv_fenc_clr_set_upd_ops ||
+	    ops == &mtk_mux_gate_hwv_prepare_clr_set_upd_ops)
 		return true;
 
 	return false;
@@ -270,6 +398,18 @@ const struct clk_ops mtk_mux_gate_hwv_fenc_clr_set_upd_ops = {
 	.determine_rate = mtk_clk_mux_determine_rate,
 };
 EXPORT_SYMBOL_GPL(mtk_mux_gate_hwv_fenc_clr_set_upd_ops);
+
+/* These voters can wait for firmware; never poll them under the enable lock. */
+const struct clk_ops mtk_mux_gate_hwv_prepare_clr_set_upd_ops = {
+	.prepare = mtk_clk_mux_hwv_prepare,
+	.unprepare = mtk_clk_mux_hwv_unprepare,
+	.is_prepared = mtk_clk_mux_hwv_is_prepared,
+	.is_enabled = mtk_clk_mux_hwv_is_enabled,
+	.get_parent = mtk_clk_mux_get_parent,
+	.set_parent = mtk_clk_mux_set_parent_setclr_lock,
+	.determine_rate = mtk_clk_mux_determine_rate,
+};
+EXPORT_SYMBOL_GPL(mtk_mux_gate_hwv_prepare_clr_set_upd_ops);
 
 static struct clk_hw *mtk_clk_register_mux(struct device *dev,
 					   const struct mtk_mux *mux,
