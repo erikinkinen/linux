@@ -454,6 +454,16 @@ static const char * const mt6878_parents_mfg_ref_sel[] = {
 	"mainpll_d5_d2",
 };
 
+static const char * const mt6878_parents_mfg_int0_sel[] = {
+	"mfg_ref_ck",
+	"mfgpll_ck",
+};
+
+static const char * const mt6878_parents_mfg1_int1_sel[] = {
+	"mfgsc_ref_ck",
+	"mfgscpll_ck",
+};
+
 static const char * const mt6878_parents_apll_si0_m_sel[] = {
 	"aud_1_sel",
 	"aud_2_sel",
@@ -796,6 +806,10 @@ static const struct mtk_mux mt6878_top_muxes[] = {
 			     0x190, 0x194, 0x198, 8, 2, 15, 0xc, 11),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_MFGSC_REF_SEL, "mfgsc_ref_sel", mt6878_parents_mfg_ref_sel,
 			     0x190, 0x194, 0x198, 16, 2, 23, 0xc, 12),
+	MUX_CLR_SET(CLK_TOP_MFG_INT0_SEL, "mfg_int0_sel", mt6878_parents_mfg_int0_sel, 0x120,
+		    0x124, 0x128, 16, 1),
+	MUX_CLR_SET(CLK_TOP_MFG1_INT1_SEL, "mfg1_int1_sel", mt6878_parents_mfg1_int1_sel, 0x120,
+		    0x124, 0x128, 17, 1),
 };
 
 static const struct mtk_composite mt6878_top_audio[] = {
