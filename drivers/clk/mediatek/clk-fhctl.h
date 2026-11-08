@@ -13,12 +13,19 @@ enum fhctl_variant {
 	FHCTL_PLLFH_V1,
 	FHCTL_PLLFH_V2,
 	FHCTL_PLLFH_V2_1,
+	FHCTL_PLLFH_V2_SETCLR,
 };
 
 struct fhctl_offset {
 	u32 offset_hp_en;
+	u32 offset_hp_en_set;
+	u32 offset_hp_en_clr;
 	u32 offset_clk_con;
+	u32 offset_clk_con_set;
+	u32 offset_clk_con_clr;
 	u32 offset_rst_con;
+	u32 offset_rst_con_set;
+	u32 offset_rst_con_clr;
 	u32 offset_slope0;
 	u32 offset_slope1;
 	u32 offset_cfg;

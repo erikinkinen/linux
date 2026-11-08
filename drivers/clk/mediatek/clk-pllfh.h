@@ -44,8 +44,14 @@ struct mtk_pllfh_data {
 
 struct fh_pll_regs {
 	void __iomem *reg_hp_en;
+	void __iomem *reg_hp_en_set;
+	void __iomem *reg_hp_en_clr;
 	void __iomem *reg_clk_con;
+	void __iomem *reg_clk_con_set;
+	void __iomem *reg_clk_con_clr;
 	void __iomem *reg_rst_con;
+	void __iomem *reg_rst_con_set;
+	void __iomem *reg_rst_con_clr;
 	void __iomem *reg_slope0;
 	void __iomem *reg_slope1;
 	void __iomem *reg_cfg;

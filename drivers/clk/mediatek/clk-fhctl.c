@@ -53,6 +53,25 @@ static const struct fhctl_offset fhctl_offset_v2_1 = {
 	.offset_mon = 0x10,
 };
 
+static const struct fhctl_offset fhctl_offset_v2_setclr = {
+	.offset_hp_en_set = 0x100,
+	.offset_hp_en_clr = 0x104,
+	.offset_hp_en = 0x0,
+	.offset_clk_con_set = 0x108,
+	.offset_clk_con_clr = 0x10c,
+	.offset_clk_con = 0x8,
+	.offset_rst_con_set = 0x110,
+	.offset_rst_con_clr = 0x114,
+	.offset_rst_con = 0xc,
+	.offset_slope0 = 0x10,
+	.offset_slope1 = 0x14,
+	.offset_cfg = 0x0,
+	.offset_updnlmt = 0x4,
+	.offset_dds = 0x8,
+	.offset_dvfs = 0xc,
+	.offset_mon = 0x10,
+};
+
 const struct fhctl_offset *fhctl_get_offset_table(enum fhctl_variant v)
 {
 	switch (v) {
@@ -62,9 +81,27 @@ const struct fhctl_offset *fhctl_get_offset_table(enum fhctl_variant v)
 		return &fhctl_offset_v2;
 	case FHCTL_PLLFH_V2_1:
 		return &fhctl_offset_v2_1;
+	case FHCTL_PLLFH_V2_SETCLR:
+		return &fhctl_offset_v2_setclr;
 	default:
 		return ERR_PTR(-EINVAL);
 	};
+}
+
+/* Set/clear aliases preserve other processors' concurrent requests. */
+static void fhctl_update_bit(void __iomem *reg, void __iomem *set,
+			     void __iomem *clr, u32 mask, bool enable)
+{
+	u32 val;
+
+	if (set && clr) {
+		writel(mask, enable ? set : clr);
+		return;
+	}
+
+	val = readl(reg);
+	val = enable ? val | mask : val & ~mask;
+	writel(val, reg);
 }
 
 static void dump_hw(struct mtk_clk_pll *pll, struct fh_pll_regs *regs,
@@ -110,8 +147,8 @@ static int fhctl_set_ssc_regs(struct mtk_clk_pll *pll, struct fh_pll_regs *regs,
 						 data->updnlmt_shft;
 
 		writel(updnlmt_val, regs->reg_updnlmt);
-		writel(readl(regs->reg_hp_en) | BIT(data->fh_id),
-		       regs->reg_hp_en);
+		fhctl_update_bit(regs->reg_hp_en, regs->reg_hp_en_set,
+				 regs->reg_hp_en_clr, BIT(data->fh_id), true);
 		/* Enable SSC */
 		writel(readl(regs->reg_cfg) | data->frddsx_en, regs->reg_cfg);
 		/* Enable Hopping control */
@@ -119,8 +156,8 @@ static int fhctl_set_ssc_regs(struct mtk_clk_pll *pll, struct fh_pll_regs *regs,
 
 	} else {
 		/* Switch to APMIXEDSYS control */
-		writel(readl(regs->reg_hp_en) & ~BIT(data->fh_id),
-		       regs->reg_hp_en);
+		fhctl_update_bit(regs->reg_hp_en, regs->reg_hp_en_set,
+				 regs->reg_hp_en_clr, BIT(data->fh_id), false);
 		/* Wait for DDS to be stable */
 		udelay(30);
 	}
@@ -148,7 +185,8 @@ static int hopping_hw_flow(struct mtk_clk_pll *pll, struct fh_pll_regs *regs,
 	writel(data->slope0_value, regs->reg_slope0);
 	writel(data->slope1_value, regs->reg_slope1);
 
-	writel(readl(regs->reg_hp_en) | BIT(data->fh_id), regs->reg_hp_en);
+	fhctl_update_bit(regs->reg_hp_en, regs->reg_hp_en_set,
+			 regs->reg_hp_en_clr, BIT(data->fh_id), true);
 	writel((new_dds) | (data->dvfs_tri), regs->reg_dvfs);
 
 	/* Wait 1000 us until DDS stable */
@@ -165,7 +203,8 @@ static int hopping_hw_flow(struct mtk_clk_pll *pll, struct fh_pll_regs *regs,
 		       data->pcwchg);
 
 	writel(con_pcw_tmp, pll->pcw_addr);
-	writel(readl(regs->reg_hp_en) & ~BIT(data->fh_id), regs->reg_hp_en);
+	fhctl_update_bit(regs->reg_hp_en, regs->reg_hp_en_set,
+			 regs->reg_hp_en_clr, BIT(data->fh_id), false);
 
 	if (state->ssc_rate)
 		fhctl_set_ssc_regs(pll, regs, data, state->ssc_rate);
@@ -258,16 +297,13 @@ void fhctl_hw_init(struct mtk_fh *fh)
 	const struct fh_pll_data data = fh->pllfh_data->data;
 	struct fh_pll_state state = fh->pllfh_data->state;
 	struct fh_pll_regs regs = fh->regs;
-	u32 val;
-
-	/* initial hw register */
-	val = readl(regs.reg_clk_con) | BIT(data.fh_id);
-	writel(val, regs.reg_clk_con);
-
-	val = readl(regs.reg_rst_con) & ~BIT(data.fh_id);
-	writel(val, regs.reg_rst_con);
-	val = readl(regs.reg_rst_con) | BIT(data.fh_id);
-	writel(val, regs.reg_rst_con);
+	/* Enable and reset this channel without changing firmware-owned bits. */
+	fhctl_update_bit(regs.reg_clk_con, regs.reg_clk_con_set,
+			 regs.reg_clk_con_clr, BIT(data.fh_id), true);
+	fhctl_update_bit(regs.reg_rst_con, regs.reg_rst_con_set,
+			 regs.reg_rst_con_clr, BIT(data.fh_id), false);
+	fhctl_update_bit(regs.reg_rst_con, regs.reg_rst_con_set,
+			 regs.reg_rst_con_clr, BIT(data.fh_id), true);
 
 	writel(0x0, regs.reg_cfg);
 	writel(0x0, regs.reg_updnlmt);
