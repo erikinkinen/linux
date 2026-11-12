@@ -4,6 +4,7 @@
  * Author: Jjian Zhou <jjian.zhou.@mediatek.com>
  */
 
+#include <linux/align.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
@@ -61,10 +62,16 @@ static int mtk_vcp_mbox_send_data(struct mbox_chan *chan, void *data)
 	struct mtk_ipi_info *ipi_info = data;
 	u32 status;
 
-	if (!ipi_info->msg) {
+	if (!ipi_info || !ipi_info->msg) {
 		dev_err(priv->dev, "msg buffer is NULL.\n");
 		return -EINVAL;
 	}
+
+	if (ipi_info->index >= MTK_VCP_MBOX_MAX_IRQS ||
+	    !IS_ALIGNED(ipi_info->slot_ofs, sizeof(u32)) ||
+	    ipi_info->slot_ofs > MTK_VCP_MBOX_SLOT_MAX_SIZE ||
+	    ipi_info->len > (MTK_VCP_MBOX_SLOT_MAX_SIZE - ipi_info->slot_ofs) / sizeof(u32))
+		return -EINVAL;
 
 	status = readl(priv->base + priv->cfg->set_in);
 	if (status & BIT(ipi_info->index)) {
@@ -72,8 +79,6 @@ static int mtk_vcp_mbox_send_data(struct mbox_chan *chan, void *data)
 		return -EBUSY;
 	}
 
-	if (ipi_info->slot_ofs + ipi_info->len > MTK_VCP_MBOX_SLOT_MAX_SIZE)
-		return -EINVAL;
 	__iowrite32_copy(priv->base + ipi_info->slot_ofs, ipi_info->msg,
 			 ipi_info->len);
 
