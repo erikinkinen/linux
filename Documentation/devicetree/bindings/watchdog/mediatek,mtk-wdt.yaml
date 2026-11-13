@@ -15,6 +15,15 @@ description:
 
 allOf:
   - $ref: watchdog.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-wdt
+    then:
+      properties:
+        reboot-mode:
+          $ref: /schemas/power/reset/syscon-reboot-mode.yaml#
 
 properties:
   compatible:
@@ -27,6 +36,8 @@ properties:
           - mediatek,mt6795-wdt
           - mediatek,mt6797-wdt
           - mediatek,mt6833-wdt
+          - mediatek,mt6877-wdt
+          - mediatek,mt6878-wdt
           - mediatek,mt6895-wdt
           - mediatek,mt7986-wdt
           - mediatek,mt7988-wdt
@@ -62,6 +73,18 @@ properties:
       - items:
           - const: mediatek,mt6797-wdt
           - const: mediatek,mt6589-wdt
+        deprecated: true
+      - items:
+          - const: mediatek,mt6878-wdt
+          - const: syscon
+      - items:
+          - const: mediatek,mt6877-wdt
+          - const: mediatek,mt6589-wdt
+        deprecated: true
+      - items:
+          - const: mediatek,mt6878-wdt
+          - const: mediatek,mt6589-wdt
+          - const: syscon
         deprecated: true
 
   reg:
