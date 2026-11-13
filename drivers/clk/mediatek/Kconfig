@@ -587,6 +587,17 @@ config COMMON_CLK_MT6797_VENCSYS
 	help
 	  This driver supports MediaTek MT6797 vencsys clocks.
 
+config COMMON_CLK_MT6878
+	bool "Clock driver for MediaTek MT6878"
+	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK && ARM64
+	help
+	  Enable the base clock providers for MediaTek MT6878 platforms.
+	  These clocks supply peripherals and their on-chip interconnects.
+	  The providers are selected using device tree compatible strings.
+	  Select this when building a kernel for an MT6878 device.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
