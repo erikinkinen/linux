@@ -724,7 +724,11 @@ static int mt6370_chg_init_setting(struct mt6370_priv *priv)
 		return ret;
 	}
 
-	return 0;
+	ret = mt6370_chg_field_set(priv, F_CHG_EN, 1);
+	if (ret)
+		dev_err(priv->dev, "Failed to enable charging\n");
+
+	return ret;
 }
 
 #define MT6370_CHG_DT_PROP_DECL(_name, _type, _field)	\
