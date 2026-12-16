@@ -12231,6 +12231,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/input/touchscreen/himax,hx83122a.yaml
+F:	drivers/input/touchscreen/himax_hx83122a.c
 
 HIMAX HX852X TOUCHSCREEN DRIVER
 M:	Stephan Gerhold <stephan@gerhold.net>

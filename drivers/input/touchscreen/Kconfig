@@ -1430,6 +1430,17 @@ config TOUCHSCREEN_HIMAX_HX83112B
 	  To compile this driver as a module, choose M here: the
 	  module will be called himax_hx83112b.
 
+config TOUCHSCREEN_HIMAX_HX83122A
+	tristate "Himax HX83122A SPI touchscreen driver"
+	depends on SPI
+	depends on DRM_PANEL || !DRM_PANEL
+	help
+	  Say Y here to enable support for the Himax HX83122A touchscreen
+	  controller connected through SPI. The controller supplies its own
+	  firmware.
+
+	  If built as a module, it will be called himax_hx83122a.
+
 config TOUCHSCREEN_OMNIVISION_TCM
 	tristate "OmniVision TCM I2C touchscreen"
 	depends on I2C
