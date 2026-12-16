@@ -1583,4 +1583,15 @@ config DRM_PANEL_XINPENG_XPP055C272
 	  Say Y here if you want to enable support for the Xinpeng
 	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
 	  system interfaces.
+
+config DRM_PANEL_AOLY_ZCSL126PM45D3490A00
+	tristate "Aoly ZCSL126PM45D3490A00 panel"
+	depends on OF && I2C && DRM_MIPI_DSI && GPIOLIB
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_ITE_IT6113
+	help
+	  Say Y here to enable the Aoly ZCSL126PM45D3490A00 panel.
+	  This 1600x2560 panel is connected through an IT6113
+	  dual-link DSI bridge and uses GPIO-controlled power rails,
+	  reset and backlight. It is fitted to Volla Tablet (Mimir).
 endmenu
