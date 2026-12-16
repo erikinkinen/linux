@@ -496,6 +496,14 @@ static const struct mtk_ccifreq_platform_data mt8183_platform_data = {
 	.proc_max_volt = 1150000,
 };
 
+static const struct mtk_ccifreq_platform_data mt6768_platform_data = {
+	.min_volt_shift = 100000,
+	.max_volt_shift = 262500,
+	.proc_max_volt = 1120000,
+	.sram_min_volt = 850000,
+	.sram_max_volt = 1120000,
+};
+
 static const struct mtk_ccifreq_platform_data mt8186_platform_data = {
 	.min_volt_shift = 100000,
 	.max_volt_shift = 250000,
@@ -505,6 +513,7 @@ static const struct mtk_ccifreq_platform_data mt8186_platform_data = {
 };
 
 static const struct of_device_id mtk_ccifreq_machines[] = {
+	{ .compatible = "mediatek,mt6768-cci", .data = &mt6768_platform_data },
 	{ .compatible = "mediatek,mt8183-cci", .data = &mt8183_platform_data },
 	{ .compatible = "mediatek,mt8186-cci", .data = &mt8186_platform_data },
 	{ },
