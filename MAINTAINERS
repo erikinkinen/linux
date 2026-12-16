@@ -2160,6 +2160,12 @@ S:	Supported
 F:	Documentation/devicetree/bindings/watchdog/andestech,ae350-wdt.yaml
 F:	drivers/watchdog/atcwdt200_wdt.c
 
+AOLY ZCSL126PM45D3490A00 PANEL DRIVER
+M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
+L:	dri-devel@lists.freedesktop.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/aoly,zcsl126pm45d3490a00.yaml
+
 ANDROID DRIVERS
 M:	Greg Kroah-Hartman <gregkh@linuxfoundation.org>
 M:	Arve Hjønnevåg <arve@android.com>
@@ -30779,6 +30785,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
 F:	Documentation/devicetree/bindings/display/bridge/ite,it6113.yaml
 F:	Documentation/devicetree/bindings/display/mediatek/mediatek,mt6878-disp-c3d.yaml
+F:	Documentation/devicetree/bindings/display/panel/aoly,zcsl126pm45d3490a00.yaml
 F:	Documentation/devicetree/bindings/display/panel/auo,td4321.yaml
 F:	Documentation/devicetree/bindings/display/panel/chipone,icnl9911c.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6763-smp.yaml
