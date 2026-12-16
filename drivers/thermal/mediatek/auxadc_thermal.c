@@ -16,6 +16,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/slab.h>
 #include <linux/io.h>
 #include <linux/thermal.h>
@@ -378,6 +379,10 @@ struct mtk_thermal_data {
 struct mtk_thermal {
 	struct device *dev;
 	void __iomem *thermal_base;
+	void __iomem *apmixed_base;
+	void __iomem *auxadc_base;
+	u64 apmixed_phys_base;
+	u64 auxadc_phys_base;
 
 	struct clk *clk_peri_therm;
 	struct clk *clk_auxadc;
@@ -1470,6 +1475,10 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "Can't get auxadc phys address\n");
 		return -EINVAL;
 	}
+	mt->apmixed_base = apmixed_base;
+	mt->auxadc_base = auxadc_base;
+	mt->apmixed_phys_base = apmixed_phys_base;
+	mt->auxadc_phys_base = auxadc_phys_base;
 
 	ret = device_reset_optional(&pdev->dev);
 	if (ret)
@@ -1540,14 +1549,47 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 		if (ret)
 			dev_warn(&pdev->dev, "error in thermal_add_hwmon_sysfs");
 	}
+	platform_set_drvdata(pdev, mt);
 
 	return 0;
 }
+
+static int mtk_thermal_resume(struct device *dev)
+{
+	struct mtk_thermal *mt = dev_get_drvdata(dev);
+	int ctrl_id, i, ret;
+
+	if (mt->conf->version != MTK_THERMAL_V1_5)
+		return 0;
+
+	ret = device_reset_optional(dev);
+	if (ret)
+		return ret;
+
+	mtk_thermal_turn_on_buffer(mt, mt->apmixed_base);
+
+	for (i = 0; i < mt->conf->num_sensors; i++)
+		writel(mt->conf->sensor_mux_values[i],
+		       mt->thermal_base + mt->conf->adcpnp[i]);
+
+	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
+		mtk_thermal_init_bank(mt, 0, mt->apmixed_phys_base,
+				      mt->auxadc_phys_base, ctrl_id);
+
+	if (mt->auxadc_base)
+		writel(BIT(mt->conf->auxadc_channel),
+		       mt->auxadc_base + AUXADC_CON1_SET_V);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mtk_thermal_pm_ops, NULL, mtk_thermal_resume);
 
 static struct platform_driver mtk_thermal_driver = {
 	.probe = mtk_thermal_probe,
 	.driver = {
 		.name = "mtk-thermal",
+		.pm = pm_sleep_ptr(&mtk_thermal_pm_ops),
 		.of_match_table = mtk_thermal_of_match,
 	},
 };
