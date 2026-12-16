@@ -12226,6 +12226,12 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/input/touchscreen/trivial-touch.yaml
 F:	drivers/input/touchscreen/himax_hx83112b.c
 
+HIMAX HX83122A SPI TOUCHSCREEN DRIVER
+M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
+L:	linux-input@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/input/touchscreen/himax,hx83122a.yaml
+
 HIMAX HX852X TOUCHSCREEN DRIVER
 M:	Stephan Gerhold <stephan@gerhold.net>
 L:	linux-input@vger.kernel.org
@@ -30794,6 +30800,7 @@ F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-suspend.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/chipone,icnl9911c.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/himax,hx83122a.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/ovti,tcm-i2c.yaml
 F:	Documentation/devicetree/bindings/memory-controllers/mediatek,mt6763-emi.yaml
 F:	Documentation/devicetree/bindings/mfd/mediatek,mt6356.yaml
