@@ -14,6 +14,7 @@ properties:
   compatible:
     enum:
       - mediatek,mt6789-ufshci
+      - mediatek,mt6877-ufshci
       - mediatek,mt8183-ufshci
       - mediatek,mt8192-ufshci
       - mediatek,mt8195-ufshci
@@ -67,7 +68,9 @@ allOf:
         compatible:
           not:
             contains:
-              const: mediatek,mt6789-ufshci
+              enum:
+                - mediatek,mt6789-ufshci
+                - mediatek,mt6877-ufshci
     then:
       required:
         - phys
@@ -112,12 +115,28 @@ allOf:
               - const: ufsfde_ck
               - const: ufs_ck
       else:
-        properties:
-          clocks:
-            maxItems: 1
-          clock-names:
-            items:
-              - const: ufs
+        if:
+          properties:
+            compatible:
+              const: mediatek,mt6877-ufshci
+        then:
+          properties:
+            clocks:
+              minItems: 4
+              maxItems: 4
+            clock-names:
+              items:
+                - const: ufs
+                - const: unipro_sys
+                - const: ufs_mp
+                - const: ufs_aes
+        else:
+          properties:
+            clocks:
+              maxItems: 1
+            clock-names:
+              items:
+                - const: ufs
 
 examples:
   - |
