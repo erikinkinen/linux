@@ -285,6 +285,20 @@
 			status = "disabled";
 		};
 
+		ufshci: ufs@11270000 {
+			compatible = "mediatek,mt6877-ufshci";
+			reg = <0 0x11270000 0 0x2300>;
+			interrupts = <GIC_SPI 137 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&infracfg CLK_IFRAO_UFS>,
+				 <&infracfg CLK_IFRAO_UNIPRO_SYSCLK>,
+				 <&infracfg CLK_IFRAO_UFS_MP_SAP_BCLK>,
+				 <&infracfg CLK_IFRAO_AES_UFSFDE>;
+			clock-names = "ufs", "unipro_sys", "ufs_mp", "ufs_aes";
+			freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>;
+
+			status = "disabled";
+		};
+
 		i2c0: i2c@11e00000 {
 			compatible = "mediatek,mt6877-i2c";
 			reg = <0 0x11e00000 0 0x1000>,
