@@ -14531,6 +14531,12 @@ W:	https://linuxtv.org
 Q:	http://patchwork.linuxtv.org/project/linux-media/list/
 F:	drivers/media/tuners/it913x*
 
+ITE IT6113 DSI BRIDGE DRIVER
+M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
+L:	dri-devel@lists.freedesktop.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/bridge/ite,it6113.yaml
+
 ITE IT6263 LVDS TO HDMI BRIDGE DRIVER
 M:	Liu Ying <victor.liu@nxp.com>
 L:	dri-devel@lists.freedesktop.org
@@ -30769,6 +30775,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-infracfg.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mdpsys.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
+F:	Documentation/devicetree/bindings/display/bridge/ite,it6113.yaml
 F:	Documentation/devicetree/bindings/display/mediatek/mediatek,mt6878-disp-c3d.yaml
 F:	Documentation/devicetree/bindings/display/panel/auo,td4321.yaml
 F:	Documentation/devicetree/bindings/display/panel/chipone,icnl9911c.yaml
