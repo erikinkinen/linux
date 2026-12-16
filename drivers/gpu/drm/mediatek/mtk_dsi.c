@@ -204,6 +204,7 @@ struct mtk_dsi_driver_data {
 	void (*config_vdo_timing)(struct mtk_dsi *dsi);
 	enum drm_mode_status (*validate_mode)(struct mtk_dsi *dsi,
 					      const struct drm_display_mode *mode);
+	u32 max_lane_rate_kbps;
 	bool hs_clock_on_video_start;
 	bool controller_ulps;
 	bool defer_phy_power_on;
@@ -238,6 +239,7 @@ struct mtk_dsi {
 	struct clk *hs_clk;
 
 	u32 data_rate;
+	unsigned long hs_rate;
 
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
@@ -919,7 +921,9 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
-
+	/* Burst transfers can use the full rate supported by the sink. */
+	if ((dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST) && dsi->hs_rate)
+		dsi->data_rate = max_t(u32, dsi->data_rate, dsi->hs_rate);
 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
 	if (ret < 0) {
 		dev_err(dev, "Failed to set data rate: %d\n", ret);
@@ -1177,7 +1181,11 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 	if (bpp < 0)
 		return MODE_ERROR;
 
-	if (mode->clock * bpp / dsi->lanes > 1500000)
+	if (mode->clock * bpp / dsi->lanes >
+	    (dsi->driver_data->max_lane_rate_kbps ?: 1500000))
+		return MODE_CLOCK_HIGH;
+	if (dsi->hs_rate &&
+	    (u64)mode->clock * bpp * 1000 / dsi->lanes > dsi->hs_rate)
 		return MODE_CLOCK_HIGH;
 
 	if (dsi->driver_data->validate_mode)
@@ -1298,6 +1306,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
 	dsi->lanes = device->lanes;
 	dsi->format = device->format;
 	dsi->mode_flags = device->mode_flags;
+	dsi->hs_rate = device->hs_rate;
 	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
 	if (IS_ERR(dsi->next_bridge)) {
 		ret = PTR_ERR(dsi->next_bridge);
@@ -1611,6 +1620,7 @@ static const struct mtk_dsi_driver_data mt6789_dsi_driver_data = {
 	.calculate_phy_timing = mt6789_dsi_phy_timing,
 	.config_vdo_timing = mt6789_dsi_config_vdo_timing,
 	.validate_mode = mt6789_dsi_mode_valid,
+	.max_lane_rate_kbps = 2000000,
 	.controller_ulps = true,
 	.defer_phy_power_on = true,
 	.hs_clock_on_video_start = true,
