@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/aoly,zcsl126pm45d3490a00.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Aoly ZCSL126PM45D3490A00 1600x2560 LCD panel
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: aoly,zcsl126pm45d3490a00
+
+  rotation: true
+
+  backlight: true
+  bridge-enable-gpios:
+    maxItems: 1
+  vdd18-enable-gpios:
+    maxItems: 1
+  bias-pos-gpios:
+    maxItems: 1
+  bias-neg-gpios:
+    maxItems: 1
+  reset-gpios:
+    maxItems: 1
+  port: true
+
+required:
+  - compatible
+  - backlight
+  - bridge-enable-gpios
+  - vdd18-enable-gpios
+  - bias-pos-gpios
+  - bias-neg-gpios
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    panel {
+        compatible = "aoly,zcsl126pm45d3490a00";
+        backlight = <&backlight>;
+        bridge-enable-gpios = <&pio 37 GPIO_ACTIVE_HIGH>;
+        vdd18-enable-gpios = <&pio 52 GPIO_ACTIVE_HIGH>;
+        bias-pos-gpios = <&pio 38 GPIO_ACTIVE_HIGH>;
+        bias-neg-gpios = <&pio 39 GPIO_ACTIVE_HIGH>;
+        reset-gpios = <&pio 85 GPIO_ACTIVE_HIGH>;
+
+        port {
+            endpoint {
+                remote-endpoint = <&bridge_out>;
+            };
+        };
+    };
+...
