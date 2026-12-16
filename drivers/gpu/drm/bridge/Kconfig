@@ -117,6 +117,15 @@ config DRM_ITE_IT6263
 	help
 	  ITE IT6263 LVDS to HDMI bridge chip driver.
 
+config DRM_ITE_IT6113
+	tristate "ITE IT6113 dual-link DSI bridge controller"
+	depends on OF && I2C
+	help
+	  Say Y here to enable the ITE IT6113 DSI bridge driver.
+	  This chip accepts a four-lane DSI input and drives two
+	  four-lane DSI outputs. It is controlled over I2C and is
+	  used between the MediaTek DSI host and a dual-link panel.
+
 config DRM_ITE_IT6505
 	tristate "ITE IT6505 DisplayPort bridge"
 	depends on OF

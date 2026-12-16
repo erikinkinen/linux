@@ -14536,6 +14536,8 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	dri-devel@lists.freedesktop.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/display/bridge/ite,it6113.yaml
+F:	drivers/gpu/drm/bridge/ite-it6113.c
+F:	include/drm/bridge/ite-it6113.h
 
 ITE IT6263 LVDS TO HDMI BRIDGE DRIVER
 M:	Liu Ying <victor.liu@nxp.com>
