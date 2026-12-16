@@ -2165,6 +2165,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	dri-devel@lists.freedesktop.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/aoly,zcsl126pm45d3490a00.yaml
+F:	drivers/gpu/drm/panel/panel-aoly-zcsl126pm45d3490a00.c
 
 ANDROID DRIVERS
 M:	Greg Kroah-Hartman <gregkh@linuxfoundation.org>
