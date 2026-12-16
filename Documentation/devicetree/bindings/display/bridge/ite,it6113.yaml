@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/bridge/ite,it6113.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: ITE IT6113 dual-link MIPI DSI bridge
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  IT6113 converts a four-lane DSI input into two four-lane DSI outputs.
+  The bridge is controlled over I2C. Port 0 is the DSI input and port 1
+  represents the combined dual-link output to the display module.
+
+properties:
+  compatible:
+    const: ite,it6113
+
+  reg:
+    maxItems: 1
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    properties:
+      port@0:
+        $ref: /schemas/graph.yaml#/$defs/port-base
+        description: Four-lane DSI input
+        properties:
+          endpoint:
+            $ref: /schemas/graph.yaml#/$defs/endpoint-base
+            properties:
+              link-frequencies:
+                minItems: 1
+                maxItems: 1
+                description: Maximum DSI input lane frequency in Hz
+            unevaluatedProperties: false
+        unevaluatedProperties: false
+      port@1:
+        $ref: /schemas/graph.yaml#/properties/port
+        description: Dual-link DSI output
+    required:
+      - port@0
+      - port@1
+
+required:
+  - compatible
+  - reg
+  - ports
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        bridge@56 {
+            compatible = "ite,it6113";
+            reg = <0x56>;
+
+            ports {
+                #address-cells = <1>;
+                #size-cells = <0>;
+
+                port@0 {
+                    reg = <0>;
+
+                    endpoint {
+                        remote-endpoint = <&dsi_out>;
+                    };
+                };
+
+                port@1 {
+                    reg = <1>;
+
+                    endpoint {
+                        remote-endpoint = <&panel_in>;
+                    };
+                };
+            };
+        };
+    };
+...
