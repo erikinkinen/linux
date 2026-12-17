@@ -172,6 +172,7 @@ struct mtk_smi_larb { /* larb: local arbiter */
 	u32				*mmu;
 	unsigned char			*bank;
 	bool				bound; /* set once the iommu binds us */
+	bool				clock_only;
 	u8				smi_comm_in_port_id; /* smi-comm or sub-comm */
 	struct notifier_block		nb;
 	struct reset_control		*rst_con;
@@ -698,6 +699,10 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt8195 = {
 	.ostd		            = mtk_smi_larb_mt8195_ostd,
 };
 
+static const struct mtk_smi_larb_gen mtk_smi_larb_mt6877 = {
+	.config_port = mtk_smi_larb_config_port_gen2_general,
+};
+
 static const struct of_device_id mtk_smi_larb_of_ids[] = {
 	{.compatible = "mediatek,mt2701-smi-larb", .data = &mtk_smi_larb_mt2701},
 	{.compatible = "mediatek,mt2712-smi-larb", .data = &mtk_smi_larb_mt2712},
@@ -707,6 +712,7 @@ static const struct of_device_id mtk_smi_larb_of_ids[] = {
 	{.compatible = "mediatek,mt6795-smi-larb", .data = &mtk_smi_larb_mt8173},
 	{ .compatible = "mediatek,mt6763-smi-larb", .data = &mtk_smi_larb_mt6763 },
 	{.compatible = "mediatek,mt6893-smi-larb", .data = &mtk_smi_larb_mt6893},
+	{.compatible = "mediatek,mt6877-smi-larb", .data = &mtk_smi_larb_mt6877},
 	{.compatible = "mediatek,mt8167-smi-larb", .data = &mtk_smi_larb_mt8167},
 	{.compatible = "mediatek,mt8173-smi-larb", .data = &mtk_smi_larb_mt8173},
 	{.compatible = "mediatek,mt8183-smi-larb", .data = &mtk_smi_larb_mt8183},
@@ -875,6 +881,23 @@ static int mtk_smi_larb_parse_reset(struct mtk_smi_larb *larb)
 	return 0;
 }
 
+static bool mtk_smi_larb_has_iommu(const struct device_node *larb)
+{
+	struct device_node *np;
+	u32 phandle;
+
+	for_each_node_with_property(np, "mediatek,larbs") {
+		of_property_for_each_u32(np, "mediatek,larbs", phandle) {
+			if (phandle == larb->phandle) {
+				of_node_put(np);
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 static int mtk_smi_larb_probe(struct platform_device *pdev)
 {
 	struct mtk_smi_larb *larb;
@@ -889,6 +912,10 @@ static int mtk_smi_larb_probe(struct platform_device *pdev)
 
 	larb->dev = dev;
 	larb->larb_gen = of_device_get_match_data(dev);
+	/* MT6877's direct DMA display path only needs the arbiter clocks. */
+	if (larb->larb_gen == &mtk_smi_larb_mt6877)
+		larb->clock_only = !mtk_smi_larb_has_iommu(dev->of_node);
+
 	larb->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(larb->base))
 		return PTR_ERR(larb->base);
@@ -980,6 +1007,9 @@ static int __maybe_unused mtk_smi_larb_resume(struct device *dev)
 	 * larb ports.
 	 */
 	if (!smp_load_acquire(&larb->bound)) {
+		if (larb->clock_only)
+			return clk_bulk_prepare_enable(larb->smi.clk_num, larb->smi.clks);
+
 		dev_dbg(dev, "not yet bound to an iommu, skipping port configuration\n");
 		return -EAGAIN;
 	}
@@ -1182,6 +1212,11 @@ static const struct mtk_smi_common_plat mtk_smi_sub_common_mt8189 = {
 	.has_gals = true,
 };
 
+static const struct mtk_smi_common_plat mtk_smi_common_mt6877 = {
+	.type = MTK_SMI_GEN2,
+	.has_gals = true,
+};
+
 static const struct mtk_smi_common_plat mtk_smi_common_mt8192 = {
 	.type     = MTK_SMI_GEN2,
 	.has_gals = true,
@@ -1225,6 +1260,7 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
 	{.compatible = "mediatek,mt6795-smi-common", .data = &mtk_smi_common_mt6795},
 	{.compatible = "mediatek,mt6797-smi-common", .data = &mtk_smi_common_mt6797},
 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
+	{.compatible = "mediatek,mt6877-smi-common", .data = &mtk_smi_common_mt6877},
 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8173-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8183-smi-common", .data = &mtk_smi_common_mt8183},
