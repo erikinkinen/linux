@@ -21,6 +21,9 @@ properties:
   reg:
     maxItems: 1
 
+  interrupt-parent:
+    description: Parent MT6363 PMIC interrupt controller for overcurrent events
+
   vsys-vbuck1-supply:
     description: Input supply for vbuck1
 
