@@ -30780,6 +30780,7 @@ F:	drivers/clk/mediatek/clk-mt6878-pericfg.c
 F:	drivers/clk/mediatek/clk-mt6878-top.c
 F:	drivers/clk/mediatek/clk-mt6878-vlp.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
+F:	drivers/mfd/mtk-spmi-pmic.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6763.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6789.c
 F:	drivers/pinctrl/mediatek/pinctrl-mt6877.c

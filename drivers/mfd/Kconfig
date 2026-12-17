@@ -1195,6 +1195,16 @@ config MFD_MT6370
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6370".
 
+config MFD_MTK_SPMI_PMIC
+	tristate "MediaTek MT6363 and MT6369 SPMI PMICs"
+	depends on SPMI && OF
+	select REGMAP_SPMI
+	help
+	  Say Y here to access the MT6363 and MT6369 power management
+	  chips over SPMI. This driver provides the shared register map
+	  and interrupt controller used by the individual PMIC functions.
+	  Enable the drivers for the required child devices separately.
+
 config MFD_MT6397
 	tristate "MediaTek MT6397 PMIC Support"
 	select MFD_CORE
