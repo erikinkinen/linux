@@ -26,6 +26,7 @@
 
 #include "mtk_crtc.h"
 #include "mtk_ddp_comp.h"
+#include "mtk_disp_drv.h"
 #include "mtk_drm_drv.h"
 #include "mtk_plane.h"
 
@@ -59,6 +60,9 @@ struct mtk_crtc {
 	struct cmdq_client		cmdq_client;
 	struct cmdq_pkt			cmdq_handle;
 	u32				cmdq_event;
+	/* GCE event of the command-mode panel TE, -1 if none */
+	int				cmdq_te_event;
+	/* handshake with the firmware that reopens the display after power-on */
 	u32				cmdq_vblank_cnt;
 	wait_queue_head_t		cb_blocking_queue;
 #endif
@@ -122,6 +126,12 @@ static void mtk_drm_finish_page_flip(struct mtk_crtc *mtk_crtc)
 	drm_crtc_handle_vblank(&mtk_crtc->base);
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	/*
+	 * With the GCE the page flip completes from the cmdq callback, once
+	 * the packet has applied the config (and, in command mode, pushed the
+	 * frame). Completing it here on a command-mode TE would signal frames
+	 * that have not been sent yet.
+	 */
 	if (mtk_crtc->cmdq_client.chan)
 		return;
 #endif
@@ -355,6 +365,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 	struct drm_encoder *encoder;
 	struct drm_connector_list_iter conn_iter;
 	struct drm_device *dev = mtk_crtc->base.dev;
+	const struct drm_dsc_config *dsc;
 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
 	int ret;
 	int i;
@@ -413,6 +424,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
 	mtk_mutex_enable(mtk_crtc->mutex);
 
+	dsc = mtk_ddp_comp_get_dsc(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
 
@@ -421,6 +433,8 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 			mtk_ddp_comp_bgclr_in_off(comp);
 		else if (i == 1)
 			mtk_ddp_comp_bgclr_in_on(comp);
+
+		mtk_ddp_comp_set_dsc(comp, dsc);
 
 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
 		mtk_ddp_comp_start(comp);
@@ -578,8 +592,15 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 	unsigned int pending_planes = 0, pending_async_planes = 0;
 	int i;
 	unsigned long flags;
+	bool sw_frame_push = priv->data->cmd_mode;
 
 	mutex_lock(&mtk_crtc->hw_lock);
+	if (sw_frame_push &&
+	    mtk_dsi_ddp_wait_idle(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]->dev)) {
+		drm_warn(crtc->dev, "DSI busy before command-mode pipeline update\n");
+		mutex_unlock(&mtk_crtc->hw_lock);
+		return;
+	}
 
 	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 	mtk_crtc->config_updating = true;
@@ -608,11 +629,28 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 	if (pending_async_planes)
 		mtk_crtc->pending_async_planes = true;
 
-	if (priv->data->shadow_register) {
+	if (priv->data->shadow_register && !priv->data->cmd_mode) {
 		mtk_mutex_acquire(mtk_crtc->mutex);
 		mtk_crtc_ddp_config(crtc, NULL);
 		mtk_mutex_release(mtk_crtc->mutex);
-	} else if (smp_load_acquire(&mtk_crtc->needs_first_frame_config)) { /* Acquire state. */
+	}
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	sw_frame_push &= !mtk_crtc->cmdq_client.chan;
+#endif
+	if (sw_frame_push) {
+		/*
+		 * Command mode without the GCE: write the pipeline config, then
+		 * push one frame. The SINGLE-mode mutex runs once per EN 0->1
+		 * edge, so re-arm it before triggering the DSI transfer.
+		 */
+		mtk_crtc_ddp_config(crtc, NULL);
+		mtk_mutex_disable(mtk_crtc->mutex);
+		mtk_mutex_enable(mtk_crtc->mutex);
+		mtk_mmsys_ddp_frame_trigger(mtk_crtc->mmsys_dev, NULL);
+		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+			mtk_ddp_comp_trigger(mtk_crtc->ddp_comp[i], NULL);
+	} else if (!priv->data->cmd_mode && !priv->data->shadow_register &&
+		   smp_load_acquire(&mtk_crtc->needs_first_frame_config)) { /* Acquire state. */
 		/* Seed the empty path before relying on vblank-driven updates. */
 		mtk_crtc_ddp_config(crtc, NULL);
 		/* Publish the completed CPU configuration before IRQ updates resume. */
@@ -623,8 +661,28 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 		mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
 		cmdq_handle->cmd_buf_size = 0;
 		cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_event);
-		cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_event, false);
-		mtk_crtc_ddp_config(crtc, cmdq_handle);
+		if (priv->data->cmd_mode) {
+			/*
+			 * Command mode: nothing free-runs, so apply the config
+			 * right away, wait for the panel TE (to avoid tearing),
+			 * then run the SINGLE-mode mutex once and start the DSI
+			 * transfer. The SINGLE-mode mutex has no EOF source, so
+			 * the packet does not wait for frame done; the page flip
+			 * completes from the DSI TE/FRAME_DONE vblank callback.
+			 */
+			mtk_crtc_ddp_config(crtc, cmdq_handle);
+			if (mtk_crtc->cmdq_te_event >= 0) {
+				cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_te_event);
+				cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_te_event, true);
+			}
+			mtk_mutex_enable_by_cmdq(mtk_crtc->mutex, cmdq_handle);
+			mtk_mmsys_ddp_frame_trigger(mtk_crtc->mmsys_dev, cmdq_handle);
+			for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+				mtk_ddp_comp_trigger(mtk_crtc->ddp_comp[i], cmdq_handle);
+		} else {
+			cmdq_pkt_wfe(cmdq_handle, mtk_crtc->cmdq_event, false);
+			mtk_crtc_ddp_config(crtc, cmdq_handle);
+		}
 		cmdq_pkt_eoc(cmdq_handle);
 		dma_sync_single_for_device(mtk_crtc->cmdq_client.chan->mbox->dev,
 					   cmdq_handle->pa_base,
@@ -675,13 +733,14 @@ static void mtk_crtc_ddp_irq(void *data)
 		return;
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
-	if (!priv->data->shadow_register && !mtk_crtc->cmdq_client.chan)
+	if (!priv->data->cmd_mode && !priv->data->shadow_register &&
+	    !mtk_crtc->cmdq_client.chan)
 		mtk_crtc_ddp_config(crtc, NULL);
 	else if (mtk_crtc->cmdq_vblank_cnt > 0 && --mtk_crtc->cmdq_vblank_cnt == 0)
 		drm_err(dev, "mtk_crtc %d CMDQ execute command timeout!\n",
 			drm_crtc_index(&mtk_crtc->base));
 #else
-	if (!priv->data->shadow_register)
+	if (!priv->data->cmd_mode && !priv->data->shadow_register)
 		mtk_crtc_ddp_config(crtc, NULL);
 #endif
 	mtk_drm_finish_page_flip(mtk_crtc);
@@ -926,11 +985,26 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[0];
 	struct drm_device *dev = mtk_crtc->base.dev;
+	struct mtk_drm_private *priv = dev->dev_private;
 	int i;
 
 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
 	if (!mtk_crtc->enabled)
 		return;
+
+	if (priv->data->cmd_mode) {
+		/*
+		 * Command mode: the panel keeps its last frame and the output
+		 * is already off, so there is no TE to wait for. Pushing a
+		 * "planes off" frame would leave a GCE packet waiting for a TE
+		 * that never comes; drop any such packet instead.
+		 */
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+		if (mtk_crtc->cmdq_client.chan)
+			mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
+#endif
+		goto disable;
+	}
 
 	/* Set all pending plane state to disabled */
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {
@@ -954,6 +1028,7 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	/* Wait for planes to be disabled */
 	drm_crtc_wait_one_vblank(crtc);
 
+disable:
 	drm_crtc_vblank_off(crtc);
 	mtk_crtc_ddp_hw_fini(mtk_crtc);
 	mtk_ddp_comp_power_off(comp);
@@ -1266,8 +1341,13 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 				has_ctm = true;
 		}
 
-		mtk_ddp_comp_register_vblank_cb(comp, mtk_crtc_ddp_irq,
-						&mtk_crtc->base);
+		/*
+		 * In command mode the vblank is the output's TE: an OVL frame
+		 * done would count each pushed frame as an extra vblank.
+		 */
+		if (!priv->data->cmd_mode || i == mtk_crtc->ddp_comp_nr - 1)
+			mtk_ddp_comp_register_vblank_cb(comp, mtk_crtc_ddp_irq,
+							&mtk_crtc->base);
 	}
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
@@ -1339,6 +1419,18 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 
 		/* for sending blocking cmd in crtc disable */
 		init_waitqueue_head(&mtk_crtc->cb_blocking_queue);
+	}
+
+	/* command mode: the output's TE GCE event syncs the frame push */
+	mtk_crtc->cmdq_te_event = -1;
+	if (priv->data->cmd_mode && mtk_crtc->cmdq_client.chan) {
+		struct mtk_ddp_comp *out = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
+		u32 te_event;
+
+		if (out->dev &&
+		    !of_property_read_u32(out->dev->of_node, "mediatek,gce-events",
+					  &te_event))
+			mtk_crtc->cmdq_te_event = te_event;
 	}
 #endif
 
