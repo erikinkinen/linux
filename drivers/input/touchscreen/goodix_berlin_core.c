@@ -764,7 +764,7 @@ int goodix_berlin_probe(struct device *dev, int irq, const struct input_id *id,
 
 	error = goodix_berlin_power_on(cd);
 	if (error) {
-		dev_err(dev, "failed power on");
+		dev_err(dev, "failed power on: %d\n", error);
 		return error;
 	}
 
