@@ -1911,6 +1911,8 @@ patternProperties:
     description: Voipac Technologies s.r.o.
   "^voltafield,.*":
     description: Voltafield Technology Corp.
+  "^volla,.*":
+    description: Volla Systeme GmbH
   "^vot,.*":
     description: Vision Optical Technology Co., Ltd.
   "^vscom,.*":
