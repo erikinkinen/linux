@@ -13,6 +13,7 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
+#include <linux/soc/mediatek/mtk-cmdq.h>
 #include <linux/units.h>
 
 #include <video/mipi_display.h>
@@ -22,6 +23,7 @@
 #include <drm/drm_bridge.h>
 #include <drm/drm_bridge_connector.h>
 #include <drm/drm_encoder.h>
+#include <drm/display/drm_dsc.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_of.h>
 #include <drm/drm_panel.h>
@@ -45,7 +47,7 @@
 #define CMD_DONE_INT_FLAG		BIT(1)
 #define TE_RDY_INT_FLAG			BIT(2)
 #define VM_DONE_INT_FLAG		BIT(3)
-#define EXT_TE_RDY_INT_FLAG		BIT(4)
+#define FRAME_DONE_INT_FLAG		BIT(4)	/* command-mode frame drained to GRAM */
 #define DSI_BUSY			BIT(31)
 
 #define DSI_CON_CTRL		0x10
@@ -66,6 +68,30 @@
 #define LANE_ULPM_AS_L0			BIT(3)
 
 #define DSI_TXRX_CTRL		0x18
+#define DSI_CMD_TYPE1_HS		0x6c
+#define CMD_HS_HFP_BLANKING_HS_EN	BIT(16)
+
+#define DSI_MEM_CONTI		0x90
+#define DSI_WMEM_CONTI			0x3c
+
+/* Command-mode DSI buffer / FIFO bandwidth-request thresholds (N4 family). */
+#define DSI_CON_CTRL		0x10
+#define DSI_CM_WAIT_DATA_EVERY_LINE_EN	BIT(24)
+#define DSI_RESERVED		0xf0
+#define DSI_VDE_BLOCK_ULTRA		BIT(29)
+#define DSI_DEBUG_SEL		0x170
+#define MM_RST_SEL			BIT(10)
+#define DSI_BUF_CON0		0x400
+#define DSI_BUF_CON1		0x404
+#define DSI_TX_BUF_RW_TIMES	0x410
+#define DSI_BUF_SODI_HIGH	0x414
+#define DSI_BUF_SODI_LOW	0x418
+#define DSI_BUF_PREULTRA_HIGH	0x424
+#define DSI_BUF_PREULTRA_LOW	0x428
+#define DSI_BUF_ULTRA_HIGH	0x42c
+#define DSI_BUF_ULTRA_LOW	0x430
+#define DSI_BUF_URGENT_HIGH	0x434
+#define DSI_BUF_URGENT_LOW	0x438
 #define VC_NUM				BIT(1)
 #define LANE_NUM			GENMASK(5, 2)
 #define DIS_EOT				BIT(6)
@@ -77,12 +103,13 @@
 #define HSTX_CKLP_EN			BIT(16)
 
 #define DSI_PSCTRL		0x1c
-#define DSI_PS_WC			GENMASK(13, 0)
-#define DSI_PS_SEL			GENMASK(17, 16)
+#define DSI_PS_WC			GENMASK(14, 0)
+#define DSI_PS_SEL			GENMASK(19, 16)
 #define PACKED_PS_16BIT_RGB565		0
 #define PACKED_PS_18BIT_RGB666		1
 #define LOOSELY_PS_24BIT_RGB666		2
 #define PACKED_PS_24BIT_RGB888		3
+#define PS_DSC_24BIT			5
 
 #define DSI_VSA_NL		0x20
 #define DSI_VBP_NL		0x24
@@ -219,6 +246,7 @@ struct mtk_dsi_driver_data {
 	bool has_size_ctl;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
+	bool cmd_hs_hfp_blanking;
 };
 
 struct mtk_dsi {
@@ -244,6 +272,7 @@ struct mtk_dsi {
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
 	unsigned int lanes;
+	struct drm_dsc_config *dsc;
 	struct videomode vm;
 	struct mtk_phy_timing phy_timing;
 	int refcount;
@@ -253,6 +282,12 @@ struct mtk_dsi {
 	u32 irq_data;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
+	struct cmdq_client_reg cmdq_reg;
+
+	/* Command-mode CRTC vblank and frame completion. */
+	void (*vblank_cb)(void *data);
+	void *vblank_cb_data;
+	bool frame_pending;
 };
 
 static inline struct mtk_dsi *bridge_to_dsi(struct drm_bridge *b)
@@ -298,6 +333,29 @@ static void mt6789_dsi_phy_timing(u32 rate_mhz, struct mtk_phy_timing *timing)
 	timing->cont_det = 3;
 	timing->lpx = ALIGN(timing->lpx, 2);
 	timing->da_hs_prepare = max(ALIGN(prepare, 2), 6U);
+}
+
+static void mt6877_dsi_phy_timing(u32 rate_mhz, struct mtk_phy_timing *timing)
+{
+	u32 ui = 1000 / rate_mhz + 1;
+	u32 cycle_ns = 8000 / rate_mhz + 1;
+	u32 prepare, zero;
+
+	timing->lpx = rate_mhz * 75 / 8000 + 1;
+	prepare = (64 + 5 * ui) / cycle_ns + 1;
+	zero = (200 + 10 * ui) / cycle_ns;
+	timing->da_hs_prepare = prepare;
+	timing->da_hs_zero = zero > prepare ? zero - prepare : zero;
+	timing->da_hs_trail = (4 * ui + 80) * rate_mhz / 8000 + 1;
+	timing->ta_get = 5 * timing->lpx;
+	timing->ta_sure = 3 * timing->lpx / 2;
+	timing->ta_go = 4 * timing->lpx;
+	timing->da_hs_exit = 2 * timing->lpx;
+	timing->clk_hs_prepare = max(80 * rate_mhz / 8000, 1U);
+	timing->clk_hs_zero = 400 / cycle_ns;
+	timing->clk_hs_trail = max(100 * rate_mhz / 8000 + 1, 2U);
+	timing->clk_hs_exit = 2 * timing->lpx;
+	timing->clk_hs_post = (96 + 52 * ui) / cycle_ns;
 }
 
 static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
@@ -437,6 +495,90 @@ static void mtk_dsi_set_vm_cmd(struct mtk_dsi *dsi)
 	mtk_dsi_mask(dsi, dsi->driver_data->reg_vm_cmd_off, TS_VFP_EN, TS_VFP_EN);
 }
 
+/* Bytes per line of the DSC-compressed stream, or 0 without DSC. */
+static u32 mtk_dsi_dsc_line_bytes(struct mtk_dsi *dsi)
+{
+	u32 chunk, slices;
+
+	if (!dsi->dsc)
+		return 0;
+
+	chunk = DIV_ROUND_UP(dsi->dsc->slice_width *
+			     (dsi->dsc->bits_per_pixel >> 4), 8);
+	slices = DIV_ROUND_UP(dsi->vm.hactive, dsi->dsc->slice_width);
+
+	return chunk * slices;
+}
+
+/*
+ * Program the command-mode DSI output buffer bandwidth-request thresholds
+ * (SODI / pre-ultra / ultra / urgent) and the valid threshold. In command
+ * mode the DSI pulls the frame from the display pipeline into its line buffer
+ * and writes it to the panel GRAM. MT6877 uses the IPM 1.6 input width and
+ * 18-byte buffer units. The panel does not request LP between lines, so the
+ * read count covers the entire frame rather than rounding each line.
+ */
+static void mtk_dsi_cmdmode_buf_config(struct mtk_dsi *dsi)
+{
+	u32 data_rate_mhz = DIV_ROUND_UP(dsi->data_rate, HZ_PER_MHZ);
+	const u32 buffer_unit = 18, sram_unit = 18;
+	const u32 urgent_lo_us = 11, urgent_hi_us = 12;
+	const u32 dsi_buf_bpp = 3;
+	u32 mmsys_clk = clk_get_rate(dsi->engine_clk) / HZ_PER_MHZ;
+	u32 lane_rate = data_rate_mhz * dsi->lanes;
+	u32 base = data_rate_mhz * dsi->lanes / 8 / buffer_unit;
+	u32 fill_rate, tmp, sodi_hi, sodi_lo, ps_wc;
+	const u32 in_width = 9;
+
+	if (!base)
+		base = 1;
+	if (!mmsys_clk)
+		mmsys_clk = 208;
+	fill_rate = mmsys_clk * dsi_buf_bpp / buffer_unit;
+	tmp = (readl(dsi->regs + DSI_BUF_CON1) >> 16) * sram_unit / buffer_unit;
+
+	/* lp_perline_en is unset in the Android RM692E5 panel parameters. */
+	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_CM_WAIT_DATA_EVERY_LINE_EN, 0);
+	/* valid threshold */
+	mtk_dsi_mask(dsi, DSI_BUF_CON1, GENMASK(14, 0),
+		     25 * lane_rate / 8 / buffer_unit);
+	mtk_dsi_mask(dsi, DSI_DEBUG_SEL, MM_RST_SEL, MM_RST_SEL);
+	/* allow ultra request between SOF and VACT */
+	mtk_dsi_mask(dsi, DSI_RESERVED, DSI_VDE_BLOCK_ULTRA, 0);
+
+	sodi_hi = (fill_rate > base) ?
+		   max_t(int, 0, (int)tmp - 12 * (int)(fill_rate - base) / 10) :
+		   tmp + 12 * (base - fill_rate) / 10;
+	sodi_lo = 28 * lane_rate / 8 / buffer_unit;
+
+	writel(sodi_hi & 0xfffff, dsi->regs + DSI_BUF_SODI_HIGH);
+	writel(sodi_lo & 0xfffff, dsi->regs + DSI_BUF_SODI_LOW);
+	writel((36 * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_PREULTRA_HIGH);
+	writel((35 * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_PREULTRA_LOW);
+	writel((26 * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_ULTRA_HIGH);
+	writel((25 * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_ULTRA_LOW);
+	writel((urgent_hi_us * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_URGENT_HIGH);
+	writel((urgent_lo_us * lane_rate / 8 / buffer_unit) & 0xfffff,
+	       dsi->regs + DSI_BUF_URGENT_LOW);
+
+	/*
+	 * Command-mode TX buffer: the number of IPM input-width (16 word) reads
+	 * per frame, rounded per line as WAIT_DATA_EVERY_LINE is set, and the
+	 * buffer enable. The MT6877 vendor driver only sets BUF_BUF_EN.
+	 */
+	ps_wc = mtk_dsi_dsc_line_bytes(dsi);
+	if (!ps_wc)
+		ps_wc = dsi->vm.hactive * dsi_buf_bpp;
+	writel(DIV_ROUND_UP(ps_wc * dsi->vm.vactive, in_width),
+	       dsi->regs + DSI_TX_BUF_RW_TIMES);
+	mtk_dsi_mask(dsi, DSI_BUF_CON0, BIT(0), BIT(0));
+}
+
 static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
 {
 	u32 regval, tmp_reg = 0;
@@ -454,7 +596,24 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
 	if (dsi->mode_flags & MIPI_DSI_MODE_NO_EOT_PACKET)
 		regval |= DIS_EOT;
 
+	/*
+	 * Command mode: enable the hardware external-TE input so the DSI
+	 * engages the panel (as LK's working config does).
+	 */
+	if (!(dsi->mode_flags & MIPI_DSI_MODE_VIDEO))
+		regval |= EXT_TE_EN;
+
 	writel(regval, dsi->regs + DSI_TXRX_CTRL);
+
+	/*
+	 * Command mode: enable the DSI "write memory continue" path so the
+	 * display engine's frame data is forwarded to the panel GRAM as DCS
+	 * memory writes. Without this the panel never receives pixels.
+	 */
+	if (!(dsi->mode_flags & MIPI_DSI_MODE_VIDEO)) {
+		writel(DSI_WMEM_CONTI, dsi->regs + DSI_MEM_CONTI);
+		mtk_dsi_cmdmode_buf_config(dsi);
+	}
 }
 
 static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
@@ -465,6 +624,21 @@ static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
 		dsi_buf_bpp = 2;
 	else
 		dsi_buf_bpp = 3;
+
+	if (dsi->dsc) {
+		/*
+		 * DSC-compressed stream: the word count is the compressed
+		 * line size (chunk bytes per slice x slice count), not the
+		 * uncompressed pixel count.
+		 */
+		u32 bpp = dsi->dsc->bits_per_pixel >> 4;
+		u32 chunk = DIV_ROUND_UP(dsi->dsc->slice_width * bpp, 8);
+		u32 slices = DIV_ROUND_UP(dsi->vm.hactive, dsi->dsc->slice_width);
+
+		ps_wc = FIELD_PREP(DSI_PS_WC, chunk * slices);
+		ps_val = ps_wc | FIELD_PREP(DSI_PS_SEL, PS_DSC_24BIT);
+		goto out;
+	}
 
 	/* Word count */
 	ps_wc = FIELD_PREP(DSI_PS_WC, dsi->vm.hactive * dsi_buf_bpp);
@@ -487,6 +661,8 @@ static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
 		ps_val |= FIELD_PREP(DSI_PS_SEL, PACKED_PS_16BIT_RGB565);
 		break;
 	}
+
+out:
 
 	if (config_vact) {
 		vact_nl = FIELD_PREP(VACT_NL, dsi->vm.vactive);
@@ -686,10 +862,19 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 	writel(vm->vfront_porch, dsi->regs + DSI_VFP_NL);
 	writel(vm->vactive, dsi->regs + DSI_VACT_NL);
 
-	if (dsi->driver_data->has_size_ctl)
+	if (dsi->driver_data->has_size_ctl) {
+		/*
+		 * With DSC the DSI input is the compressed stream, packed as
+		 * 24-bit words: the width is the compressed line size in 3-byte
+		 * units, not the pixel width.
+		 */
+		u32 width = mtk_dsi_dsc_line_bytes(dsi);
+
+		width = width ? DIV_ROUND_UP(width, 3) : vm->hactive;
 		writel(FIELD_PREP(DSI_HEIGHT, vm->vactive) |
-			FIELD_PREP(DSI_WIDTH, vm->hactive),
-			dsi->regs + DSI_SIZE_CON);
+		       FIELD_PREP(DSI_WIDTH, width),
+		       dsi->regs + DSI_SIZE_CON);
+	}
 
 	if (dsi->driver_data->config_vdo_timing)
 		dsi->driver_data->config_vdo_timing(dsi);
@@ -720,6 +905,15 @@ static void mtk_dsi_set_cmd_mode(struct mtk_dsi *dsi)
 static void mtk_dsi_set_interrupt_enable(struct mtk_dsi *dsi)
 {
 	u32 inten = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
+
+	/*
+	 * Command mode: the frame transfer to the panel GRAM is signalled by
+	 * FRAME_DONE, and the panel's TE (tearing-effect) vsync by TE_RDY.
+	 * TE_RDY drives the CRTC vblank. FRAME_DONE is also acknowledged so it
+	 * cannot hold the interrupt line active.
+	 */
+	if (!(dsi->mode_flags & MIPI_DSI_MODE_VIDEO))
+		inten |= TE_RDY_INT_FLAG | FRAME_DONE_INT_FLAG;
 
 	writel(inten, dsi->regs + DSI_INTEN);
 }
@@ -766,6 +960,29 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 	struct mtk_dsi *dsi = dev_id;
 	u32 status, tmp;
 	u32 flag = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
+	u32 cmd_status;
+
+	/*
+	 * Command-mode completion interrupts are not part of the read-ack
+	 * handshake. TE marks one vblank for each displayed frame.
+	 */
+	cmd_status = readl(dsi->regs + DSI_INTSTA) &
+		     (TE_RDY_INT_FLAG | FRAME_DONE_INT_FLAG);
+	if (cmd_status) {
+		mtk_dsi_mask(dsi, DSI_INTSTA, cmd_status, 0);
+		if (cmd_status & FRAME_DONE_INT_FLAG &&
+		    READ_ONCE(dsi->frame_pending)) {
+			if (dsi->driver_data->cmd_hs_hfp_blanking)
+				mtk_dsi_mask(dsi, DSI_CMD_TYPE1_HS,
+					     CMD_HS_HFP_BLANKING_HS_EN, 0);
+			WRITE_ONCE(dsi->frame_pending, false);
+			if (dsi->vblank_cb)
+				dsi->vblank_cb(dsi->vblank_cb_data);
+		} else if (cmd_status & TE_RDY_INT_FLAG &&
+			   !READ_ONCE(dsi->frame_pending) && dsi->vblank_cb) {
+			dsi->vblank_cb(dsi->vblank_cb_data);
+		}
+	}
 
 	status = readl(dsi->regs + DSI_INTSTA) & flag;
 
@@ -789,9 +1006,21 @@ static irqreturn_t mtk_dsi_fast_ack_irq(int irq, void *dev_id)
 	u32 status;
 
 	status = readl(dsi->regs + DSI_INTSTA) &
-		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG);
+		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | TE_RDY_INT_FLAG |
+		  VM_DONE_INT_FLAG | FRAME_DONE_INT_FLAG);
 	if (!status)
 		return IRQ_NONE;
+	if (status & FRAME_DONE_INT_FLAG && READ_ONCE(dsi->frame_pending)) {
+		if (dsi->driver_data->cmd_hs_hfp_blanking)
+			mtk_dsi_mask(dsi, DSI_CMD_TYPE1_HS,
+				     CMD_HS_HFP_BLANKING_HS_EN, 0);
+		WRITE_ONCE(dsi->frame_pending, false);
+		if (dsi->vblank_cb)
+			dsi->vblank_cb(dsi->vblank_cb_data);
+	} else if (status & TE_RDY_INT_FLAG &&
+		   !READ_ONCE(dsi->frame_pending) && dsi->vblank_cb) {
+		dsi->vblank_cb(dsi->vblank_cb_data);
+	}
 
 	/* Receive data needs RACK; it must not busy-wait in the hard IRQ. */
 	if (status & LPRX_RD_RDY_INT_FLAG)
@@ -817,7 +1046,8 @@ static irqreturn_t mtk_dsi_receive_irq_thread(int irq, void *dev_id)
 	int ret;
 
 	status = readl(dsi->regs + DSI_INTSTA) &
-		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG);
+		 (LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | TE_RDY_INT_FLAG |
+		  VM_DONE_INT_FLAG | FRAME_DONE_INT_FLAG);
 	/* The primary handler may already have acknowledged all completion bits. */
 	if (!status)
 		goto wake_waiters;
@@ -919,6 +1149,9 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	}
 	bit_per_pixel = ret;
 
+	if (dsi->dsc)
+		bit_per_pixel = dsi->dsc->bits_per_pixel >> 4;
+
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
 	/* Burst transfers can use the full rate supported by the sink. */
@@ -959,20 +1192,29 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 		goto err_disable_relay_clk;
 	}
 
-	mtk_dsi_enable(dsi);
-	if (dsi->driver_data->controller_ulps &&
-	    !dsi->driver_data->defer_phy_power_on) {
-		mtk_dsi_rxtx_control(dsi);
-		mtk_dsi_reset_dphy(dsi);
-		ret = mtk_dsi_controller_ulps_exit(dsi);
-		if (ret)
-			goto err_disable_digital_clk;
+	if (!dsi->driver_data->shadow_bypass_only) {
+		mtk_dsi_enable(dsi);
+		if (dsi->driver_data->controller_ulps &&
+		    !dsi->driver_data->defer_phy_power_on) {
+			mtk_dsi_rxtx_control(dsi);
+			mtk_dsi_reset_dphy(dsi);
+			ret = mtk_dsi_controller_ulps_exit(dsi);
+			if (ret)
+				goto err_disable_digital_clk;
+		}
 	}
 
+	/*
+	 * Bypass shadow registers before enabling the engine on controllers
+	 * that require configuration writes to take effect immediately.
+	 */
 	if (dsi->driver_data->has_shadow_ctl)
 		writel(BYPASS_SHADOW |
 		       (dsi->driver_data->shadow_bypass_only ? 0 : FORCE_COMMIT),
 		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
+
+	if (dsi->driver_data->shadow_bypass_only)
+		mtk_dsi_enable(dsi);
 
 	mtk_dsi_reset_engine(dsi);
 
@@ -990,6 +1232,17 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
 	mtk_dsi_set_interrupt_enable(dsi);
+	if (dsi->driver_data->controller_ulps &&
+	    dsi->driver_data->shadow_bypass_only &&
+	    !dsi->driver_data->defer_phy_power_on) {
+		mtk_dsi_rxtx_control(dsi);
+		mtk_dsi_reset_dphy(dsi);
+		ret = mtk_dsi_controller_ulps_exit(dsi);
+		if (ret)
+			goto err_disable_digital_clk;
+		mtk_dsi_reset_engine(dsi);
+		mtk_dsi_set_cmd_mode(dsi);
+	}
 	if (dsi->driver_data->defer_phy_power_on) {
 		/* Sleep-out uses the newly programmed byte-clock timing. */
 		mtk_dsi_rxtx_control(dsi);
@@ -1038,7 +1291,9 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	 */
 	mtk_dsi_stop(dsi);
 
-	mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
+	/* a command-mode DSI never left command mode: there is no VM_DONE */
+	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO)
+		mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
 	mtk_dsi_reset_engine(dsi);
 	if (dsi->driver_data->controller_ulps) {
 		u32 status;
@@ -1048,9 +1303,8 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 		writel(~(u32)SLEEPIN_DONE, dsi->regs + DSI_INTSTA);
 		mtk_dsi_mask(dsi, DSI_PHY_LD0CON,
 			     LANE_ULPM_AS_L0, LANE_ULPM_AS_L0);
-		mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_ULPM_EN, LC_ULPM_EN);
-		udelay(1);
 		mtk_dsi_mask(dsi, DSI_PHY_LD0CON, LD0_ULPM_EN, LD0_ULPM_EN);
+		mtk_dsi_mask(dsi, DSI_PHY_LCCON, LC_ULPM_EN, LC_ULPM_EN);
 		ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, status,
 					 status & SLEEPIN_DONE, 10, 100000);
 		if (ret)
@@ -1181,6 +1435,17 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 	if (bpp < 0)
 		return MODE_ERROR;
 
+	/*
+	 * With DSC the link carries the compressed stream, so the data rate
+	 * scales with the compressed bits-per-pixel, not the uncompressed
+	 * pixel format.  MediaTek command-mode panels keep a constant HS clock
+	 * and stretch the vertical front porch to pick the refresh rate, which
+	 * makes the nominal pixel clock high; judging it by the uncompressed
+	 * bpp would wrongly reject an otherwise valid compressed mode.
+	 */
+	if (dsi->dsc)
+		bpp = dsi->dsc->bits_per_pixel >> 4;
+
 	if (mode->clock * bpp / dsi->lanes >
 	    (dsi->driver_data->max_lane_rate_kbps ?: 1500000))
 		return MODE_CLOCK_HIGH;
@@ -1224,6 +1489,105 @@ void mtk_dsi_ddp_stop(struct device *dev)
 static const struct drm_encoder_funcs mtk_dsi_encoder_funcs = {
 	.destroy = drm_encoder_cleanup,
 };
+
+const struct drm_dsc_config *mtk_dsi_ddp_get_dsc(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	return dsi->dsc;
+}
+
+/*
+ * DSI command queue entry for the frame transfer: a DCS write_memory_start
+ * long write whose payload is streamed from the display engine (CONFIG bit 0,
+ * as the vendor driver programs it) and sent in HS.
+ */
+#define DSI_CMDQ_WRITE_MEMORY_START \
+	((MIPI_DCS_WRITE_MEMORY_START << 16) | (MIPI_DSI_DCS_LONG_WRITE << 8) | \
+	 HSTX | BIT(0))
+
+/*
+ * Command-mode frame trigger: once the pipeline is configured and its mutex
+ * enabled, load write_memory_start into the DSI command queue and pulse
+ * DSI_START so the DSI pulls one frame from the pipeline into the panel GRAM.
+ * With a cmdq packet the sequence is appended for the GCE (preceded by a wait
+ * for the DSI to go idle), otherwise it is written directly. Video mode
+ * free-runs, so there is nothing to do.
+ *
+ * The MT6877 panel does not return to LP on every line, so enable HFP HS
+ * blanking for the transfer and clear it when FRAME_DONE arrives.
+ */
+int mtk_dsi_ddp_wait_idle(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	u32 status;
+
+	return readl_poll_timeout_atomic(dsi->regs + DSI_INTSTA, status,
+					 !(status & DSI_BUSY), 1, 50000);
+}
+
+void mtk_dsi_ddp_trigger(struct device *dev, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	u32 val;
+
+	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO)
+		return;
+
+	if (IS_REACHABLE(CONFIG_MTK_CMDQ) && cmdq_pkt) {
+		if (!dsi->cmdq_reg.size) {
+			dev_warn_once(dev, "no mediatek,gce-client-reg, cannot trigger via GCE\n");
+			return;
+		}
+		cmdq_pkt_poll_mask(cmdq_pkt, dsi->cmdq_reg.subsys,
+				   dsi->cmdq_reg.offset + DSI_INTSTA, 0, DSI_BUSY);
+	} else if (readl_poll_timeout_atomic(dsi->regs + DSI_INTSTA, val,
+					     !(val & DSI_BUSY), 1, 50000)) {
+		dev_warn(dev, "DSI busy, dropping frame trigger\n");
+		return;
+	}
+	if (dsi->driver_data->cmd_hs_hfp_blanking)
+		mtk_ddp_write_mask(cmdq_pkt, CMD_HS_HFP_BLANKING_HS_EN,
+				   &dsi->cmdq_reg, dsi->regs, DSI_CMD_TYPE1_HS,
+				   CMD_HS_HFP_BLANKING_HS_EN);
+	WRITE_ONCE(dsi->frame_pending, true);
+
+	mtk_ddp_write(cmdq_pkt, DSI_CMDQ_WRITE_MEMORY_START, &dsi->cmdq_reg,
+		      dsi->regs, dsi->driver_data->reg_cmdq_off);
+	mtk_ddp_write(cmdq_pkt, CMDQ_SIZE_SEL | 1, &dsi->cmdq_reg, dsi->regs,
+		      DSI_CMDQ_SIZE);
+	mtk_ddp_write(cmdq_pkt, 0, &dsi->cmdq_reg, dsi->regs, DSI_START);
+	mtk_ddp_write(cmdq_pkt, 1, &dsi->cmdq_reg, dsi->regs, DSI_START);
+	mtk_ddp_write(cmdq_pkt, 0, &dsi->cmdq_reg, dsi->regs, DSI_START);
+}
+
+/*
+ * Command-mode CRTC vblank completion: the crtc registers mtk_crtc_ddp_irq
+ * here (as it does on the OVL for video mode); the DSI IRQ handler calls it
+ * on TE_RDY / FRAME_DONE so the page flip completes.
+ */
+void mtk_dsi_register_vblank_cb(struct device *dev,
+				void (*vblank_cb)(void *),
+				void *vblank_cb_data)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	dsi->vblank_cb = vblank_cb;
+	dsi->vblank_cb_data = vblank_cb_data;
+}
+
+void mtk_dsi_unregister_vblank_cb(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	dsi->vblank_cb = NULL;
+	dsi->vblank_cb_data = NULL;
+}
+
+void mtk_dsi_enable_vblank(struct device *dev)
+{
+	/* command-mode TE_RDY/FRAME_DONE are enabled in mtk_dsi_set_interrupt_enable */
+}
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
 {
@@ -1307,6 +1671,7 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
 	dsi->format = device->format;
 	dsi->mode_flags = device->mode_flags;
 	dsi->hs_rate = device->hs_rate;
+	dsi->dsc = device->dsc;
 	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
 	if (IS_ERR(dsi->next_bridge)) {
 		ret = PTR_ERR(dsi->next_bridge);
@@ -1550,6 +1915,12 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 	if (IS_ERR(dsi->regs))
 		return dev_err_probe(dev, PTR_ERR(dsi->regs), "Failed to ioremap memory\n");
 
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	/* optional: lets the GCE trigger command-mode frames */
+	if (cmdq_dev_get_client_reg(dev, &dsi->cmdq_reg, 0))
+		dsi->cmdq_reg.size = 0;
+#endif
+
 	dsi->phy = devm_phy_get(dev, "dphy");
 	if (IS_ERR(dsi->phy))
 		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
@@ -1635,6 +2006,22 @@ static const struct mtk_dsi_driver_data mt6789_dsi_driver_data = {
 	.cmdq_long_packet_ctl = true,
 };
 
+static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
+	.max_lane_rate_kbps = 2000000,
+	.calculate_phy_timing = mt6877_dsi_phy_timing,
+	.controller_ulps = true,
+	.hs_clock_on_video_start = true,
+	.wait_fifo_full = true,
+	.shadow_bypass_only = true,
+	.ack_cmd_irq_while_busy = true,
+	.reg_cmdq_off = 0x200,
+	.reg_vm_cmd_off = 0x130,
+	.reg_shadow_dbg_off = 0x190,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+	.cmd_hs_hfp_blanking = true,
+};
+
 static const struct mtk_dsi_driver_data mt8173_dsi_driver_data = {
 	.reg_cmdq_off = 0x200,
 	.reg_vm_cmd_off = 0x130,
@@ -1678,6 +2065,7 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt6763-dsi", .data = &mt6763_dsi_driver_data },
 	{ .compatible = "mediatek,mt6768-dsi", .data = &mt6768_dsi_driver_data },
 	{ .compatible = "mediatek,mt6789-dsi", .data = &mt6789_dsi_driver_data },
+	{ .compatible = "mediatek,mt6877-dsi", .data = &mt6877_dsi_driver_data },
 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },

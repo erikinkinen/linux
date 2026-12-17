@@ -236,7 +236,8 @@ void mtk_gamma_config(struct device *dev, unsigned int w,
 	mtk_ddp_write(cmdq_pkt, sz, &gamma->cmdq_reg, gamma->regs, DISP_GAMMA_SIZE);
 	if (gamma->data && gamma->data->has_dither)
 		mtk_dither_set_common(gamma->regs, &gamma->cmdq_reg, bpc,
-				      DISP_GAMMA_CFG, GAMMA_DITHERING, cmdq_pkt);
+				      MTK_MAX_BPC, DISP_GAMMA_CFG,
+				      GAMMA_DITHERING, cmdq_pkt);
 }
 
 void mtk_gamma_start(struct device *dev)
@@ -345,7 +346,15 @@ static const struct mtk_disp_gamma_data mt6789_gamma_driver_data = {
 	.lut_size = 1024,
 };
 
+static const struct mtk_disp_gamma_data mt6877_gamma_driver_data = {
+	.lut_bank_size = 512,
+	.lut_bits = 10,
+	.lut_size = 512,
+};
+
 static const struct of_device_id mtk_disp_gamma_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6877-disp-gamma",
+	  .data = &mt6877_gamma_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-gamma",
 	  .data = &mt6789_gamma_driver_data },
 	{ .compatible = "mediatek,mt6763-disp-gamma",
