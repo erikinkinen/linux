@@ -308,7 +308,10 @@ static int mt6397_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, pmic);
 
-	pmic->irq = platform_get_irq(pdev, 0);
+	pmic->irq = platform_get_irq_optional(pdev, 0);
+	if (pmic->irq == -ENXIO && pmic_core == &mt6359_core)
+		return devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_NONE,
+					    &mt6359_devs[1], 1, NULL, 0, NULL);
 	if (pmic->irq <= 0)
 		return pmic->irq;
 
