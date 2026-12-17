@@ -570,6 +570,7 @@ static const struct of_device_id mtk_i2c_of_match[] = {
 	{ .compatible = "mediatek,mt6768-i2c", .data = &mt6768_compat },
 	{ .compatible = "mediatek,mt6763-i2c", .data = &mt6763_compat },
 	{ .compatible = "mediatek,mt6789-i2c", .data = &mt6789_compat },
+	{ .compatible = "mediatek,mt6877-i2c", .data = &mt6789_compat },
 	{ .compatible = "mediatek,mt7622-i2c", .data = &mt7622_compat },
 	{ .compatible = "mediatek,mt7981-i2c", .data = &mt7981_compat },
 	{ .compatible = "mediatek,mt7986-i2c", .data = &mt7986_compat },
