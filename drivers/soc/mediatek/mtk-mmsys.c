@@ -17,6 +17,7 @@
 #include "mt6763-mmsys.h"
 #include "mt6768-mmsys.h"
 #include "mt6789-mmsys.h"
+#include "mt6877-mmsys.h"
 #include "mt8167-mmsys.h"
 #include "mt8173-mmsys.h"
 #include "mt8183-mmsys.h"
@@ -67,6 +68,13 @@ static const struct mtk_mmsys_driver_data mt6789_mmsys_driver_data = {
 	.num_routes = ARRAY_SIZE(mmsys_mt6789_routing_table),
 	.sw0_rst_offset = MT8183_MMSYS_SW0_RST_B,
 	.num_resets = 32,
+};
+
+static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
+	.clk_driver = "clk-mt6877-mm",
+	.routes = mmsys_mt6877_routing_table,
+	.num_routes = ARRAY_SIZE(mmsys_mt6877_routing_table),
+	.frame_trigger = true,
 };
 
 static const struct mtk_mmsys_driver_data mt6795_mmsys_driver_data = {
@@ -243,6 +251,22 @@ void mtk_mmsys_ddp_disconnect(struct device *dev,
 			mtk_mmsys_update_bits(mmsys, routes[i].addr, routes[i].mask, 0, NULL);
 }
 EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_disconnect);
+
+/**
+ * mtk_mmsys_ddp_frame_trigger - request a command-mode display frame
+ * @dev: powered MMSYS device
+ * @cmdq_pkt: caller-owned command packet or NULL for immediate writes
+ *
+ * Set the frame trigger on SoCs that require it after programming the route.
+ */
+void mtk_mmsys_ddp_frame_trigger(struct device *dev, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+
+	if (mmsys->data->frame_trigger)
+		mtk_mmsys_update_bits(mmsys, 0xf0, BIT(0), BIT(0), cmdq_pkt);
+}
+EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_frame_trigger);
 
 void mtk_mmsys_merge_async_config(struct device *dev, int idx, int width, int height,
 				  struct cmdq_pkt *cmdq_pkt)
@@ -493,6 +517,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
 	{ .compatible = "mediatek,mt6763-mmsys", .data = &mt6763_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6789-mmsys", .data = &mt6789_mmsys_driver_data },
+	{ .compatible = "mediatek,mt6877-mmsys", .data = &mt6877_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
