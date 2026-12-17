@@ -23,6 +23,7 @@ properties:
           - mediatek,mt6768-smi-larb
           - mediatek,mt6779-smi-larb
           - mediatek,mt6789-smi-larb
+          - mediatek,mt6877-smi-larb
           - mediatek,mt6795-smi-larb
           - mediatek,mt6893-smi-larb
           - mediatek,mt8167-smi-larb

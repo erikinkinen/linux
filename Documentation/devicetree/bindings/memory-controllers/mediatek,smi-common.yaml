@@ -52,6 +52,7 @@ properties:
           - mediatek,mt6779-smi-common
           - mediatek,mt6789-smi-common
           - mediatek,mt6789-smi-sub-common
+          - mediatek,mt6877-smi-common
           - mediatek,mt6795-smi-common
           - mediatek,mt6797-smi-common
           - mediatek,mt6893-smi-common
