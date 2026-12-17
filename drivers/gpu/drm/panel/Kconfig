@@ -960,6 +960,17 @@ config DRM_PANEL_RAYDIUM_RM692E5
 	  Say Y here if you want to enable support for Raydium RM692E5-based
 	  display panels, such as the one found in the Fairphone 5 smartphone.
 
+config DRM_PANEL_BOE_RM692E5
+	tristate "BOE RM692E5 AMOLED panel"
+	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Enable BOE RM692E5 command mode AMOLED panels.
+	  The driver configures the panel power sequence, MIPI DSI
+	  command mode and display stream compression.
+	  Select this for the 1080x2400 Volla Phone Quintus panel.
+
 config DRM_PANEL_RAYDIUM_RM69220
 	tristate "Raydium RM69220-based DSI panel"
 	depends on OF
