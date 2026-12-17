@@ -11,6 +11,7 @@
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 #include <dt-bindings/reset/ti-syscon.h>
+#include <dt-bindings/spmi/spmi.h>
 #include "mt6878-pinfunc.h"
 
 / {
@@ -420,6 +421,60 @@
 						 <&mmsys CLK_MM_26M>;
 					clock-names = "disp", "disp-0", "disp-1",
 						      "disp-2", "disp-3";
+				};
+			};
+		};
+
+		vlpck: clock-controller@1c012000 {
+			compatible = "mediatek,mt6878-vlpck";
+			reg = <0x1c012000 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		spmi: spmi@1cc04000 {
+			compatible = "mediatek,mt6878-spmi";
+			reg = <0x1cc04000 0x900>, <0x1cc01000 0x100>;
+			reg-names = "pmif", "spmimst";
+			clocks = <&topckgen CLK_TOP_F26M>,
+				 <&topckgen CLK_TOP_F26M>,
+				 <&vlpck CLK_VLP_SPMI_P_MST>;
+			clock-names = "pmif_sys_ck", "pmif_tmr_ck",
+				      "spmimst_clk_mux";
+			interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "rcs";
+			interrupt-controller;
+			#interrupt-cells = <3>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			mt6363: pmic@4 {
+				compatible = "mediatek,mt6363";
+				reg = <4 SPMI_USID>;
+				interrupt-parent = <&spmi>;
+				interrupts = <4 0 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-controller;
+				#interrupt-cells = <3>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				mt6363_regulators: regulator@0 {
+					compatible = "mediatek,mt6363-regulator";
+					reg = <0>;
+					interrupt-parent = <&mt6363>;
+				};
+
+			};
+
+			mt6369: pmic@5 {
+				compatible = "mediatek,mt6369";
+				reg = <5 SPMI_USID>;
+				interrupt-parent = <&spmi>;
+				interrupts = <5 0 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-controller;
+				#interrupt-cells = <3>;
+
+				mt6369_vusb: regulator-vusb {
+					compatible = "mediatek,mt6369-vusb";
 				};
 			};
 		};
