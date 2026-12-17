@@ -25,6 +25,7 @@ properties:
           - mediatek,mt2701-disp-ovl
           - mediatek,mt6763-disp-ovl
           - mediatek,mt6789-disp-ovl
+          - mediatek,mt6877-disp-ovl
           - mediatek,mt8167-disp-ovl
           - mediatek,mt8173-disp-ovl
           - mediatek,mt8183-disp-ovl
@@ -74,6 +75,10 @@ properties:
 
   interconnects:
     maxItems: 1
+
+  mediatek,larb:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Display SMI larb supplying the overlay memory path.
 
   mediatek,gce-client-reg:
     description: The register of client driver can be configured by gce with
