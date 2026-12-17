@@ -388,6 +388,16 @@ config COMMON_CLK_MT6779_AUDSYS
 	help
 	  This driver supports Mediatek MT6779 audsys clocks.
 
+config COMMON_CLK_MT6877
+	tristate "Clock driver for MediaTek MT6877 infrastructure"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	help
+	  Enable the MT6877 infrastructure clock controller.
+	  It supplies the gates used by the UFS host, PMIC wrapper,
+	  and other always-on peripheral blocks.
+	  Select this for systems based on MT6877.
+
 config COMMON_CLK_MT6789
 	tristate "Clock driver for MediaTek MT6789"
 	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
