@@ -12,6 +12,7 @@
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
@@ -47,6 +48,17 @@
 #define OVL_CONST_BLEND					BIT(28)
 #define DISP_REG_OVL_RDMA_CTRL(n)		(0x00c0 + 0x20 * (n))
 #define DISP_REG_OVL_RDMA_GMC(n)		(0x00c8 + 0x20 * (n))
+#define DISP_REG_OVL_RDMA_FIFO_CTRL(n)		(0x00d0 + 0x20 * (n))
+#define DISP_REG_OVL_RDMA_MEM_GMC_S2(n)		(0x01e0 + 0x04 * (n))
+#define DISP_REG_OVL_RDMA_GREQ_NUM		0x01f0
+#define DISP_REG_OVL_RDMA_GREQ_URG_NUM		0x01f4
+#define DISP_REG_OVL_RDMA_ULTRA_SRC		0x01f8
+#define DISP_REG_OVL_RDMA_BUF_LOW		0x01fc
+#define MT6877_OVL_RDMA_GREQ_NUM		0x01f8
+#define MT6877_OVL_RDMA_GREQ_URG_NUM		0x01fc
+#define MT6877_OVL_RDMA_ULTRA_SRC		0x020c
+#define MT6877_OVL_RDMA_BUF_LOW(n)		(0x0210 + 4 * (n))
+#define MT6877_OVL_RDMA_BUF_HIGH(n)		(0x0220 + 4 * (n))
 #define DISP_REG_OVL_ADDR_MT2701		0x0040
 #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
 #define OVL_CON_CLRFMT_BIT_DEPTH_MASK(n)		(GENMASK(1, 0) << (4 * (n)))
@@ -146,6 +158,24 @@ static const u32 mt8195_formats[] = {
 	DRM_FORMAT_YUYV,
 };
 
+/*
+ * Per-SoC OVL RDMA read-DMA control and memory QoS (FIFO depth, ultra and
+ * pre-ultra thresholds, request issue thresholds). Without them the read
+ * FIFO of a command-mode pipeline underflows as soon as the DSI pulls the
+ * frame (OVL INTSTA FME_UND) and the frame never completes.
+ */
+struct mtk_ovl_rdma_qos {
+	bool mt6877_layout;
+	u32 rdma_ctrl;
+	u32 mem_gmc;
+	u32 fifo_ctrl;
+	u32 mem_gmc_s2;
+	u32 greq_num;
+	u32 greq_urg_num;
+	u32 ultra_src;
+	u32 buf_low;
+};
+
 struct mtk_disp_ovl_data {
 	unsigned int addr;
 	unsigned int gmc_bits;
@@ -162,6 +192,7 @@ struct mtk_disp_ovl_data {
 	const u32 *formats;
 	size_t num_formats;
 	bool supports_clrfmt_ext;
+	const struct mtk_ovl_rdma_qos *rdma_qos;
 };
 
 /*
@@ -395,6 +426,40 @@ int mtk_ovl_layer_check(struct device *dev, unsigned int idx,
 	return 0;
 }
 
+static void mtk_ovl_rdma_qos_config(struct mtk_disp_ovl *ovl, unsigned int idx,
+				    struct cmdq_pkt *cmdq_pkt)
+{
+	const struct mtk_ovl_rdma_qos *qos = ovl->data->rdma_qos;
+	u32 greq_num_reg = qos->mt6877_layout ? MT6877_OVL_RDMA_GREQ_NUM :
+					    DISP_REG_OVL_RDMA_GREQ_NUM;
+	u32 greq_urg_reg = qos->mt6877_layout ? MT6877_OVL_RDMA_GREQ_URG_NUM :
+					    DISP_REG_OVL_RDMA_GREQ_URG_NUM;
+	u32 ultra_src_reg = qos->mt6877_layout ? MT6877_OVL_RDMA_ULTRA_SRC :
+					     DISP_REG_OVL_RDMA_ULTRA_SRC;
+	u32 buf_low_reg = qos->mt6877_layout ? MT6877_OVL_RDMA_BUF_LOW(idx) :
+					   DISP_REG_OVL_RDMA_BUF_LOW;
+
+	mtk_ddp_write(cmdq_pkt, qos->rdma_ctrl, &ovl->cmdq_reg, ovl->regs,
+		      DISP_REG_OVL_RDMA_CTRL(idx));
+	mtk_ddp_write(cmdq_pkt, qos->mem_gmc, &ovl->cmdq_reg, ovl->regs,
+		      DISP_REG_OVL_RDMA_GMC(idx));
+	mtk_ddp_write(cmdq_pkt, qos->fifo_ctrl, &ovl->cmdq_reg, ovl->regs,
+		      DISP_REG_OVL_RDMA_FIFO_CTRL(idx));
+	mtk_ddp_write(cmdq_pkt, qos->mem_gmc_s2, &ovl->cmdq_reg, ovl->regs,
+		      DISP_REG_OVL_RDMA_MEM_GMC_S2(idx));
+	mtk_ddp_write(cmdq_pkt, qos->greq_num, &ovl->cmdq_reg, ovl->regs,
+		      greq_num_reg);
+	mtk_ddp_write(cmdq_pkt, qos->greq_urg_num, &ovl->cmdq_reg, ovl->regs,
+		      greq_urg_reg);
+	mtk_ddp_write(cmdq_pkt, qos->ultra_src, &ovl->cmdq_reg, ovl->regs,
+		      ultra_src_reg);
+	mtk_ddp_write(cmdq_pkt, qos->buf_low, &ovl->cmdq_reg, ovl->regs,
+		      buf_low_reg);
+	if (qos->mt6877_layout)
+		mtk_ddp_write(cmdq_pkt, BIT(31), &ovl->cmdq_reg, ovl->regs,
+			      MT6877_OVL_RDMA_BUF_HIGH(idx));
+}
+
 void mtk_ovl_layer_on(struct device *dev, unsigned int idx,
 		      struct cmdq_pkt *cmdq_pkt)
 {
@@ -403,19 +468,23 @@ void mtk_ovl_layer_on(struct device *dev, unsigned int idx,
 	unsigned int gmc_value;
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
 
-	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs,
-		      DISP_REG_OVL_RDMA_CTRL(idx));
-	gmc_thrshd_l = GMC_THRESHOLD_LOW >>
-		      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
-	gmc_thrshd_h = GMC_THRESHOLD_HIGH >>
-		      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
-	if (ovl->data->gmc_bits == 10)
-		gmc_value = gmc_thrshd_h | gmc_thrshd_h << 16;
-	else
-		gmc_value = gmc_thrshd_l | gmc_thrshd_l << 8 |
-			    gmc_thrshd_h << 16 | gmc_thrshd_h << 24;
-	mtk_ddp_write(cmdq_pkt, gmc_value,
-		      &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RDMA_GMC(idx));
+	if (ovl->data->rdma_qos) {
+		mtk_ovl_rdma_qos_config(ovl, idx, cmdq_pkt);
+	} else {
+		mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs,
+			      DISP_REG_OVL_RDMA_CTRL(idx));
+		gmc_thrshd_l = GMC_THRESHOLD_LOW >>
+			      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
+		gmc_thrshd_h = GMC_THRESHOLD_HIGH >>
+			      (GMC_THRESHOLD_BITS - ovl->data->gmc_bits);
+		if (ovl->data->gmc_bits == 10)
+			gmc_value = gmc_thrshd_h | gmc_thrshd_h << 16;
+		else
+			gmc_value = gmc_thrshd_l | gmc_thrshd_l << 8 |
+				    gmc_thrshd_h << 16 | gmc_thrshd_h << 24;
+		mtk_ddp_write(cmdq_pkt, gmc_value,
+			      &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RDMA_GMC(idx));
+	}
 	mtk_ddp_write_mask(cmdq_pkt, BIT(idx), &ovl->cmdq_reg, ovl->regs,
 			   DISP_REG_OVL_SRC_CON, BIT(idx));
 }
@@ -638,6 +707,7 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_disp_ovl *priv;
+	struct device_node *larb_node;
 	int irq;
 	int ret;
 
@@ -666,6 +736,32 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
+
+	/*
+	 * MT6877 has no upstream IOMMU, so the SMI larb that feeds this OVL is
+	 * not powered via the usual iommu-created device link. Create the PM
+	 * link here from the optional "mediatek,larb" phandle so the larb (and
+	 * its SMI common) are resumed and clocked whenever the OVL is powered.
+	 * Harmless on SoCs whose larb is additionally linked via the IOMMU.
+	 */
+	larb_node = of_device_is_compatible(dev->of_node, "mediatek,mt6877-disp-ovl") ?
+		of_parse_phandle(dev->of_node, "mediatek,larb", 0) : NULL;
+	if (larb_node) {
+		struct platform_device *larb_pdev = of_find_device_by_node(larb_node);
+
+		of_node_put(larb_node);
+		if (!larb_pdev || !platform_get_drvdata(larb_pdev)) {
+			if (larb_pdev)
+				put_device(&larb_pdev->dev);
+			return -EPROBE_DEFER;
+		}
+		if (!device_link_add(dev, &larb_pdev->dev,
+				     DL_FLAG_PM_RUNTIME | DL_FLAG_AUTOREMOVE_CONSUMER)) {
+			put_device(&larb_pdev->dev);
+			return dev_err_probe(dev, -EINVAL, "Unable to link SMI larb\n");
+		}
+		put_device(&larb_pdev->dev);
+	}
 
 	pm_runtime_enable(dev);
 	if (priv->data->quiesce_at_probe) {
@@ -812,6 +908,32 @@ static const struct mtk_disp_ovl_data mt6789_ovl_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
 
+/* Direct-link OVL FIFO and memory request values from the MT6877 driver. */
+static const struct mtk_ovl_rdma_qos mt6877_ovl_rdma_qos = {
+	.mt6877_layout = true,
+	.rdma_ctrl = 1,
+	.mem_gmc = 0x03ff03ff,
+	.fifo_ctrl = 288 << 16,
+	.mem_gmc_s2 = 0x205f00bf,
+	.greq_num = 0xf1ff5555,
+	.greq_urg_num = 0x00005555,
+	.ultra_src = 0x00008040,
+};
+
+static const struct mtk_disp_ovl_data mt6877_ovl_driver_data = {
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 4,
+	.fmt_rgb565_is_0 = true,
+	.bypass_shadow = true,
+	.rdma_qos = &mt6877_ovl_rdma_qos,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
 static const struct mtk_disp_ovl_data mt6789_ovl_2l_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -870,6 +992,8 @@ static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
 static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt6789-disp-ovl",
 	  .data = &mt6789_ovl_driver_data},
+	{ .compatible = "mediatek,mt6877-disp-ovl",
+	  .data = &mt6877_ovl_driver_data},
 	{ .compatible = "mediatek,mt6789-disp-ovl-2l",
 	  .data = &mt6789_ovl_2l_driver_data},
 	{ .compatible = "mediatek,mt6763-disp-ovl",

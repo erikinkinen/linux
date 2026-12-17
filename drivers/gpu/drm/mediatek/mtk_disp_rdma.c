@@ -7,6 +7,7 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -30,6 +31,7 @@
 #define RDMA_REG_UPDATE_INT				BIT(0)
 #define DISP_REG_RDMA_GLOBAL_CON		0x0010
 #define RDMA_ENGINE_EN					BIT(0)
+#define RDMA_RG_PIXEL_10_BIT				BIT(3)
 #define RDMA_MODE_MEMORY				BIT(1)
 #define DISP_REG_RDMA_SIZE_CON_0		0x0014
 #define RDMA_MATRIX_ENABLE				BIT(17)
@@ -47,7 +49,18 @@
 #define MEM_MODE_INPUT_SWAP				BIT(8)
 #define DISP_RDMA_MEM_SRC_PITCH			0x002c
 #define DISP_RDMA_MEM_GMC_SETTING_0		0x0030
+#define DISP_RDMA_MEM_GMC_SETTING_1		0x0034
+#define DISP_RDMA_MEM_GMC_SETTING_2		0x003c
 #define DISP_REG_RDMA_FIFO_CON			0x0040
+#define DISP_REG_RDMA_THRESHOLD_FOR_SODI		0x00a8
+#define DISP_REG_RDMA_THRESHOLD_FOR_DVFS		0x00ac
+#define DISP_REG_RDMA_SRAM_SEL			0x00b0
+#define DISP_REG_RDMA_DVFS_SETTING_PRE		0x00d0
+#define DISP_REG_RDMA_DVFS_SETTING_ULTRA		0x00d4
+#define DISP_REG_RDMA_LEAVE_DRS_SETTING		0x00d8
+#define DISP_REG_RDMA_ENTER_DRS_SETTING		0x00dc
+#define DISP_RDMA_MEM_GMC_SETTING_3		0x00e8
+#define DISP_REG_RDMA_GREQ_URG_NUM_SEL		0x01a8
 #define RDMA_FIFO_UNDERFLOW_EN				BIT(31)
 #define RDMA_FIFO_PSEUDO_SIZE(bytes)			(((bytes) / 16) << 16)
 #define RDMA_OUTPUT_VALID_FIFO_THRESHOLD(bytes)		((bytes) / 16)
@@ -72,6 +85,8 @@ static const u32 mt8173_formats[] = {
 
 struct mtk_disp_rdma_data {
 	unsigned int fifo_size;
+	unsigned int pre_ultra_low_us;
+	bool mt6877_golden;
 	bool bypass_shadow;
 	const u32 *formats;
 	size_t num_formats;
@@ -190,6 +205,63 @@ void mtk_rdma_stop(struct device *dev)
 	rdma_update_bits(dev, DISP_REG_RDMA_GLOBAL_CON, RDMA_ENGINE_EN, 0);
 }
 
+static u32 mt6877_rdma_threshold(u64 consume_rate, unsigned int us)
+{
+	return DIV_ROUND_UP_ULL(consume_rate * us, 1000);
+}
+
+static void mt6877_rdma_config_fifo(struct mtk_disp_rdma *rdma,
+				    unsigned int width, unsigned int height,
+				    unsigned int vrefresh,
+				    struct cmdq_pkt *cmdq_pkt)
+{
+	/* Android's direct-link, command-mode RDMA golden settings. */
+	u32 fifo = rdma->data->fifo_size / 16;
+	u64 consume = (u64)width * height * vrefresh * 3;
+	u32 fill = 96 * 208 * 3 / 16;
+	u32 pre_lo, pre_hi, ultra_lo, sodi_lo, sodi_hi, issue;
+	u32 val;
+
+	consume = div_u64(consume, 1000);
+	consume = div_u64(consume * 125, 16 * 1000);
+	pre_lo = mt6877_rdma_threshold(consume, 250);
+	pre_hi = mt6877_rdma_threshold(consume, 260);
+	ultra_lo = mt6877_rdma_threshold(consume, 230);
+	issue = min(fifo - min(fifo, pre_lo), 256U);
+	sodi_lo = mt6877_rdma_threshold(consume, 230 + 50);
+	sodi_hi = DIV_ROUND_UP((s64)fifo * 1000 -
+				((s64)fill - consume) * 12, 1000);
+	sodi_hi = clamp(sodi_hi, pre_hi, fifo - 1);
+
+#define RDMA_W(offset, value) \
+	mtk_ddp_write(cmdq_pkt, value, &rdma->cmdq_reg, rdma->regs, offset)
+	RDMA_W(DISP_RDMA_MEM_GMC_SETTING_0, pre_lo | pre_hi << 16 | BIT(30));
+	RDMA_W(DISP_RDMA_MEM_GMC_SETTING_1, ultra_lo | pre_lo << 16 | BIT(30));
+	RDMA_W(DISP_RDMA_MEM_GMC_SETTING_2, issue);
+	RDMA_W(DISP_REG_RDMA_FIFO_CON,
+	       pre_lo | RDMA_FIFO_PSEUDO_SIZE(rdma->data->fifo_size) |
+	       RDMA_FIFO_UNDERFLOW_EN);
+	RDMA_W(DISP_REG_RDMA_THRESHOLD_FOR_SODI, sodi_lo | sodi_hi << 16);
+	RDMA_W(DISP_REG_RDMA_THRESHOLD_FOR_DVFS, pre_lo | (pre_lo + 1) << 16);
+	RDMA_W(DISP_REG_RDMA_SRAM_SEL, 0);
+	RDMA_W(DISP_REG_RDMA_DVFS_SETTING_PRE,
+	       mt6877_rdma_threshold(consume, 250 + 40) |
+	       mt6877_rdma_threshold(consume, 260 + 40) << 16);
+	RDMA_W(DISP_REG_RDMA_DVFS_SETTING_ULTRA,
+	       mt6877_rdma_threshold(consume, 230 + 40) | pre_lo << 16);
+	val = mt6877_rdma_threshold(consume, 250 + 20);
+	RDMA_W(DISP_REG_RDMA_LEAVE_DRS_SETTING, val | val << 16);
+	val = mt6877_rdma_threshold(consume, 250 + 40);
+	RDMA_W(DISP_REG_RDMA_ENTER_DRS_SETTING, val | val << 16);
+	RDMA_W(DISP_RDMA_MEM_GMC_SETTING_3,
+	       mt6877_rdma_threshold(consume, 110) |
+	       mt6877_rdma_threshold(consume, 120) << 16);
+	mtk_ddp_write_mask(cmdq_pkt, BIT(29), &rdma->cmdq_reg, rdma->regs,
+			   DISP_REG_RDMA_GREQ_URG_NUM_SEL, BIT(29));
+	RDMA_W(DISP_REG_RDMA_TARGET_LINE, height * 9 / 10);
+#undef RDMA_W
+}
+
 void mtk_rdma_config(struct device *dev, unsigned int width,
 		     unsigned int height, unsigned int vrefresh,
 		     unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
@@ -200,9 +272,13 @@ void mtk_rdma_config(struct device *dev, unsigned int width,
 	u32 rdma_fifo_size;
 
 	mtk_ddp_write_mask(cmdq_pkt, width, &rdma->cmdq_reg, rdma->regs,
-			   DISP_REG_RDMA_SIZE_CON_0, 0xfff);
+			   DISP_REG_RDMA_SIZE_CON_0,
+			   rdma->data->mt6877_golden ? 0x1fff : 0xfff);
 	mtk_ddp_write_mask(cmdq_pkt, height, &rdma->cmdq_reg, rdma->regs,
 			   DISP_REG_RDMA_SIZE_CON_1, 0xfffff);
+	if (rdma->data->mt6877_golden)
+		mtk_ddp_write_mask(cmdq_pkt, 0, &rdma->cmdq_reg, rdma->regs,
+				   DISP_REG_RDMA_GLOBAL_CON, RDMA_RG_PIXEL_10_BIT);
 
 	if (rdma->fifo_size)
 		rdma_fifo_size = rdma->fifo_size;
@@ -212,10 +288,24 @@ void mtk_rdma_config(struct device *dev, unsigned int width,
 	/*
 	 * Enable FIFO underflow since DSI and DPI can't be blocked.
 	 * Keep the FIFO pseudo size reset default of 8 KiB. Set the
-	 * output threshold to 70% of max fifo size to make sure the
-	 * threhold will not overflow
+	 * output threshold below the FIFO size. MT6877 instead uses the
+	 * pre-ultra threshold from its downstream command-mode setup.
 	 */
-	threshold = rdma_fifo_size * 7 / 10;
+	if (rdma->data->mt6877_golden) {
+		mt6877_rdma_config_fifo(rdma, width, height, vrefresh, cmdq_pkt);
+		return;
+	} else if (rdma->data->pre_ultra_low_us) {
+		/* MT6877's direct-link command mode uses the pre-ultra threshold. */
+		u64 consume = (u64)width * height * vrefresh * 3;
+
+		consume = div_u64(consume, 1000);
+		consume = div_u64(consume * 125, 16 * 1000);
+		threshold = DIV_ROUND_UP_ULL(consume *
+				 rdma->data->pre_ultra_low_us, 1000) * 16;
+	} else {
+		threshold = rdma_fifo_size * 7 / 10;
+	}
+	threshold = min(threshold, rdma_fifo_size);
 	reg = RDMA_FIFO_UNDERFLOW_EN |
 	      RDMA_FIFO_PSEUDO_SIZE(rdma_fifo_size) |
 	      RDMA_OUTPUT_VALID_FIFO_THRESHOLD(threshold);
@@ -412,6 +502,14 @@ static const struct mtk_disp_rdma_data mt6789_rdma_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
 
+static const struct mtk_disp_rdma_data mt6877_rdma_driver_data = {
+	.bypass_shadow = true,
+	.fifo_size = SZ_32K + 3 * SZ_1K,
+	.mt6877_golden = true,
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
 static const struct mtk_disp_rdma_data mt8173_rdma_driver_data = {
 	.fifo_size = SZ_8K,
 	.formats = mt8173_formats,
@@ -439,6 +537,8 @@ static const struct of_device_id mtk_disp_rdma_driver_dt_match[] = {
 	  .data = &mt6768_rdma_driver_data},
 	{ .compatible = "mediatek,mt6789-disp-rdma",
 	  .data = &mt6789_rdma_driver_data},
+	{ .compatible = "mediatek,mt6877-disp-rdma",
+	  .data = &mt6877_rdma_driver_data},
 	{ .compatible = "mediatek,mt8173-disp-rdma",
 	  .data = &mt8173_rdma_driver_data},
 	{ .compatible = "mediatek,mt8183-disp-rdma",
