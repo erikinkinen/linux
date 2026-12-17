@@ -28,6 +28,7 @@ properties:
       - mediatek,mt6768-power-controller
       - mediatek,mt6789-power-controller
       - mediatek,mt6877-power-controller
+      - mediatek,mt6878-power-controller
       - mediatek,mt6795-power-controller
       - mediatek,mt6858-power-controller
       - mediatek,mt6893-power-controller
