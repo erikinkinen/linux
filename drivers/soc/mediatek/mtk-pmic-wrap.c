@@ -818,6 +818,19 @@ static const int mt6873_regs[] = {
 	[PWRAP_WACS2_RDATA] =		0xCA8,
 };
 
+static const int mt6877_regs[] = {
+	[PWRAP_INIT_DONE2] = 0x0,
+	[PWRAP_TIMER_EN] = 0x3e4,
+	[PWRAP_INT_EN] = 0x450,
+	[PWRAP_INT_FLG] = 0x458,
+	[PWRAP_INT_CLR] = 0x45c,
+	[PWRAP_WACS2_CMD] = 0x880,
+	[PWRAP_SWINF_2_WDATA_31_0] = 0x884,
+	[PWRAP_SWINF_2_RDATA_31_0] = 0x894,
+	[PWRAP_WACS2_VLDCLR] = 0x8a4,
+	[PWRAP_WACS2_RDATA] = 0x8a8,
+};
+
 static const int mt7622_regs[] = {
 	[PWRAP_MUX_SEL] =		0x0,
 	[PWRAP_WRAP_EN] =		0x4,
@@ -1372,6 +1385,7 @@ enum pwrap_type {
 	PWRAP_MT6795,
 	PWRAP_MT6797,
 	PWRAP_MT6873,
+	PWRAP_MT6877,
 	PWRAP_MT7622,
 	PWRAP_MT8135,
 	PWRAP_MT8173,
@@ -1914,6 +1928,7 @@ static int pwrap_init_cipher(struct pmic_wrapper *wrp)
 		break;
 	case PWRAP_MT6789:
 	case PWRAP_MT6873:
+	case PWRAP_MT6877:
 	case PWRAP_MT8183:
 	case PWRAP_MT8195:
 		break;
@@ -2454,6 +2469,19 @@ static const struct pmic_wrapper_type pwrap_mt6873 = {
 	.init_soc_specific = NULL,
 };
 
+static const struct pmic_wrapper_type pwrap_mt6877 = {
+	.regs = mt6877_regs,
+	.type = PWRAP_MT6877,
+	.arb_en_all = 0x777f,
+	.int_en_all = 0,
+	.int1_en_all = 0,
+	.spi_w = PWRAP_MAN_CMD_SPI_WRITE,
+	.wdt_src = PWRAP_WDT_SRC_MASK_ALL,
+	.caps = PWRAP_CAP_ARB,
+	.init_reg_clock = pwrap_common_init_reg_clock,
+	.init_soc_specific = NULL,
+};
+
 static const struct pmic_wrapper_type pwrap_mt7622 = {
 	.regs = mt7622_regs,
 	.type = PWRAP_MT7622,
@@ -2567,6 +2595,7 @@ static const struct of_device_id of_pwrap_match_tbl[] = {
 	{ .compatible = "mediatek,mt6795-pwrap", .data = &pwrap_mt6795 },
 	{ .compatible = "mediatek,mt6797-pwrap", .data = &pwrap_mt6797 },
 	{ .compatible = "mediatek,mt6873-pwrap", .data = &pwrap_mt6873 },
+	{ .compatible = "mediatek,mt6877-pwrap", .data = &pwrap_mt6877 },
 	{ .compatible = "mediatek,mt7622-pwrap", .data = &pwrap_mt7622 },
 	{ .compatible = "mediatek,mt8135-pwrap", .data = &pwrap_mt8135 },
 	{ .compatible = "mediatek,mt8173-pwrap", .data = &pwrap_mt8173 },
@@ -2641,7 +2670,8 @@ static int pwrap_probe(struct platform_device *pdev)
 
 	/* Require a valid firmware handoff on these masters. */
 	if (wrp->master->type == PWRAP_MT6763 ||
-	    wrp->master->type == PWRAP_MT6789) {
+	    wrp->master->type == PWRAP_MT6789 ||
+	    wrp->master->type == PWRAP_MT6877) {
 		if (!pwrap_readl(wrp, PWRAP_INIT_DONE2))
 			return dev_err_probe(wrp->dev, -ENODEV,
 					     "firmware must initialize pwrap\n");
@@ -2675,7 +2705,8 @@ static int pwrap_probe(struct platform_device *pdev)
 	}
 
 	if (wrp->slave->type == PMIC_MT6356 ||
-	    wrp->master->type == PWRAP_MT6789) {
+	    wrp->master->type == PWRAP_MT6789 ||
+	    wrp->master->type == PWRAP_MT6877) {
 		u32 test;
 
 		/* Validate the inherited serial link before exposing PMIC children. */
@@ -2703,12 +2734,15 @@ static int pwrap_probe(struct platform_device *pdev)
 				     PWRAP_WDT_SRC_EN_1);
 	}
 
-	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
+	if (HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB) &&
+	    wrp->master->type != PWRAP_MT6877)
 		pwrap_writel(wrp, 0x3, PWRAP_TIMER_EN);
 	else
 		pwrap_writel(wrp, 0x1, PWRAP_TIMER_EN);
 
-	pwrap_writel(wrp, wrp->master->int_en_all, PWRAP_INT_EN);
+	/* Firmware owns PMIF interrupt masks on MT6877. */
+	if (wrp->master->type != PWRAP_MT6877)
+		pwrap_writel(wrp, wrp->master->int_en_all, PWRAP_INT_EN);
 	/*
 	 * We add INT1 interrupt to handle starvation and request exception
 	 * If we support it, we should enable it here.
