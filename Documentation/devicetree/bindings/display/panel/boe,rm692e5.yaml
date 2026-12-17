@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/boe,rm692e5.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: BOE RM692E5 AMOLED panel
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: boe,rm692e5
+
+  reg:
+    maxItems: 1
+
+  vio-supply:
+    description: Panel I/O voltage supply
+
+  vsp-supply:
+    description: Positive display bias supply
+
+  vsn-supply:
+    description: Negative display bias supply
+
+  reset-gpios:
+    maxItems: 1
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - vio-supply
+  - vsp-supply
+  - vsn-supply
+  - reset-gpios
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "boe,rm692e5";
+            reg = <0>;
+            vio-supply = <&panel_vio>;
+            vsp-supply = <&panel_vsp>;
+            vsn-supply = <&panel_vsn>;
+            reset-gpios = <&gpio 40 GPIO_ACTIVE_HIGH>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&dsi_out>;
+                };
+            };
+        };
+    };
+...
