@@ -407,6 +407,15 @@ config COMMON_CLK_MT6877_MMSYS
 	  including the DSI interface and display engines.
 	  Select this when using the MT6877 display subsystem.
 
+config COMMON_CLK_MT6877_TOPCKGEN
+	tristate "Clock driver for MediaTek MT6877 display top clocks"
+	depends on COMMON_CLK_MT6877
+	help
+	  Enable the MT6877 top clock generator.
+	  It provides the display clock muxes and PLL parents
+	  needed by the multimedia clock controller.
+	  Select this for systems based on MT6877.
+
 config COMMON_CLK_MT6789
 	tristate "Clock driver for MediaTek MT6789"
 	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST

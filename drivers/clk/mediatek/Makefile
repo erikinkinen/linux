@@ -38,6 +38,7 @@ obj-$(CONFIG_COMMON_CLK_MT6779_AUDSYS) += clk-mt6779-aud.o
 obj-$(CONFIG_COMMON_CLK_MT6877) += clk-mt6877-infracfg.o
 obj-$(CONFIG_COMMON_CLK_MT6877) += clk-mt6877-imp-iic-wrap.o
 obj-$(CONFIG_COMMON_CLK_MT6877_MMSYS) += clk-mt6877-mm.o
+obj-$(CONFIG_COMMON_CLK_MT6877_TOPCKGEN) += clk-mt6877-apmixed.o clk-mt6877-topckgen.o
 obj-$(CONFIG_COMMON_CLK_MT6789) += clk-mt6789-apmixed.o
 obj-$(CONFIG_COMMON_CLK_MT6789) += clk-mt6789-topckgen.o
 obj-$(CONFIG_COMMON_CLK_MT6789) += clk-mt6789-infra_ao.o
