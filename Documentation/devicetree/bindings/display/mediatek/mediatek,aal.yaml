@@ -23,6 +23,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6789-disp-aal
+          - mediatek,mt6877-disp-aal
           - mediatek,mt8173-disp-aal
           - mediatek,mt8183-disp-aal
           - mediatek,mt8195-mdp3-aal

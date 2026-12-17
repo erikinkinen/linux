@@ -24,6 +24,7 @@ properties:
       - enum:
           - mediatek,mt6763-disp-gamma
           - mediatek,mt6789-disp-gamma
+          - mediatek,mt6877-disp-gamma
           - mediatek,mt8173-disp-gamma
           - mediatek,mt8183-disp-gamma
           - mediatek,mt8195-disp-gamma

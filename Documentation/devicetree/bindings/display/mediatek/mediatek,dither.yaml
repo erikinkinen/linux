@@ -24,6 +24,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6789-disp-dither
+          - mediatek,mt6877-disp-dither
           - mediatek,mt8183-disp-dither
       - items:
           - enum:
