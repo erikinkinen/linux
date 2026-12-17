@@ -359,6 +359,7 @@ struct mtk_phy_instance {
 	bool bc12_en;
 	bool type_force_mode;
 	bool software_role_switch;
+	bool force_vbus;
 };
 
 struct mtk_tphy {
@@ -1028,6 +1029,14 @@ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
 
 		if (!instance->role_switch)
 			schedule_delayed_work(&instance->dr_work, msecs_to_jiffies(100));
+	} else if (instance->force_vbus) {
+		/*
+		 * Keep the USB2 device session valid without overriding IDDIG;
+		 * the external role switch still selects the data role.
+		 */
+		mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_FORCE_AVALID
+			| P2C_FORCE_VBUSVALID | P2C_FORCE_SESSEND);
+		mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_RG_BVALID);
 	}
 
 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
@@ -1046,6 +1055,10 @@ static void u2_phy_instance_power_off(struct mtk_tphy *tphy,
 	mtk_phy_clear_bits(com + U3P_U2PHYDTM1, P2C_RG_VBUSVALID | P2C_RG_AVALID);
 
 	mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_RG_SESSEND);
+
+	if (instance->force_vbus)
+		mtk_phy_clear_bits(com + U3P_U2PHYDTM1, P2C_FORCE_AVALID
+			| P2C_FORCE_VBUSVALID | P2C_FORCE_SESSEND | P2C_RG_BVALID);
 
 	if (tphy->pdata->avoid_rx_sen_degradation && index) {
 		mtk_phy_clear_bits(com + U3P_U2PHYDTM0, P2C_RG_SUSPENDM | P2C_FORCE_SUSPENDM);
@@ -1306,6 +1319,9 @@ static void phy_parse_property(struct mtk_tphy *tphy,
 
 	if (instance->type != PHY_TYPE_USB2)
 		return;
+
+	/* Some boards have no VBUS sense input at the USB2 PHY. */
+	instance->force_vbus = device_property_read_bool(dev, "mediatek,force-vbus");
 
 	instance->bc12_en = device_property_read_bool(dev, "mediatek,bc12");
 	device_property_read_u32(dev, "mediatek,eye-src",
