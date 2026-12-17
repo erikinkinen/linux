@@ -30792,6 +30792,7 @@ F:	drivers/pinctrl/mediatek/pinctrl-mtk-mt6877.h
 F:	drivers/pmdomain/mediatek/mt6763-pm-domains.h
 F:	drivers/pmdomain/mediatek/mt6789-pm-domains.h
 F:	drivers/pmdomain/mediatek/mt6877-pm-domains.h
+F:	drivers/pmdomain/mediatek/mt6878-pm-domains.h
 F:	drivers/regulator/mt6356-regulator.c
 F:	drivers/regulator/mt6369-vusb.c
 F:	drivers/video/console/earlycon.c
