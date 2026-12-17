@@ -28,6 +28,7 @@ properties:
               - mediatek,mt6768-mmsys
               - mediatek,mt6779-mmsys
               - mediatek,mt6789-mmsys
+              - mediatek,mt6877-mmsys
               - mediatek,mt6795-mmsys
               - mediatek,mt6797-mmsys
               - mediatek,mt8167-mmsys
