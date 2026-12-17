@@ -49,8 +49,17 @@ mtk_drm_mode_fb_create(struct drm_device *dev,
 		       const struct drm_format_info *info,
 		       const struct drm_mode_fb_cmd2 *cmd)
 {
+	struct mtk_drm_private *priv = dev->dev_private;
+
 	if (info->num_planes != 1)
 		return ERR_PTR(-EINVAL);
+
+	/*
+	 * A command-mode panel only shows what is explicitly pushed to it, so
+	 * front-buffer rendering (fbdev, DIRTYFB) must generate a commit.
+	 */
+	if (priv->data->cmd_mode)
+		return drm_gem_fb_create_with_dirty(dev, file, info, cmd);
 
 	return drm_gem_fb_create(dev, file, info, cmd);
 }
@@ -84,6 +93,20 @@ static const unsigned int mt6789_mtk_ddp_main[] = {
 	DDP_COMPONENT_POSTMASK0,
 	DDP_COMPONENT_DITHER0,
 	DDP_COMPONENT_DSI0
+};
+
+static const unsigned int mt6877_mtk_ddp_main[] = {
+	DDP_COMPONENT_OVL0,
+	DDP_COMPONENT_RDMA0,
+	DDP_COMPONENT_COLOR0,
+	DDP_COMPONENT_CCORR,
+	DDP_COMPONENT_CCORR1,
+	DDP_COMPONENT_AAL0,
+	DDP_COMPONENT_GAMMA,
+	DDP_COMPONENT_POSTMASK0,
+	DDP_COMPONENT_DITHER0,
+	DDP_COMPONENT_DSC0,
+	DDP_COMPONENT_DSI0,
 };
 
 static const struct mtk_drm_route mt6789_mtk_ddp_main_routes[] = {
@@ -323,6 +346,13 @@ static const struct mtk_mmsys_driver_data mt6789_mmsys_driver_data = {
 	.mmsys_dev_num = 1,
 };
 
+static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
+	.main_path = mt6877_mtk_ddp_main,
+	.main_len = ARRAY_SIZE(mt6877_mtk_ddp_main),
+	.cmd_mode = true,
+	.mmsys_dev_num = 1,
+};
+
 static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
 	.main_path = mt8167_mtk_ddp_main,
 	.main_len = ARRAY_SIZE(mt8167_mtk_ddp_main),
@@ -408,6 +438,8 @@ static const struct of_device_id mtk_drm_of_ids[] = {
 	  .data = &mt6768_mmsys_driver_data},
 	{ .compatible = "mediatek,mt6789-mmsys",
 	  .data = &mt6789_mmsys_driver_data},
+	{ .compatible = "mediatek,mt6877-mmsys",
+	  .data = &mt6877_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8167-mmsys",
 	  .data = &mt8167_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8173-mmsys",
@@ -902,6 +934,20 @@ static const struct component_master_ops mtk_drm_ops = {
 };
 
 static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
+	{ .compatible = "mediatek,mt6877-disp-aal",
+	  .data = (void *)MTK_DISP_AAL },
+	{ .compatible = "mediatek,mt6877-disp-ccorr",
+	  .data = (void *)MTK_DISP_CCORR },
+	{ .compatible = "mediatek,mt6877-disp-color",
+	  .data = (void *)MTK_DISP_COLOR },
+	{ .compatible = "mediatek,mt6877-disp-dither",
+	  .data = (void *)MTK_DISP_DITHER },
+	{ .compatible = "mediatek,mt6877-disp-dsc",
+	  .data = (void *)MTK_DISP_DSC },
+	{ .compatible = "mediatek,mt6877-disp-gamma",
+	  .data = (void *)MTK_DISP_GAMMA },
+	{ .compatible = "mediatek,mt6877-disp-postmask",
+	  .data = (void *)MTK_DISP_POSTMASK },
 	{ .compatible = "mediatek,mt6763-dsi",
 	  .data = (void *)MTK_DSI },
 	{ .compatible = "mediatek,mt6768-dsi",
@@ -966,6 +1012,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	  .data = (void *)MTK_DISP_MUTEX },
 	{ .compatible = "mediatek,mt6789-disp-mutex",
 	  .data = (void *)MTK_DISP_MUTEX },
+	{ .compatible = "mediatek,mt6877-disp-mutex",
+	  .data = (void *)MTK_DISP_MUTEX },
 	{ .compatible = "mediatek,mt8167-disp-mutex",
 	  .data = (void *)MTK_DISP_MUTEX },
 	{ .compatible = "mediatek,mt8173-disp-mutex",
@@ -991,6 +1039,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{ .compatible = "mediatek,mt6763-disp-ovl-2l",
 	  .data = (void *)MTK_DISP_OVL_2L },
 	{ .compatible = "mediatek,mt6789-disp-ovl",
+	  .data = (void *)MTK_DISP_OVL },
+	{ .compatible = "mediatek,mt6877-disp-ovl",
 	  .data = (void *)MTK_DISP_OVL },
 	{ .compatible = "mediatek,mt6789-disp-ovl-2l",
 	  .data = (void *)MTK_DISP_OVL_2L },
@@ -1030,6 +1080,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	  .data = (void *)MTK_DISP_RDMA },
 	{ .compatible = "mediatek,mt6789-disp-rdma",
 	  .data = (void *)MTK_DISP_RDMA },
+	{ .compatible = "mediatek,mt6877-disp-rdma",
+	  .data = (void *)MTK_DISP_RDMA },
 	{ .compatible = "mediatek,mt8167-disp-rdma",
 	  .data = (void *)MTK_DISP_RDMA },
 	{ .compatible = "mediatek,mt8173-disp-rdma",
@@ -1045,6 +1097,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{ .compatible = "mediatek,mt2701-dpi",
 	  .data = (void *)MTK_DPI },
 	{ .compatible = "mediatek,mt6789-dsi",
+	  .data = (void *)MTK_DSI },
+	{ .compatible = "mediatek,mt6877-dsi",
 	  .data = (void *)MTK_DSI },
 	{ .compatible = "mediatek,mt8167-dsi",
 	  .data = (void *)MTK_DSI },
@@ -1316,6 +1370,32 @@ static int mtk_drm_of_ddp_path_build(struct device *dev, struct device_node *nod
 	return 0;
 }
 
+/*
+ * The CRTCs silently fall back to CPU register writes when the GCE mailbox of
+ * the mmsys is not available yet, which leaves command mode panels without
+ * frame updates. Wait for the mailbox controller to be bound instead.
+ */
+static int mtk_drm_wait_for_mbox(struct device_node *mmsys_np)
+{
+	struct device_node *mbox_np;
+	struct platform_device *mbox_pdev;
+	bool bound;
+
+	mbox_np = of_parse_phandle(mmsys_np, "mboxes", 0);
+	if (!mbox_np)
+		return 0;
+
+	mbox_pdev = of_find_device_by_node(mbox_np);
+	of_node_put(mbox_np);
+	if (!mbox_pdev)
+		return -EPROBE_DEFER;
+
+	bound = device_is_bound(&mbox_pdev->dev);
+	put_device(&mbox_pdev->dev);
+
+	return bound ? 0 : -EPROBE_DEFER;
+}
+
 static int mtk_drm_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1332,6 +1412,10 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	private = devm_kzalloc_obj(dev, *private);
 	if (!private)
 		return -ENOMEM;
+
+	ret = mtk_drm_wait_for_mbox(phandle);
+	if (ret)
+		return ret;
 
 	private->mmsys_dev = dev->parent;
 	if (!private->mmsys_dev) {
