@@ -21,6 +21,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6873-spmi
+          - mediatek,mt6878-spmi
           - mediatek,mt8195-spmi
       - items:
           - enum:
@@ -52,6 +53,17 @@ properties:
 
   assigned-clock-parents:
     maxItems: 1
+
+  interrupts-extended:
+    maxItems: 1
+
+  interrupt-names:
+    const: rcs
+
+  interrupt-controller: true
+
+  '#interrupt-cells':
+    const: 3
 
 required:
   - compatible
