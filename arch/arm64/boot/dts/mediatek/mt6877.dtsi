@@ -248,6 +248,16 @@
 			interrupts = <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>;
 		};
 
+		keypad: keyboard@10010000 {
+			compatible = "mediatek,mt6877-keypad", "mediatek,mt6779-keypad";
+			reg = <0 0x10010000 0 0x1000>;
+			interrupts = <GIC_SPI 106 IRQ_TYPE_EDGE_RISING>;
+			clocks = <&clk26m>;
+			clock-names = "kpd";
+
+			status = "disabled";
+		};
+
 		uart0: serial@11002000 {
 			compatible = "mediatek,mt6577-uart";
 			reg = <0 0x11002000 0 0x1000>;
@@ -271,6 +281,36 @@
 				 <&infracfg CLK_IFRAO_SSUSB_XHCI>;
 			clock-names = "sys_ck", "ref_ck", "dma_ck", "xhci_ck";
 			phys = <&u2port0 PHY_TYPE_USB2>;
+
+			status = "disabled";
+		};
+
+		i2c0: i2c@11e00000 {
+			compatible = "mediatek,mt6877-i2c";
+			reg = <0 0x11e00000 0 0x1000>,
+			      <0 0x10220200 0 0x80>;
+			interrupts = <GIC_SPI 144 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_w CLK_IMPW_AP_CLOCK_I2C0>,
+				 <&infracfg CLK_IFRAO_APDMA>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			status = "disabled";
+		};
+
+		i2c5: i2c@11d00000 {
+			compatible = "mediatek,mt6877-i2c";
+			reg = <0 0x11d00000 0 0x1000>,
+			      <0 0x10220780 0 0x80>;
+			interrupts = <GIC_SPI 149 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imp_iic_wrap_s CLK_IMPS_AP_CLOCK_I2C5>,
+				 <&infracfg CLK_IFRAO_APDMA>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 
 			status = "disabled";
 		};
