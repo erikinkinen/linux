@@ -32,6 +32,9 @@ properties:
   '#size-cells':
     const: 0
 
+  keys:
+    $ref: /schemas/input/mediatek,pmic-keys.yaml
+
 patternProperties:
   '^regulator@[0-9a-f]+$':
     $ref: /schemas/regulator/mediatek,mt6363-regulator.yaml
