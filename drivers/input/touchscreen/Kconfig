@@ -805,6 +805,17 @@ config TOUCHSCREEN_PENMOUNT
 	  To compile this driver as a module, choose M here: the
 	  module will be called penmount.
 
+config TOUCHSCREEN_FOCALTECH_FT3681
+	tristate "FocalTech FT3681 SPI touchscreen"
+	depends on SPI
+	select CRC_CCITT
+	select INPUT_MT
+	help
+	  Say Y here to enable the FT3681 SPI touchscreen controller used by
+	  some MediaTek based mobile devices. The controller sends multitouch
+	  positions over SPI and signals new reports through an interrupt.
+	  The driver verifies each report with the device's CRC.
+
 config TOUCHSCREEN_EDT_FT5X06
 	tristate "EDT FocalTech FT5x06 I2C Touchscreen support"
 	depends on I2C
