@@ -24,6 +24,7 @@ properties:
           - mediatek,mt6779-smi-larb
           - mediatek,mt6789-smi-larb
           - mediatek,mt6877-smi-larb
+          - mediatek,mt6878-smi-larb
           - mediatek,mt6795-smi-larb
           - mediatek,mt6893-smi-larb
           - mediatek,mt8167-smi-larb
@@ -53,10 +54,11 @@ properties:
 
   clocks:
     description: |
-      apb and smi are mandatory. An optional third input supplies either
-      the GALS bridge or, on MT6768 LARB4, the JPEG encoder clock.
-      MT6789 can have two optional GALS bridge clocks.
-    minItems: 2
+      Most SoCs require apb and smi. MT6878 uses only an apb clock.
+      An optional third input supplies either the GALS bridge or, on
+      MT6768 LARB4, the JPEG encoder clock. MT6789 can have two optional
+      GALS bridge clocks.
+    minItems: 1
     items:
       - description: apb is Advanced Peripheral Bus clock, It's the clock for
           setting the register.
@@ -65,7 +67,7 @@ properties:
       - description: Second GALS bridge clock.
 
   clock-names:
-    minItems: 2
+    minItems: 1
     maxItems: 4
 
   power-domains:
@@ -157,14 +159,27 @@ allOf:
                 - const: gals0
                 - const: gals1
         else:
-          properties:
-            clocks:
-              minItems: 2
-              maxItems: 2
-            clock-names:
-              items:
-                - const: apb
-                - const: smi
+          if:
+            properties:
+              compatible:
+                const: mediatek,mt6878-smi-larb
+          then:
+            properties:
+              clocks:
+                minItems: 1
+                maxItems: 1
+              clock-names:
+                items:
+                  - const: apb
+          else:
+            properties:
+              clocks:
+                minItems: 2
+                maxItems: 2
+              clock-names:
+                items:
+                  - const: apb
+                  - const: smi
 
   - if:
       properties:
@@ -175,6 +190,7 @@ allOf:
               - mediatek,mt2712-smi-larb
               - mediatek,mt6779-smi-larb
               - mediatek,mt6789-smi-larb
+              - mediatek,mt6878-smi-larb
               - mediatek,mt8186-smi-larb
               - mediatek,mt8188-smi-larb
               - mediatek,mt8189-smi-larb

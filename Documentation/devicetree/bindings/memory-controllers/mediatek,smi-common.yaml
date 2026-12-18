@@ -53,6 +53,7 @@ properties:
           - mediatek,mt6789-smi-common
           - mediatek,mt6789-smi-sub-common
           - mediatek,mt6877-smi-common
+          - mediatek,mt6878-smi-common
           - mediatek,mt6795-smi-common
           - mediatek,mt6797-smi-common
           - mediatek,mt6893-smi-common
@@ -84,7 +85,8 @@ properties:
 
   clocks:
     description: |
-      apb and smi are mandatory. the async is only for generation 1 smi HW.
+      Most SoCs require apb and smi. MT6878 has no clocks on its common
+      arbiter. The async is only for generation 1 smi HW.
       gals(global async local sync) also is optional, see below.
     minItems: 2
     items:
@@ -107,10 +109,21 @@ required:
   - compatible
   - reg
   - power-domains
-  - clocks
-  - clock-names
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6878-smi-common
+    then:
+      properties:
+        clocks: false
+        clock-names: false
+    else:
+      required:
+        - clocks
+        - clock-names
+
   - if:  # only for gen1 HW
       properties:
         compatible:
