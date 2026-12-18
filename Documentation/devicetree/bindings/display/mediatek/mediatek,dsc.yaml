@@ -23,6 +23,7 @@ properties:
       - enum:
           - mediatek,mt6789-disp-dsc
           - mediatek,mt6877-disp-dsc
+          - mediatek,mt6878-disp-dsc
           - mediatek,mt8195-disp-dsc
       - items:
           - const: mediatek,mt8188-disp-dsc
