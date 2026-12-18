@@ -77,6 +77,10 @@ static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
 	.frame_trigger = true,
 };
 
+static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
+	.clk_driver = "clk-mt6878-mm",
+};
+
 static const struct mtk_mmsys_driver_data mt6795_mmsys_driver_data = {
 	.clk_driver = "clk-mt6795-mm",
 	.routes = mt8173_mmsys_routing_table,
@@ -518,6 +522,7 @@ static const struct of_device_id of_match_mtk_mmsys[] = {
 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6789-mmsys", .data = &mt6789_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6877-mmsys", .data = &mt6877_mmsys_driver_data },
+	{ .compatible = "mediatek,mt6878-mmsys", .data = &mt6878_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
