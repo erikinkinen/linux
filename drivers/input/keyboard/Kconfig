@@ -747,6 +747,15 @@ config KEYBOARD_MTK_PMIC
 	  To compile this driver as a module, choose M here: the
 	  module will be called pmic-keys.
 
+config KEYBOARD_MT6363
+	tristate "MediaTek MT6363 PMIC keys"
+	depends on MFD_MTK_SPMI_PMIC
+	help
+	  Say Y here to support the power and home key inputs of the
+	  MediaTek MT6363 SPMI PMIC. The board can assign input keycodes
+	  to both keys through the device tree. The driver reports separate
+	  press and release interrupts from the PMIC.
+
 config KEYBOARD_CYPRESS_SF
 	tristate "Cypress StreetFighter touchkey support"
 	depends on I2C
