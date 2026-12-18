@@ -113,9 +113,15 @@ static const struct mtk_disp_dsc_data mt6877_dsc_data = {
 	.init_delay_height = 4,
 };
 
+static const struct mtk_disp_dsc_data mt6878_dsc_data = {
+	.shadow_ctrl = 0x228,
+	.obuf = 0x800002d9,
+};
+
 static const struct of_device_id mtk_disp_generic_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt6877-disp-dither" },
 	{ .compatible = "mediatek,mt6877-disp-dsc" },
+	{ .compatible = "mediatek,mt6878-disp-dsc" },
 	{ .compatible = "mediatek,mt6877-disp-postmask" },
 	{ .compatible = "mediatek,mt6768-disp-dither" },
 	{ .compatible = "mediatek,mt6768-disp-wdma" },
@@ -883,6 +889,8 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 
 	if (of_device_is_compatible(node, "mediatek,mt6877-disp-dsc"))
 		priv->dsc_data = &mt6877_dsc_data;
+	else if (of_device_is_compatible(node, "mediatek,mt6878-disp-dsc"))
+		priv->dsc_data = &mt6878_dsc_data;
 
 	priv->pipe_bpc = MTK_MAX_BPC;
 
@@ -929,6 +937,8 @@ static int mtk_disp_generic_probe(struct platform_device *pdev)
 
 	if (of_device_is_compatible(dev->of_node, "mediatek,mt6877-disp-dsc"))
 		priv->dsc_data = &mt6877_dsc_data;
+	else if (of_device_is_compatible(dev->of_node, "mediatek,mt6878-disp-dsc"))
+		priv->dsc_data = &mt6878_dsc_data;
 
 	priv->clk = devm_clk_get(dev, NULL);
 	if (IS_ERR(priv->clk))
