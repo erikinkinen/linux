@@ -42,6 +42,7 @@ properties:
           - const: mediatek,spi-ipm
       - items:
           - enum:
+              - mediatek,mt6878-spi
               - mediatek,mt6983-spi
               - mediatek,mt8189-spi
               - mediatek,mt8196-spi
