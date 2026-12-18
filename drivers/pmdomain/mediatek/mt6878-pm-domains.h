@@ -24,6 +24,22 @@ static const struct scpsys_domain_data mt6878_domains[] = {
 			BUS_PROT_WR_IGN(INFRA, BIT(7), 0xc84, 0xc88, 0xc8c),
 		},
 	},
+	[MT6878_POWER_DOMAIN_DISP] = {
+		.name = "disp",
+		/* The display crossbar stops accepting route writes after power loss. */
+		.caps = MTK_SCPD_SEQUENTIAL_PWR_ACK | MTK_SCPD_ALWAYS_ON,
+		.sta_mask = BIT(30),
+		.sta2nd_mask = BIT(31),
+		.ctl_offs = 0xe70,
+		.pwr_sta_offs = 0xe70,
+		.pwr_sta2nd_offs = 0xe70,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, BIT(0) | BIT(1) | BIT(18),
+					0xc14, 0xc18, 0xc1c),
+		},
+	},
 };
 
 static const struct scpsys_soc_data mt6878_scpsys_data = {
