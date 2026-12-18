@@ -21,6 +21,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
+#include <linux/overflow.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -154,6 +155,10 @@
 #define CFG_IFA_MASTER_IN_ATF		BIT(20)
 #define DL_WITH_MULTI_LARB		BIT(21)
 #define LEGACY_MMU_CTRL			BIT(22)
+#define HYP_MMU_TYPE2			BIT(23)
+
+#define MTK_SIP_HYPMMU_TYPE2_ENABLED	0xbb00ffa4
+#define MTK_SIP_HYPMMU_TYPE2_INV	0xbb00ffa7
 
 #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
 				((((pdata)->flags) & (mask)) == (_x))
@@ -271,6 +276,7 @@ struct mtk_iommu_data {
 	struct mtk_iommu_suspend_reg	reg;
 	struct iommu_group		*m4u_group[MTK_IOMMU_GROUP_MAX];
 	bool                            enable_4GB;
+	bool				hyp_mmu_type2;
 
 	struct iommu_device		iommu;
 	const struct mtk_iommu_plat_data *plat_data;
@@ -705,6 +711,18 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
 	else
 		dom->cfg.oas = data->plat_data->oas ?: 35;
 
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, HYP_MMU_TYPE2)) {
+		struct arm_smccc_res res;
+
+		arm_smccc_smc(MTK_SIP_HYPMMU_TYPE2_ENABLED, 0, 0, 0, 0,
+			      0, 0, 0, &res);
+		if (res.a0 != 1)
+			return dev_err_probe(data->dev, -EOPNOTSUPP,
+					     "hypervisor M4U mirroring unavailable\n");
+		data->hyp_mmu_type2 = true;
+		dom->cfg.coherent_walk = true;
+	}
+
 	dom->iop = alloc_io_pgtable_ops(ARM_V7S, &dom->cfg, data);
 	if (!dom->iop) {
 		dev_err(data->dev, "Failed to alloc io pgtable\n");
@@ -862,11 +880,48 @@ static void mtk_iommu_flush_iotlb_all(struct iommu_domain *domain)
 		mtk_iommu_tlb_flush_all(dom->bank->parent_data);
 }
 
+static int mtk_iommu_hyp_sync(struct mtk_iommu_data *data,
+			      unsigned long iova, size_t size)
+{
+	struct arm_smccc_res res;
+	u64 end;
+	u32 start_arg, end_arg;
+
+	if (!data->hyp_mmu_type2 || !size)
+		return 0;
+	if (check_add_overflow((u64)iova, (u64)size - 1, &end))
+		return -EOVERFLOW;
+
+	/* Firmware packs address bits 34:32 into the low bits. */
+	start_arg = (lower_32_bits(iova) & GENMASK(31, 12)) |
+		    upper_32_bits(iova);
+	end_arg = (lower_32_bits(end) & GENMASK(31, 12)) |
+		  upper_32_bits(end);
+	arm_smccc_smc(MTK_SIP_HYPMMU_TYPE2_INV, start_arg, end_arg, 0,
+		      0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_err_ratelimited(data->dev, "hypervisor M4U sync failed: %lu\n",
+				    res.a0);
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
 				 struct iommu_iotlb_gather *gather)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
-	size_t length = gather->end - gather->start + 1;
+	size_t length;
+	int ret;
+
+	if (gather->end < gather->start)
+		return;
+	length = gather->end - gather->start + 1;
+	ret = mtk_iommu_hyp_sync(dom->bank->parent_data, gather->start,
+				 length);
+	if (ret)
+		return;
 
 	mtk_iommu_tlb_flush_range_sync(gather->start, length, dom->bank);
 }
@@ -875,6 +930,11 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 			      size_t size)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+	int ret;
+
+	ret = mtk_iommu_hyp_sync(dom->bank->parent_data, iova, size);
+	if (ret)
+		return ret;
 
 	mtk_iommu_tlb_flush_range_sync(iova, size, dom->bank);
 	return 0;
