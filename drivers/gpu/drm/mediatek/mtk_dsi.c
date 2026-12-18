@@ -2022,6 +2022,18 @@ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
 	.cmd_hs_hfp_blanking = true,
 };
 
+static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
+	.max_lane_rate_kbps = 2000000,
+	.controller_ulps = true,
+	.shadow_bypass_only = true,
+	.ack_cmd_irq_while_busy = true,
+	.reg_cmdq_off = 0xd00,
+	.reg_vm_cmd_off = 0x200,
+	.reg_shadow_dbg_off = 0xc00,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+};
+
 static const struct mtk_dsi_driver_data mt8173_dsi_driver_data = {
 	.reg_cmdq_off = 0x200,
 	.reg_vm_cmd_off = 0x130,
@@ -2066,6 +2078,7 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt6768-dsi", .data = &mt6768_dsi_driver_data },
 	{ .compatible = "mediatek,mt6789-dsi", .data = &mt6789_dsi_driver_data },
 	{ .compatible = "mediatek,mt6877-dsi", .data = &mt6877_dsi_driver_data },
+	{ .compatible = "mediatek,mt6878-dsi", .data = &mt6878_dsi_driver_data },
 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
