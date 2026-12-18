@@ -23,6 +23,7 @@ phy-mtk-mipi-dsi-drv-y			:= phy-mtk-mipi-dsi.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt6763.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt6789.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt6877.o
+phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt6878.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8173.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8183.o
 phy-mtk-mipi-dsi-drv-y			+= phy-mtk-mipi-dsi-mt8196.o
