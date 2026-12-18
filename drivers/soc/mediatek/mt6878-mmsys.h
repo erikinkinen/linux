@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __SOC_MEDIATEK_MT6878_MMSYS_H
+#define __SOC_MEDIATEK_MT6878_MMSYS_H
+
+/* MT6878 main path through the picture quality blocks and DSC0. */
+static const struct mtk_mmsys_routes mmsys_mt6878_routing_table[] = {
+	MMSYS_ROUTE(OVL_2L, 0, OVL_2L, 1, 0xc08, BIT(2) | BIT(3), BIT(3)),
+	MMSYS_ROUTE(OVL_2L, 0, OVL_2L, 1, 0xc10, GENMASK(3, 0), BIT(1)),
+	MMSYS_ROUTE(OVL_2L, 1, OVL_2L, 2, 0xc08, BIT(4) | BIT(5), BIT(5)),
+	MMSYS_ROUTE(OVL_2L, 1, OVL_2L, 2, 0xc14, GENMASK(3, 0), BIT(2)),
+	MMSYS_ROUTE(OVL_2L, 2, RSZ, 0, 0xc08, BIT(6) | BIT(7), BIT(6)),
+	MMSYS_ROUTE(OVL_2L, 2, RSZ, 0, 0xc3c, GENMASK(3, 0), BIT(0)),
+	MMSYS_ROUTE(OVL_2L, 2, RSZ, 0, 0xd00, GENMASK(4, 0), BIT(0)),
+	/* RSZ0 -> TDSHP0 is hardwired. */
+	MMSYS_ROUTE(TDSHP, 0, COLOR, 0, 0xe28, GENMASK(2, 0), 1),
+	MMSYS_ROUTE(TDSHP, 0, COLOR, 0, 0xe14, GENMASK(2, 0), 1),
+	MMSYS_ROUTE(COLOR, 0, CCORR, 0, 0xe18, GENMASK(2, 0), 0),
+	MMSYS_ROUTE(COLOR, 0, CCORR, 0, 0xe0c, GENMASK(2, 0), 0),
+	/* CCORR0 -> CCORR1 is hardwired. */
+	MMSYS_ROUTE(CCORR, 1, C3D, 0, 0xe10, GENMASK(2, 0), 0),
+	MMSYS_ROUTE(CCORR, 1, C3D, 0, 0xe04, GENMASK(2, 0), 1),
+	MMSYS_ROUTE(C3D, 0, AAL, 0, 0xe08, GENMASK(2, 0), 2),
+	MMSYS_ROUTE(C3D, 0, AAL, 0, 0xe20, GENMASK(2, 0), 0),
+	MMSYS_ROUTE(AAL, 0, GAMMA, 0, 0xe00, GENMASK(2, 0), 3),
+	MMSYS_ROUTE(AAL, 0, GAMMA, 0, 0xe1c, GENMASK(2, 0), 2),
+	/* GAMMA0 -> POSTMASK0 is hardwired. */
+	MMSYS_ROUTE(POSTMASK, 0, DITHER, 0, 0xe24, GENMASK(2, 0), 0),
+	/* Feed DSC0 from PQ output 0 through split output crossbar 2. */
+	MMSYS_ROUTE(DITHER, 0, DSC, 0, 0xd20, GENMASK(3, 0), BIT(1)),
+	MMSYS_ROUTE(DITHER, 0, DSC, 0, 0xd54, GENMASK(31, 0), BIT(0)),
+	MMSYS_ROUTE(DITHER, 0, DSC, 0, 0xd60, GENMASK(31, 0), 2),
+	MMSYS_ROUTE(DITHER, 0, DSC, 0, 0xd68, GENMASK(31, 0), 0),
+	MMSYS_ROUTE(DITHER, 0, DSC, 0, 0xd7c, GENMASK(31, 0), 0),
+	MMSYS_ROUTE(DSC, 0, DSI, 0, 0xd74, GENMASK(31, 0), BIT(0)),
+};
+
+#endif /* __SOC_MEDIATEK_MT6878_MMSYS_H */
