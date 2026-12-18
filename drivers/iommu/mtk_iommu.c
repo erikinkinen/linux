@@ -181,6 +181,7 @@ enum mtk_iommu_plat {
 	M4U_MT6768,
 	M4U_MT6779,
 	M4U_MT6789,
+	M4U_MT6878,
 	M4U_MT6795,
 	M4U_MT8167,
 	M4U_MT8173,
@@ -365,6 +366,10 @@ static LIST_HEAD(m4ulist);	/* List all the M4U HWs */
 
 static const struct mtk_iommu_iova_region single_domain[] = {
 	{.iova_base = 0,		.size = MTK_IOMMU_IOVA_SZ_4G},
+};
+
+static const struct mtk_iommu_iova_region mt6878_disp_region[] = {
+	{ .iova_base = SZ_4K, .size = 4 * SZ_4G - SZ_4K },
 };
 
 #define MT6789_MULTI_REGION_NR_MAX	3
@@ -1781,6 +1786,19 @@ static const struct mtk_iommu_plat_data mt6789_data = {
 	},
 };
 
+static const struct mtk_iommu_plat_data mt6878_disp_data = {
+	.m4u_plat = M4U_MT6878,
+	.hw_list = &m4ulist,
+	.flags = OUT_ORDER_WR_EN | IOVA_34_EN | PGTABLE_PA_35_EN |
+		 HYP_MMU_TYPE2 | MTK_IOMMU_TYPE_MM,
+	.inv_sel_reg = REG_MMU_INV_SEL_GEN2,
+	.banks_num = 1,
+	.banks_enable = { true },
+	.iova_region = mt6878_disp_region,
+	.iova_region_nr = ARRAY_SIZE(mt6878_disp_region),
+	.larbid_remap = {{0}, {1}},
+};
+
 static const struct mtk_iommu_plat_data mt6795_data = {
 	.m4u_plat     = M4U_MT6795,
 	.flags	      = HAS_4GB_MODE | HAS_BCLK | RESET_AXI |
@@ -2092,6 +2110,7 @@ static const struct mtk_iommu_plat_data mt8365_data = {
 };
 
 static const struct of_device_id mtk_iommu_of_ids[] = {
+	{ .compatible = "mediatek,mt6878-disp-iommu", .data = &mt6878_disp_data },
 	{ .compatible = "mediatek,mt2712-m4u", .data = &mt2712_data},
 	{ .compatible = "mediatek,mt6768-m4u", .data = &mt6768_data},
 	{ .compatible = "mediatek,mt6763-m4u", .data = &mt6763_data },
