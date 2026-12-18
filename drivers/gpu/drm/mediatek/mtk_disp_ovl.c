@@ -948,6 +948,19 @@ static const struct mtk_disp_ovl_data mt6789_ovl_2l_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
 
+static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 2,
+	.fmt_rgb565_is_0 = true,
+	.bypass_shadow = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.formats = mt8173_formats,
+	.num_formats = ARRAY_SIZE(mt8173_formats),
+};
+
 static const struct mtk_disp_ovl_data mt8192_ovl_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -996,6 +1009,8 @@ static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
 	  .data = &mt6877_ovl_driver_data},
 	{ .compatible = "mediatek,mt6789-disp-ovl-2l",
 	  .data = &mt6789_ovl_2l_driver_data},
+	{ .compatible = "mediatek,mt6878-disp-ovl-2l",
+	  .data = &mt6878_ovl_2l_driver_data},
 	{ .compatible = "mediatek,mt6763-disp-ovl",
 	  .data = &mt6763_ovl_driver_data},
 	{ .compatible = "mediatek,mt6763-disp-ovl-2l",
