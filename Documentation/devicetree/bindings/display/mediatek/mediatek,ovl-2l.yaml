@@ -24,6 +24,7 @@ properties:
       - enum:
           - mediatek,mt6763-disp-ovl-2l
           - mediatek,mt6789-disp-ovl-2l
+          - mediatek,mt6878-disp-ovl-2l
           - mediatek,mt8183-disp-ovl-2l
           - mediatek,mt8192-disp-ovl-2l
       - items:
@@ -46,6 +47,10 @@ properties:
   clocks:
     items:
       - description: OVL-2L Clock
+
+  mediatek,larb:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI local arbiter supplying an overlay using direct DMA.
 
   iommus:
     minItems: 1
@@ -90,7 +95,22 @@ required:
   - interrupts
   - power-domains
   - clocks
-  - iommus
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-disp-ovl-2l
+    then:
+      oneOf:
+        - required: [iommus]
+        - required: ['mediatek,larb']
+    else:
+      properties:
+        mediatek,larb: false
+      required:
+        - iommus
 
 additionalProperties: false
 
