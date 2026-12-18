@@ -1531,6 +1531,17 @@ config DRM_PANEL_VISIONOX_G2647FB105
 	  Say Y here if you want to enable support for the Visionox
 	  G2647FB105 (2340x1080@60Hz) AMOLED DSI cmd mode panel.
 
+config DRM_PANEL_VISIONOX_HC5622
+	tristate "Visionox HC5622 OLED panel"
+	depends on OF && DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	help
+	  Say Y here to enable support for the Visionox HC5622
+	  1080 x 2400 command mode OLED panel. The panel requires
+	  Display Stream Compression and four MIPI DSI lanes. It is
+	  connected to the MT6878 display controller in Volla Phone Plinius.
+
 config DRM_PANEL_VISIONOX_R66451
 	tristate "Visionox R66451"
 	depends on OF
