@@ -109,6 +109,24 @@ static const unsigned int mt6877_mtk_ddp_main[] = {
 	DDP_COMPONENT_DSI0,
 };
 
+static const unsigned int mt6878_mtk_ddp_main[] = {
+	DDP_COMPONENT_OVL_2L0,
+	DDP_COMPONENT_OVL_2L1,
+	DDP_COMPONENT_OVL_2L2,
+	DDP_COMPONENT_RSZ0,
+	DDP_COMPONENT_TDSHP0,
+	DDP_COMPONENT_COLOR0,
+	DDP_COMPONENT_CCORR,
+	DDP_COMPONENT_CCORR1,
+	DDP_COMPONENT_C3D0,
+	DDP_COMPONENT_AAL0,
+	DDP_COMPONENT_GAMMA,
+	DDP_COMPONENT_POSTMASK0,
+	DDP_COMPONENT_DITHER0,
+	DDP_COMPONENT_DSC0,
+	DDP_COMPONENT_DSI0,
+};
+
 static const struct mtk_drm_route mt6789_mtk_ddp_main_routes[] = {
 	{0, DDP_COMPONENT_DSI0},
 };
@@ -353,6 +371,13 @@ static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
 	.mmsys_dev_num = 1,
 };
 
+static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
+	.main_path = mt6878_mtk_ddp_main,
+	.main_len = ARRAY_SIZE(mt6878_mtk_ddp_main),
+	.cmd_mode = true,
+	.mmsys_dev_num = 1,
+};
+
 static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
 	.main_path = mt8167_mtk_ddp_main,
 	.main_len = ARRAY_SIZE(mt8167_mtk_ddp_main),
@@ -440,6 +465,8 @@ static const struct of_device_id mtk_drm_of_ids[] = {
 	  .data = &mt6789_mmsys_driver_data},
 	{ .compatible = "mediatek,mt6877-mmsys",
 	  .data = &mt6877_mmsys_driver_data},
+	{ .compatible = "mediatek,mt6878-mmsys",
+	  .data = &mt6878_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8167-mmsys",
 	  .data = &mt8167_mmsys_driver_data},
 	{ .compatible = "mediatek,mt8173-mmsys",
@@ -1123,6 +1150,8 @@ static const struct of_device_id mtk_ddp_comp_dt_ids[] = {
 	{ .compatible = "mediatek,mt6789-dsi",
 	  .data = (void *)MTK_DSI },
 	{ .compatible = "mediatek,mt6877-dsi",
+	  .data = (void *)MTK_DSI },
+	{ .compatible = "mediatek,mt6878-dsi",
 	  .data = (void *)MTK_DSI },
 	{ .compatible = "mediatek,mt8167-dsi",
 	  .data = (void *)MTK_DSI },
