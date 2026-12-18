@@ -30797,6 +30797,7 @@ F:	Documentation/devicetree/bindings/display/panel/aoly,zcsl126pm45d3490a00.yaml
 F:	Documentation/devicetree/bindings/display/panel/auo,td4321.yaml
 F:	Documentation/devicetree/bindings/display/panel/boe,rm692e5.yaml
 F:	Documentation/devicetree/bindings/display/panel/chipone,icnl9911c.yaml
+F:	Documentation/devicetree/bindings/display/panel/visionox,hc5622.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6763-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-smp.yaml
 F:	Documentation/devicetree/bindings/firmware/mediatek,mt6768-suspend.yaml
