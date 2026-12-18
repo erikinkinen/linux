@@ -42,6 +42,7 @@ properties:
       - const: mediatek,mt6768-mipi-tx
       - const: mediatek,mt6789-mipi-tx
       - const: mediatek,mt6877-mipi-tx
+      - const: mediatek,mt6878-mipi-tx
       - const: mediatek,mt8173-mipi-tx
       - const: mediatek,mt8183-mipi-tx
       - const: mediatek,mt8196-mipi-tx
