@@ -503,6 +503,24 @@ static const u8 mt6877_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_DSI0] = 14,
 };
 
+static const u8 mt6878_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_OVL_2L0] = 0,
+	[DDP_COMPONENT_OVL_2L1] = 1,
+	[DDP_COMPONENT_OVL_2L2] = 2,
+	[DDP_COMPONENT_COLOR0] = 9,
+	[DDP_COMPONENT_CCORR] = 10,
+	[DDP_COMPONENT_CCORR1] = 11,
+	[DDP_COMPONENT_AAL0] = 12,
+	[DDP_COMPONENT_GAMMA] = 13,
+	[DDP_COMPONENT_POSTMASK0] = 14,
+	[DDP_COMPONENT_DITHER0] = 15,
+	[DDP_COMPONENT_DSC0] = 23,
+	[DDP_COMPONENT_DSC1] = 24,
+	[DDP_COMPONENT_DSI0] = 25,
+	[DDP_COMPONENT_DSI1] = 26,
+	[DDP_COMPONENT_PWM0] = 28,
+};
+
 static const u8 mt6768_mutex_table_mod[MUTEX_MOD_IDX_MAX] = {
 	[MUTEX_MOD_IDX_MDP_RDMA0] = MT6768_MUTEX_MOD_MDP_RDMA0,
 	[MUTEX_MOD_IDX_MDP_CCORR0] = MT6768_MUTEX_MOD_MDP_CCORR0,
@@ -925,6 +943,13 @@ static const struct mtk_mutex_data mt6877_mutex_driver_data = {
 	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
 };
 
+static const struct mtk_mutex_data mt6878_mutex_driver_data = {
+	.mutex_mod = mt6878_mutex_mod,
+	.mutex_sof = mt6789_mutex_sof,
+	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
+	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
+};
+
 static const struct mtk_mutex_data mt8183_mutex_driver_data = {
 	.mutex_mod = mt8183_mutex_mod,
 	.mutex_sof = mt8183_mutex_sof,
@@ -1336,6 +1361,7 @@ static const struct of_device_id mutex_driver_dt_match[] = {
 	{ .compatible = "mediatek,mt6763-disp-mutex", .data = &mt6763_mutex_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-mutex", .data = &mt6789_mutex_driver_data },
 	{ .compatible = "mediatek,mt6877-disp-mutex", .data = &mt6877_mutex_driver_data },
+	{ .compatible = "mediatek,mt6878-disp-mutex", .data = &mt6878_mutex_driver_data },
 	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
 	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
 	{ .compatible = "mediatek,mt8173-disp-mutex", .data = &mt8173_mutex_driver_data },
