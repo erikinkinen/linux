@@ -30848,6 +30848,7 @@ F:	drivers/cpuidle/cpuidle-mt6789.c
 F:	drivers/gpu/drm/panel/panel-boe-rm692e5.c
 F:	drivers/gpu/drm/panel/panel-chipone-icnl9911c.c
 F:	drivers/gpu/drm/panel/panel-synaptics-td4321.c
+F:	drivers/gpu/drm/panel/panel-visionox-hc5622.c
 F:	drivers/input/keyboard/mt6363-keys.c
 F:	drivers/input/touchscreen/chipone_icnl9911c.c
 F:	drivers/input/touchscreen/omnivision-tcm.c
