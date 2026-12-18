@@ -241,6 +241,7 @@ struct mtk_dsi_driver_data {
 	const u32 reg_vm_cmd_off;
 	const u32 reg_shadow_dbg_off;
 	bool has_shadow_ctl;
+	bool power_before_connect;
 	bool shadow_bypass_only;
 	bool wait_fifo_full;
 	bool has_size_ctl;
@@ -1484,18 +1485,39 @@ static const struct drm_bridge_funcs mtk_dsi_bridge_funcs = {
 	.mode_set = mtk_dsi_bridge_mode_set,
 };
 
+/* MT6878 needs the DSI clocks running when the display muxes are restored. */
+int mtk_dsi_ddp_clk_enable(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (dsi->driver_data->power_before_connect)
+		return mtk_dsi_poweron(dsi);
+
+	return 0;
+}
+
+void mtk_dsi_ddp_clk_disable(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (dsi->driver_data->power_before_connect)
+		mtk_dsi_poweroff(dsi);
+}
+
 void mtk_dsi_ddp_start(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	mtk_dsi_poweron(dsi);
+	if (!dsi->driver_data->power_before_connect)
+		mtk_dsi_poweron(dsi);
 }
 
 void mtk_dsi_ddp_stop(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	mtk_dsi_poweroff(dsi);
+	if (!dsi->driver_data->power_before_connect)
+		mtk_dsi_poweroff(dsi);
 }
 
 static const struct drm_encoder_funcs mtk_dsi_encoder_funcs = {
@@ -2023,6 +2045,19 @@ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
 	.cmd_hs_hfp_blanking = true,
 };
 
+static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
+	.power_before_connect = true,
+	.max_lane_rate_kbps = 2000000,
+	.controller_ulps = true,
+	.shadow_bypass_only = true,
+	.ack_cmd_irq_while_busy = true,
+	.reg_cmdq_off = 0xd00,
+	.reg_vm_cmd_off = 0x200,
+	.reg_shadow_dbg_off = 0xc00,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+};
+
 static const struct mtk_dsi_driver_data mt8173_dsi_driver_data = {
 	.reg_cmdq_off = 0x200,
 	.reg_vm_cmd_off = 0x130,
@@ -2066,6 +2101,7 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt6768-dsi", .data = &mt6768_dsi_driver_data },
 	{ .compatible = "mediatek,mt6789-dsi", .data = &mt6789_dsi_driver_data },
 	{ .compatible = "mediatek,mt6877-dsi", .data = &mt6877_dsi_driver_data },
+	{ .compatible = "mediatek,mt6878-dsi", .data = &mt6878_dsi_driver_data },
 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
