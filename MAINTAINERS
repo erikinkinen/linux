@@ -10694,6 +10694,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-input@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/input/touchscreen/focaltech,ft3681.yaml
+F:	drivers/input/touchscreen/focaltech_ft3681.c
 
 FOCUSRITE CONTROL PROTOCOL/SCARLETT2 MIXER DRIVERS (Scarlett Gen 2+, Clarett, and Vocaster)
 M:	Geoffrey D. Bennett <g@b4.vu>
