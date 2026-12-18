@@ -42,6 +42,7 @@ properties:
       - mediatek,mt8195-power-controller
       - mediatek,mt8196-hfrp-power-controller
       - mediatek,mt8196-hwv-hfrp-power-controller
+      - mediatek,mt6878-hwv-power-controller
       - mediatek,mt8196-hwv-scp-power-controller
       - mediatek,mt8196-power-controller
       - mediatek,mt8365-power-controller
