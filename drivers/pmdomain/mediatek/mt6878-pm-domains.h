@@ -49,4 +49,24 @@ static const struct scpsys_soc_data mt6878_scpsys_data = {
 	.num_bus_prot_blocks = ARRAY_SIZE(mt6878_bus_prot_blocks),
 };
 
+static const struct scpsys_hwv_domain_data mt6878_hwv_domains[] = {
+	[MT6878_POWER_DOMAIN_MM_INFRA] = {
+		.name = "mm-infra",
+		.caps = MTK_SCPD_INFRA_PWR_CTL,
+		.set = 0x198,
+		.clr = 0x19c,
+		.done = 0x141c,
+		.en = 0x1410,
+		.set_sta = 0x146c,
+		.clr_sta = 0x1470,
+		.setclr_bit = 0,
+	},
+};
+
+static const struct scpsys_soc_data mt6878_hwv_data = {
+	.hwv_domains_data = mt6878_hwv_domains,
+	.num_hwv_domains = ARRAY_SIZE(mt6878_hwv_domains),
+	.type = SCPSYS_MTCMOS_TYPE_HW_VOTER,
+};
+
 #endif
