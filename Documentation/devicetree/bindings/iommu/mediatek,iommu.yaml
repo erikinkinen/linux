@@ -76,6 +76,7 @@ properties:
           - mediatek,mt6768-m4u  # generation two
           - mediatek,mt6779-m4u  # generation two
           - mediatek,mt6789-m4u  # generation two
+          - mediatek,mt6878-disp-iommu  # generation two
           - mediatek,mt6795-m4u  # generation two
           - mediatek,mt6893-iommu-mm         # generation two
           - mediatek,mt8167-m4u  # generation two
