@@ -1110,7 +1110,8 @@ static void mtk_crtc_atomic_flush(struct drm_crtc *crtc,
 	if (crtc->state->mode_changed)
 		mtk_drm_update_mm_opp(crtc->dev, mtk_crtc->mmsys_dev);
 
-	if (crtc->state->color_mgmt_changed)
+	/* A modeset may have powered down the LUT SRAM. */
+	if (crtc->state->color_mgmt_changed || drm_atomic_crtc_needs_modeset(crtc->state))
 		for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 			mtk_ddp_gamma_set(mtk_crtc->ddp_comp[i], crtc->state);
 			mtk_ddp_ctm_set(mtk_crtc->ddp_comp[i], crtc->state);

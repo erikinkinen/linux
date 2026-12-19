@@ -29,6 +29,7 @@
 #define DISP_GAMMA_SIZE				0x0030
 #define DISP_GAMMA_SIZE_HSIZE				GENMASK(28, 16)
 #define DISP_GAMMA_SIZE_VSIZE				GENMASK(12, 0)
+#define DISP_GAMMA_PURE_COLOR			0x0038
 #define DISP_GAMMA_BANK				0x0100
 #define DISP_GAMMA_BANK_BANK				GENMASK(1, 0)
 #define DISP_GAMMA_BANK_DATA_MODE			BIT(2)
@@ -128,13 +129,19 @@ void mtk_gamma_set(struct device *dev, struct drm_crtc_state *state)
 	struct drm_color_lut *lut;
 	unsigned int i;
 
-	/* If there's no gamma lut there's nothing to do here. */
-	if (!state->gamma_lut)
+	/* Bypass uninitialized SRAM and discard any previous LUT on reset. */
+	if (!state->gamma_lut) {
+		if (gamma->data->has_shadow_sram)
+			writel(GAMMA_RELAY_MODE, gamma->regs + DISP_GAMMA_CFG);
 		return;
+	}
 
 	if (gamma->data->has_shadow_sram) {
 		shadow_sram = readl(gamma->regs + DISP_GAMMA_SHADOW_SRAM);
-		shadow_sram ^= GAMMA_SHADOW_SRAM_WRITE_SEL;
+		/* The bootloader may leave the write and output banks different. */
+		shadow_sram &= ~GAMMA_SHADOW_SRAM_WRITE_SEL;
+		if (!(shadow_sram & GAMMA_SHADOW_SRAM_OUTPUT_SEL))
+			shadow_sram |= GAMMA_SHADOW_SRAM_WRITE_SEL;
 		writel(shadow_sram, gamma->regs + DISP_GAMMA_SHADOW_SRAM);
 	}
 
@@ -234,6 +241,12 @@ void mtk_gamma_config(struct device *dev, unsigned int w,
 	sz |= FIELD_PREP(DISP_GAMMA_SIZE_VSIZE, h);
 
 	mtk_ddp_write(cmdq_pkt, sz, &gamma->cmdq_reg, gamma->regs, DISP_GAMMA_SIZE);
+	if (gamma->data && gamma->data->has_shadow_sram) {
+		/* Ten input bits select a 12-bit LUT across four banks. */
+		mtk_ddp_write_mask(cmdq_pkt, DISP_GAMMA_BANK_DATA_MODE, &gamma->cmdq_reg,
+				   gamma->regs, DISP_GAMMA_BANK, DISP_GAMMA_BANK_DATA_MODE);
+		mtk_ddp_write(cmdq_pkt, 0, &gamma->cmdq_reg, gamma->regs, DISP_GAMMA_PURE_COLOR);
+	}
 	if (gamma->data && gamma->data->has_dither)
 		mtk_dither_set_common(gamma->regs, &gamma->cmdq_reg, bpc,
 				      MTK_MAX_BPC, DISP_GAMMA_CFG,
@@ -353,6 +366,7 @@ static const struct mtk_disp_gamma_data mt6877_gamma_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_gamma_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6878-disp-gamma", .data = &mt6789_gamma_driver_data },
 	{ .compatible = "mediatek,mt6877-disp-gamma",
 	  .data = &mt6877_gamma_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-gamma",
