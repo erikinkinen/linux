@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (c) 2022 MediaTek Inc. */
+
+#ifndef _DT_BINDINGS_GCE_MT6878_H
+#define _DT_BINDINGS_GCE_MT6878_H
+
+#define SUBSYS_1400XXXX			1
+#define SUBSYS_1401XXXX			2
+
+#define CMDQ_EVENT_DISPSYS_DISP_DSI0_FRAME_DONE		162
+#define CMDQ_EVENT_DISPSYS_STREAM_DONE_ENG_EVENT_0	175
+#define CMDQ_EVENT_DISPSYS_DISP_DSI0_TE_ENG_EVENT	223
+
+#endif

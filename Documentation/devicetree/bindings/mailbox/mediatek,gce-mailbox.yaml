@@ -21,6 +21,7 @@ properties:
           - mediatek,mt6572-gce
           - mediatek,mt6779-gce
           - mediatek,mt6789-gce
+          - mediatek,mt6878-gce
           - mediatek,mt8173-gce
           - mediatek,mt8183-gce
           - mediatek,mt8186-gce
@@ -47,14 +48,17 @@ properties:
     maxItems: 1
 
   clocks:
-    items:
-      - description: Global Command Engine clock
+    minItems: 1
+    maxItems: 3
 
   clock-names:
-    items:
-      - const: gce
+    minItems: 1
+    maxItems: 3
 
   iommus:
+    maxItems: 1
+
+  power-domains:
     maxItems: 1
 
 required:
@@ -71,9 +75,43 @@ allOf:
       properties:
         compatible:
           contains:
+            const: mediatek,mt6878-gce
+    then:
+      properties:
+        clocks:
+          items:
+            - description: Display Global Command Engine clock
+            - description: Multimedia Global Command Engine clock
+            - description: Global Command Engine timer reference clock
+        clock-names:
+          items:
+            - const: gce
+            - const: gce-m
+            - const: gce-timer
+      required:
+        - iommus
+        - power-domains
+    else:
+      properties:
+        clocks:
+          minItems: 1
+          items:
+            - description: Global Command Engine clock
+            - description: Global Command Engine timer reference clock
+        clock-names:
+          minItems: 1
+          items:
+            - const: gce
+            - const: gce-timer
+
+  - if:
+      properties:
+        compatible:
+          contains:
             enum:
               - mediatek,mt6768-gce
               - mediatek,mt6789-gce
+              - mediatek,mt6878-gce
     then:
       properties:
         clocks:
