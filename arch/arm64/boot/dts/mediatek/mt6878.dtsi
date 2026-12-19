@@ -896,6 +896,180 @@
 			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0 0x1000>;
 		};
 
+		disp_mutex: mutex@14001000 {
+			compatible = "mediatek,mt6878-disp-mutex";
+			reg = <0x14001000 0x1000>;
+			interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x1000 0x1000>;
+			mediatek,gce-events = <CMDQ_EVENT_DISPSYS_STREAM_DONE_ENG_EVENT_0>;
+			mboxes = <&gce 0 4>;
+
+			status = "disabled";
+		};
+
+		/*
+		 * Firmware leaves all three overlays in physical address mode.
+		 * Link their SMI arbiters directly for power management.
+		 */
+		disp_ovl0_2l: ovl@14002000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0x14002000 0x1000>;
+			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x2000 0x1000>;
+			mediatek,larb = <&smi_larb0>;
+
+			status = "disabled";
+		};
+
+		disp_ovl1_2l: ovl@14003000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0x14003000 0x1000>;
+			interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_OVL1_2L>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x3000 0x1000>;
+			mediatek,larb = <&smi_larb1>;
+
+			status = "disabled";
+		};
+
+		disp_ovl2_2l: ovl@14004000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0x14004000 0x1000>;
+			interrupts = <GIC_SPI 305 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_OVL2_2L>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x4000 0x1000>;
+			mediatek,larb = <&smi_larb0>;
+
+			status = "disabled";
+		};
+
+		disp_rsz0: rsz@14008000 {
+			compatible = "mediatek,mt6878-disp-rsz";
+			reg = <0x14008000 0x1000>;
+			interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_RSZ0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x8000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_tdshp0: tdshp@14009000 {
+			compatible = "mediatek,mt6878-disp-tdshp";
+			reg = <0x14009000 0x1000>;
+			interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_TDSHP0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x9000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_c3d0: c3d@1400a000 {
+			compatible = "mediatek,mt6878-disp-c3d";
+			reg = <0x1400a000 0x1000>;
+			interrupts = <GIC_SPI 311 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_C3D0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xa000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_color0: color@1400b000 {
+			compatible = "mediatek,mt6878-disp-color";
+			reg = <0x1400b000 0x1000>;
+			interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_COLOR0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xb000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_ccorr0: ccorr@1400c000 {
+			compatible = "mediatek,mt6878-disp-ccorr";
+			reg = <0x1400c000 0x1000>;
+			interrupts = <GIC_SPI 313 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_CCORR0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xc000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_ccorr1: ccorr@1400d000 {
+			compatible = "mediatek,mt6878-disp-ccorr";
+			reg = <0x1400d000 0x1000>;
+			interrupts = <GIC_SPI 314 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_CCORR1>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xd000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_aal0: aal@1400e000 {
+			compatible = "mediatek,mt6878-disp-aal";
+			reg = <0x1400e000 0x1000>;
+			interrupts = <GIC_SPI 315 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_AAL0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xe000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_gamma0: gamma@1400f000 {
+			compatible = "mediatek,mt6878-disp-gamma";
+			reg = <0x1400f000 0x1000>;
+			interrupts = <GIC_SPI 316 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_GAMMA0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xf000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_postmask0: postmask@14010000 {
+			compatible = "mediatek,mt6878-disp-postmask";
+			reg = <0x14010000 0x1000>;
+			interrupts = <GIC_SPI 317 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_POSTMASK0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x0000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_dither0: dither@14011000 {
+			compatible = "mediatek,mt6878-disp-dither";
+			reg = <0x14011000 0x1000>;
+			interrupts = <GIC_SPI 318 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_DITHER0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x1000 0x1000>;
+
+			status = "disabled";
+		};
+
+		disp_dsc0: dsc@14019000 {
+			compatible = "mediatek,mt6878-disp-dsc";
+			reg = <0x14019000 0x1000>;
+			interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x9000 0x1000>;
+
+			status = "disabled";
+		};
+
 		dsi0: dsi@1401a000 {
 			compatible = "mediatek,mt6878-dsi";
 			reg = <0x1401a000 0x1000>;
