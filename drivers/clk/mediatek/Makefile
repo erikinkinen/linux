@@ -66,7 +66,7 @@ obj-$(CONFIG_COMMON_CLK_MT6797_VENCSYS) += clk-mt6797-venc.o
 obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-apmixedsys.o
 obj-$(CONFIG_COMMON_CLK_MT6878) += clk-mt6878-top.o clk-mt6878-infracfg.o \
 				    clk-mt6878-pericfg.o clk-mt6878-vlp.o \
-				    clk-mt6878-mm.o clk-mt6878-mminfra.o
+				    clk-mt6878-mdp.o clk-mt6878-mm.o clk-mt6878-mminfra.o
 obj-$(CONFIG_COMMON_CLK_MT2701) += clk-mt2701.o
 obj-$(CONFIG_COMMON_CLK_MT2701_AUDSYS) += clk-mt2701-aud.o
 obj-$(CONFIG_COMMON_CLK_MT2701_BDPSYS) += clk-mt2701-bdp.o
