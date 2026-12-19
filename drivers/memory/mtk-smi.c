@@ -35,6 +35,7 @@
 #define SMI_M4U_TH			0x234
 #define SMI_FIFO_TH1			0x238
 #define SMI_FIFO_TH2			0x23c
+#define SMI_PREULTRA_MASK1		0x244
 #define SMI_DCM				0x300
 #define SMI_COMMON_CLAMP_EN_SET		0x3c4
 #define SMI_COMMON_CLAMP_EN_CLR		0x3c8
@@ -1226,6 +1227,19 @@ static const struct mtk_smi_common_plat mtk_smi_common_mt6877 = {
 	.has_gals = true,
 };
 
+static const struct mtk_smi_reg_pair mtk_smi_sub_common_mt6878_init[] = {
+	{ SMI_L1LEN, 0xa },
+	{ SMI_PREULTRA_MASK1, 0x2146 },
+	{ SMI_DUMMY, 0x1 },
+};
+
+static const struct mtk_smi_common_plat mtk_smi_sub_common_mt6878 = {
+	.type = MTK_SMI_GEN2_SUB_COMM,
+	.no_clocks = true,
+	.init = mtk_smi_sub_common_mt6878_init,
+	.num_init = ARRAY_SIZE(mtk_smi_sub_common_mt6878_init),
+};
+
 static const struct mtk_smi_common_plat mtk_smi_common_mt6878 = {
 	.type = MTK_SMI_GEN2,
 	.no_clocks = true,
@@ -1278,6 +1292,7 @@ static const struct of_device_id mtk_smi_common_of_ids[] = {
 	{.compatible = "mediatek,mt6893-smi-common", .data = &mtk_smi_common_mt6893},
 	{.compatible = "mediatek,mt6877-smi-common", .data = &mtk_smi_common_mt6877},
 	{.compatible = "mediatek,mt6878-smi-common", .data = &mtk_smi_common_mt6878},
+	{.compatible = "mediatek,mt6878-smi-sub-common", .data = &mtk_smi_sub_common_mt6878},
 	{.compatible = "mediatek,mt8167-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8173-smi-common", .data = &mtk_smi_common_gen2},
 	{.compatible = "mediatek,mt8183-smi-common", .data = &mtk_smi_common_mt8183},
@@ -1373,14 +1388,15 @@ static int __maybe_unused mtk_smi_common_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	if (common->plat->type != MTK_SMI_GEN2)
+	if (common->plat->type == MTK_SMI_GEN1)
 		return 0;
 
 	for (i = 0; i < (common->plat->num_init ?: SMI_COMMON_INIT_REGS_NR) &&
 	     init && init[i].offset; i++)
 		writel_relaxed(init[i].value, common->base + init[i].offset);
 
-	writel(bus_sel, common->base + SMI_BUS_SEL);
+	if (common->plat->type == MTK_SMI_GEN2)
+		writel(bus_sel, common->base + SMI_BUS_SEL);
 	return 0;
 }
 
