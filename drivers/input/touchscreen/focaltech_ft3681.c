@@ -124,6 +124,29 @@ static void ft3681_assert_reset(void *data)
 	gpiod_set_value_cansleep(data, 1);
 }
 
+static int ft3681_suspend(struct device *dev)
+{
+	struct ft3681 *ts = dev_get_drvdata(dev);
+
+	/* Drain the report thread before the SPI controller suspends. */
+	disable_irq(ts->spi->irq);
+	input_mt_sync_frame(ts->input);
+	input_sync(ts->input);
+
+	return 0;
+}
+
+static int ft3681_resume(struct device *dev)
+{
+	struct ft3681 *ts = dev_get_drvdata(dev);
+
+	enable_irq(ts->spi->irq);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ft3681_pm_ops, ft3681_suspend, ft3681_resume);
+
 static int ft3681_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
@@ -203,6 +226,7 @@ static struct spi_driver ft3681_driver = {
 	.driver = {
 		.name = "focaltech-ft3681",
 		.of_match_table = ft3681_of_match,
+		.pm = pm_sleep_ptr(&ft3681_pm_ops),
 	},
 };
 module_spi_driver(ft3681_driver);
