@@ -50,6 +50,13 @@ properties:
   '#power-domain-cells':
     const: 1
 
+  power-domains:
+    description: Parent power domains for the child IDs listed below.
+
+  power-domains-child-ids:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: Child domain IDs corresponding to power-domains.
+
   '#address-cells':
     const: 1
 
