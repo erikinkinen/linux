@@ -1406,10 +1406,17 @@ static const unsigned int mt6878_pull_type[] = {
 };
 
 static const char * const mt6878_pinctrl_register_base_names[] = {
+	"base", "bl", "bm", "br", "bl1", "br1", "lm", "lt", "rm", "rt",
+};
+
+static const char * const mt6878_pinctrl_legacy_base_names[] = {
 	"gpio", "iocfg_bl", "iocfg_bm", "iocfg_br",
 	"iocfg_bl1", "iocfg_br1", "iocfg_lm", "iocfg_lt",
 	"iocfg_rm", "iocfg_rt",
 };
+
+static_assert(ARRAY_SIZE(mt6878_pinctrl_legacy_base_names) ==
+	      ARRAY_SIZE(mt6878_pinctrl_register_base_names));
 
 static const struct mtk_eint_hw mt6878_eint_hw = {
 	.port_mask = 31,
@@ -1447,6 +1454,7 @@ static const struct mtk_pin_soc mt6878_data = {
 	.nfuncs = 8,
 	.gpio_m = 0,
 	.base_names = mt6878_pinctrl_register_base_names,
+	.legacy_base_names = mt6878_pinctrl_legacy_base_names,
 	.nbase_names = ARRAY_SIZE(mt6878_pinctrl_register_base_names),
 	.bias_set_combo = mtk_pinconf_bias_set_combo,
 	.bias_get_combo = mtk_pinconf_bias_get_combo,
