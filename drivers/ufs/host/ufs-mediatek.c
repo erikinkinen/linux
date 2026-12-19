@@ -68,6 +68,7 @@ static const struct ufs_mtk_soc_data mt6877_ufs_data = {
 static const struct of_device_id ufs_mtk_of_match[] = {
 	{ .compatible = "mediatek,mt6789-ufshci", .data = &mt6789_ufs_data },
 	{ .compatible = "mediatek,mt6877-ufshci", .data = &mt6877_ufs_data },
+	{ .compatible = "mediatek,mt6878-ufshci" },
 	{ .compatible = "mediatek,mt8183-ufshci" },
 	{ .compatible = "mediatek,mt8195-ufshci" },
 	{},
