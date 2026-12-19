@@ -109,6 +109,8 @@ struct gce_plat {
 	bool has_timer_clk;
 	bool has_mminfra;
 	u32 gce_num;
+	const u16 *initial_tokens;
+	unsigned int num_tokens;
 };
 
 static inline u32 cmdq_convert_gce_addr(dma_addr_t addr, const struct gce_plat *pdata)
@@ -225,6 +227,9 @@ static void cmdq_init_tokens(struct cmdq *cmdq)
 	writel(CMDQ_THR_ACTIVE_SLOT_CYCLES, cmdq->base + CMDQ_THR_SLOT_CYCLES);
 	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
 		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
+	for (i = 0; i < cmdq->pdata->num_tokens; i++)
+		writel(BIT(16) | cmdq->pdata->initial_tokens[i],
+		       cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
 }
 
 static void cmdq_init(struct cmdq *cmdq)
@@ -980,7 +985,16 @@ static const struct gce_plat gce_plat_mt8188 = {
 	.gce_num = 2
 };
 
+/* Restore unlocked resources after MM_INFRA loses its token SRAM. */
+static const u16 mt6878_initial_tokens[] = {
+	682, 685, 688, 691, /* MDP, MML, VFMT and display prebuilt locks */
+	700, 701, 702, 703, 704, /* GPR sets */
+	710, 711, /* WROT */
+};
+
 static const struct gce_plat gce_plat_mt6878 = {
+	.initial_tokens = mt6878_initial_tokens,
+	.num_tokens = ARRAY_SIZE(mt6878_initial_tokens),
 	.has_mminfra = true,
 	.thread_nr = 32,
 	.shift = 3,
