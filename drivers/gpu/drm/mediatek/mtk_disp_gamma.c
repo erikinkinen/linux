@@ -366,6 +366,7 @@ static const struct mtk_disp_gamma_data mt6877_gamma_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_gamma_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6878-disp-gamma", .data = &mt6789_gamma_driver_data },
 	{ .compatible = "mediatek,mt6877-disp-gamma",
 	  .data = &mt6877_gamma_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-gamma",
