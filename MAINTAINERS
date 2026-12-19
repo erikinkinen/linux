@@ -30827,6 +30827,7 @@ F:	include/dt-bindings/clock/mediatek,mt6789-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6877-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6878-clock.h
 F:	include/dt-bindings/gce/mediatek,mt6789-gce.h
+F:	include/dt-bindings/gce/mt6878-gce.h
 F:	include/dt-bindings/interconnect/mediatek,mt6789.h
 F:	include/dt-bindings/memory/mediatek,mt6763-memory-port.h
 F:	include/dt-bindings/memory/mediatek,mt6789-memory-port.h
