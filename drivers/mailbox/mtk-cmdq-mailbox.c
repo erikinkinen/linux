@@ -40,6 +40,11 @@
 #define CMDQ_THR_WAIT_TOKEN		0x30
 #define CMDQ_THR_PRIORITY		0x40
 
+#define GCE_BUS_GCTL			0x40
+#define GCE_BUS_ULTRA_EN		BIT(0)
+#define GCE_TPR_MASK			0xd0
+#define GCE_DEBUG_START_ADDR		0x1104
+#define GCE_TPR_EN			BIT(31)
 #define GCE_GCTL_VALUE			0x48
 #define GCE_CTRL_BY_SW				GENMASK(2, 0)
 #define GCE_DDR_EN				GENMASK(18, 16)
@@ -102,6 +107,7 @@ struct gce_plat {
 	bool gce_vm;
 	bool legacy_isa;
 	bool has_timer_clk;
+	bool has_mminfra;
 	u32 gce_num;
 };
 
@@ -212,18 +218,22 @@ static void cmdq_thread_resume(struct cmdq_thread *thread)
 	writel(CMDQ_THR_RESUME, thread->base + CMDQ_THR_SUSPEND_TASK);
 }
 
-static void cmdq_init(struct cmdq *cmdq)
+static void cmdq_init_tokens(struct cmdq *cmdq)
 {
 	int i;
-
-	WARN_ON(clk_bulk_enable(cmdq->num_clocks, cmdq->clocks));
-
-	cmdq_vm_init(cmdq);
-	cmdq_gctl_value_toggle(cmdq, true);
 
 	writel(CMDQ_THR_ACTIVE_SLOT_CYCLES, cmdq->base + CMDQ_THR_SLOT_CYCLES);
 	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
 		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
+}
+
+static void cmdq_init(struct cmdq *cmdq)
+{
+	WARN_ON(clk_bulk_enable(cmdq->num_clocks, cmdq->clocks));
+
+	cmdq_vm_init(cmdq);
+	cmdq_gctl_value_toggle(cmdq, true);
+	cmdq_init_tokens(cmdq);
 	clk_bulk_disable(cmdq->num_clocks, cmdq->clocks);
 }
 
@@ -441,6 +451,13 @@ static int cmdq_runtime_resume(struct device *dev)
 		return ret;
 
 	cmdq_gctl_value_toggle(cmdq, true);
+	if (cmdq->pdata->has_mminfra) {
+		writel(readl(cmdq->base + GCE_BUS_GCTL) | GCE_BUS_ULTRA_EN,
+		       cmdq->base + GCE_BUS_GCTL);
+		writel(0, cmdq->base + GCE_DEBUG_START_ADDR);
+		writel(GCE_TPR_EN, cmdq->base + GCE_TPR_MASK);
+		cmdq_init_tokens(cmdq);
+	}
 	return 0;
 }
 
@@ -448,6 +465,8 @@ static int cmdq_runtime_suspend(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
 
+	if (cmdq->pdata->has_mminfra)
+		writel(0, cmdq->base + GCE_TPR_MASK);
 	cmdq_gctl_value_toggle(cmdq, false);
 	clk_bulk_disable(cmdq->num_clocks, cmdq->clocks);
 	return 0;
@@ -696,6 +715,18 @@ static int cmdq_get_clocks(struct device *dev, struct cmdq *cmdq)
 	struct device_node *parent = dev->of_node->parent;
 	struct clk_bulk_data *clks;
 
+	/* MT6878 needs the shared MM_INFRA gate and both GCE clocks. */
+	if (cmdq->pdata->has_mminfra) {
+		int ret = devm_clk_bulk_get_all(dev, &cmdq->clocks);
+
+		if (ret < 0)
+			return dev_err_probe(dev, ret, "Failed to get GCE clocks\n");
+		if (!ret)
+			return -EINVAL;
+		cmdq->num_clocks = ret;
+		return 0;
+	}
+
 	cmdq->num_clocks = cmdq->pdata->gce_num + cmdq->pdata->has_timer_clk;
 	cmdq->clocks = devm_kzalloc_objs(dev, *cmdq->clocks, cmdq->num_clocks);
 	if (!cmdq->clocks)
@@ -771,6 +802,9 @@ static int cmdq_probe(struct platform_device *pdev)
 		dev_err(dev, "failed to get match data\n");
 		return -EINVAL;
 	}
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6878-gce") &&
+	    !device_iommu_mapped(dev))
+		return -EPROBE_DEFER;
 
 	cmdq->irq_mask = GENMASK(cmdq->pdata->thread_nr - 1, 0);
 
@@ -913,6 +947,17 @@ static const struct gce_plat gce_plat_mt8188 = {
 	.gce_num = 2
 };
 
+static const struct gce_plat gce_plat_mt6878 = {
+	.has_mminfra = true,
+	.thread_nr = 32,
+	.shift = 3,
+	.mminfra_offset = SZ_1G,
+	.control_by_sw = true,
+	.sw_ddr_en = true,
+	.has_timer_clk = true,
+	.gce_num = 1
+};
+
 static const struct gce_plat gce_plat_mt8192 = {
 	.thread_nr = 24,
 	.shift = 3,
@@ -941,6 +986,7 @@ static const struct of_device_id cmdq_of_ids[] = {
 	{.compatible = "mediatek,mt6572-gce", .data = (void *)&gce_plat_mt6572},
 	{.compatible = "mediatek,mt6768-gce", .data = &gce_plat_mt6768},
 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
+	{.compatible = "mediatek,mt6878-gce", .data = &gce_plat_mt6878},
 	{.compatible = "mediatek,mt6789-gce", .data = (void *)&gce_plat_mt6789},
 	{.compatible = "mediatek,mt8173-gce", .data = (void *)&gce_plat_mt8173},
 	{.compatible = "mediatek,mt8183-gce", .data = (void *)&gce_plat_mt8183},
