@@ -2223,6 +2223,8 @@ static struct mtk_eint_pin eint_pins_mt6878[] = {
 	MTK_EINT_PIN(114, 1, 44, 0),
 	MTK_EINT_PIN(115, 1, 45, 0),
 	MTK_EINT_PIN(116, 1, 46, 0),
+	/* GPIOs 117 through 195 have no EINT. Keep the hardware IRQ indices. */
+	[117 ... 195] = { .instance = U8_MAX },
 	MTK_EINT_PIN(196, 3, 0, 0),
 	MTK_EINT_PIN(197, 3, 1, 0),
 	MTK_EINT_PIN(198, 3, 2, 0),

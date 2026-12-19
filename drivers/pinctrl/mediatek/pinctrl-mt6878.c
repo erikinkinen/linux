@@ -1414,7 +1414,7 @@ static const char * const mt6878_pinctrl_register_base_names[] = {
 static const struct mtk_eint_hw mt6878_eint_hw = {
 	.port_mask = 31,
 	.ports     = 1,
-	.ap_num    = 216,
+	.ap_num    = ARRAY_SIZE(eint_pins_mt6878),
 	.db_cnt    = 36,
 	.db_time   = debounce_time_mt6878,
 };
