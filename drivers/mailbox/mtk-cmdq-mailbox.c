@@ -307,7 +307,6 @@ static void cmdq_task_handle_error(struct cmdq_task *task)
 	struct cmdq_task *next_task;
 	struct cmdq *cmdq = task->cmdq;
 
-	dev_err(cmdq->mbox.dev, "task 0x%p error\n", task);
 	WARN_ON(cmdq_thread_suspend(cmdq, thread) < 0);
 	next_task = list_first_entry_or_null(&thread->task_busy_list,
 			struct cmdq_task, list_entry);
@@ -405,6 +404,10 @@ static void cmdq_thread_irq_handler(struct cmdq *cmdq,
 			cmdq_task_exec_done(task, 0);
 			kfree(task);
 		} else if (err) {
+			dev_err_ratelimited(cmdq->mbox.dev,
+					    "GCE error %#x at offset %#llx of %zu\n",
+					    irq_flag, (u64)(curr_pa - task->pa_base),
+					    task->pkt->cmd_buf_size);
 			cmdq_task_exec_done(task, -ENOEXEC);
 			cmdq_task_handle_error(curr_task);
 			kfree(task);
