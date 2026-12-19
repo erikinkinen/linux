@@ -9,6 +9,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
 #include <dt-bindings/reset/ti-syscon.h>
 #include "mt6878-pinfunc.h"
 
@@ -240,6 +241,13 @@
 		clock-output-names = "clk26m";
 	};
 
+	ulposc: clock-260m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <260000000>;
+		clock-output-names = "ulposc";
+	};
+
 	clk32k: clock-32k {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -362,6 +370,58 @@
 		hwv: syscon@10320000 {
 			compatible = "mediatek,mt6878-hwv", "syscon", "simple-mfd";
 			reg = <0x10320000 0x2000>;
+
+			mm_infra: power-controller {
+				compatible = "mediatek,mt6878-hwv-power-controller";
+				#power-domain-cells = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				power-domain@9 {
+					reg = <MT6878_POWER_DOMAIN_MM_INFRA>;
+					#power-domain-cells = <0>;
+					clocks = <&topckgen CLK_TOP_MMINFRA>;
+					clock-names = "mm_infra";
+				};
+			};
+		};
+
+		infracfg_ao: clock-controller@10001000 {
+			compatible = "mediatek,mt6878-infracfg-ao", "syscon";
+			reg = <0x10001000 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		scpsys: syscon@1c001000 {
+			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
+			reg = <0x1c001000 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6878-power-controller";
+				#power-domain-cells = <1>;
+				power-domains = <&mm_infra MT6878_POWER_DOMAIN_MM_INFRA>;
+				power-domains-child-ids = <MT6878_POWER_DOMAIN_DISP>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				access-controllers = <&infracfg_ao>;
+
+				power-domain@5 {
+					reg = <MT6878_POWER_DOMAIN_SSUSB>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@8 {
+					reg = <MT6878_POWER_DOMAIN_DISP>;
+					#power-domain-cells = <0>;
+					clocks = <&topckgen CLK_TOP_DISP0_SEL>,
+						 <&mmsys CLK_MM_SMI_COMMON>,
+						 <&mdpsys CLK_MDP_SMI0>,
+						 <&mmsys CLK_MM_DISP_APB_BUS>,
+						 <&mmsys CLK_MM_26M>;
+					clock-names = "disp", "disp-0", "disp-1",
+						      "disp-2", "disp-3";
+				};
+			};
 		};
 
 		uart0: serial@11001000 {
@@ -691,6 +751,12 @@
 			#clock-cells = <1>;
 		};
 
+		mmsys: syscon@14000000 {
+			compatible = "mediatek,mt6878-mmsys", "syscon";
+			reg = <0x14000000 0x1000>;
+			#clock-cells = <1>;
+		};
+
 		watchdog: watchdog@1c00a000 {
 			compatible = "mediatek,mt6878-wdt",
 				     "mediatek,mt6589-wdt",
@@ -710,6 +776,34 @@
 				mode-meta = <0x7>;
 				mode-rpmbpk = <0x8>;
 			};
+		};
+
+		mminfra: clock-controller@1e800000 {
+			compatible = "mediatek,mt6878-mminfra-config";
+			reg = <0x1e800000 0x1000>;
+			mediatek,hardware-voter = <&hwv>;
+			#clock-cells = <1>;
+		};
+
+		smi_disp_common: smi@1e801000 {
+			compatible = "mediatek,mt6878-smi-common";
+			reg = <0x1e801000 0x1000>;
+			power-domains = <&mm_infra MT6878_POWER_DOMAIN_MM_INFRA>;
+
+			status = "disabled";
+		};
+
+		smi_mminfra_3x1: smi@1e809000 {
+			compatible = "mediatek,mt6878-smi-sub-common";
+			reg = <0x1e809000 0x1000>;
+			mediatek,smi = <&smi_disp_common>;
+			power-domains = <&mm_infra MT6878_POWER_DOMAIN_MM_INFRA>;
+		};
+
+		mdpsys: clock-controller@1f000000 {
+			compatible = "mediatek,mt6878-mdpsys";
+			reg = <0x1f000000 0x1000>;
+			#clock-cells = <1>;
 		};
 	};
 
