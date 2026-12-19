@@ -80,6 +80,7 @@ static const struct mtk_mmsys_driver_data mt6877_mmsys_driver_data = {
 
 static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
 	.clk_driver = "clk-mt6878-mm",
+	.ddp_prepare = mt6878_mmsys_ddp_prepare,
 	.routes = mmsys_mt6878_routing_table,
 	.num_routes = ARRAY_SIZE(mmsys_mt6878_routing_table),
 };

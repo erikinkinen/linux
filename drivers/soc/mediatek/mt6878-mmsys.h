@@ -2,6 +2,36 @@
 #ifndef __SOC_MEDIATEK_MT6878_MMSYS_H
 #define __SOC_MEDIATEK_MT6878_MMSYS_H
 
+#define MT6878_MMSYS_MISC		0x0f0
+#define MT6878_MMSYS_SODI_REQ_MASK	0x0f4
+#define MT6878_MMSYS_EMI_REQ_CTL	0x0f8
+#define MT6878_DSI_SEL_LSB		0x170
+#define MT6878_DSI_SEL_MSB		0x174
+#define MT6878_GCE_EVENT_SEL		0x308
+#define MT6878_BYPASS_MUX_SHADOW	0xc00
+#define MT6878_CROSSBAR_CON		0xc0c
+
+static void mt6878_mmsys_ddp_prepare(void __iomem *regs)
+{
+	u32 val;
+
+	/* DISP loses the idle and memory request policy on power down. */
+	val = readl(regs + MT6878_MMSYS_SODI_REQ_MASK);
+	writel(val | GENMASK(7, 6) | GENMASK(10, 9), regs + MT6878_MMSYS_SODI_REQ_MASK);
+	writel(0, regs + MT6878_MMSYS_EMI_REQ_CTL);
+	val = readl(regs + MT6878_MMSYS_MISC) & ~GENMASK(17, 6);
+	writel(val | BIT(20) | BIT(18), regs + MT6878_MMSYS_MISC);
+
+	/* Route the four data lanes and clock lane to DSI0. */
+	writel(0, regs + MT6878_DSI_SEL_MSB);
+	writel(0x00a43210, regs + MT6878_DSI_SEL_LSB);
+
+	/* Forward events to both GCE engines and update muxes before the first SOF. */
+	writel(GENMASK(1, 0), regs + MT6878_GCE_EVENT_SEL);
+	writel(BIT(0), regs + MT6878_BYPASS_MUX_SHADOW);
+	writel(GENMASK(23, 16), regs + MT6878_CROSSBAR_CON);
+}
+
 /* MT6878 main path through the picture quality blocks and DSC0. */
 static const struct mtk_mmsys_routes mmsys_mt6878_routing_table[] = {
 	MMSYS_ROUTE(OVL_2L, 0, OVL_2L, 1, 0xc08, BIT(2) | BIT(3), BIT(3)),
