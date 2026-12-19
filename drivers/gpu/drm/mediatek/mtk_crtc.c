@@ -37,6 +37,7 @@
  * @planes: DRM planes spanning the active overlay engines
  * @pending_planes: whether any plane has pending changes to be applied
  * @mmsys_dev: pointer to the mmsys device for configuration registers
+ * @cmdq_dev: GCE supplier held active for command-mode frame triggers
  * @mutex: handle to one of the ten disp_mutex streams
  * @ddp_comp_nr: number of components in ddp_comp
  * @ddp_comp: array of pointers the mtk_ddp_comp structures used by this crtc
@@ -68,6 +69,7 @@ struct mtk_crtc {
 #endif
 
 	struct device			*mmsys_dev;
+	struct device			*cmdq_dev;
 	struct mtk_drm_private		*mmsys_priv;
 	struct device			*dma_dev;
 	struct mtk_mutex		*mutex;
@@ -990,10 +992,19 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
 
+	/* Restore the GCE clocks and event tokens before configuring DISP. */
+	if (mtk_crtc->cmdq_dev) {
+		ret = pm_runtime_resume_and_get(mtk_crtc->cmdq_dev);
+		if (ret < 0) {
+			drm_err(dev, "Failed to enable command queue: %d\n", ret);
+			return;
+		}
+	}
+
 	ret = mtk_ddp_comp_power_on(comp);
 	if (ret < 0) {
 		DRM_DEV_ERROR(comp->dev, "Failed to enable power domain: %d\n", ret);
-		return;
+		goto err_cmdq_put;
 	}
 
 	mtk_drm_update_mm_opp(dev, mtk_crtc->mmsys_dev);
@@ -1009,11 +1020,16 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 	ret = mtk_crtc_ddp_hw_init(mtk_crtc);
 	if (ret) {
 		mtk_ddp_comp_power_off(comp);
-		return;
+		goto err_cmdq_put;
 	}
 
 	drm_crtc_vblank_on(crtc);
 	mtk_crtc->enabled = true;
+	return;
+
+err_cmdq_put:
+	if (mtk_crtc->cmdq_dev)
+		pm_runtime_put(mtk_crtc->cmdq_dev);
 }
 
 static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -1069,6 +1085,8 @@ disable:
 	drm_crtc_vblank_off(crtc);
 	mtk_crtc_ddp_hw_fini(mtk_crtc);
 	mtk_ddp_comp_power_off(comp);
+	if (mtk_crtc->cmdq_dev)
+		pm_runtime_put(mtk_crtc->cmdq_dev);
 	mtk_drm_update_mm_opp(dev, mtk_crtc->mmsys_dev);
 	mtk_crtc_clear_bw(mtk_crtc);
 
@@ -1459,6 +1477,7 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		struct mtk_ddp_comp *out = mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1];
 		u32 event;
 
+		mtk_crtc->cmdq_dev = mtk_crtc->cmdq_client.chan->mbox->dev;
 		if (out->dev &&
 		    !of_property_read_u32_index(out->dev->of_node, "mediatek,gce-events",
 						0, &event))
