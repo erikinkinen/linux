@@ -5,6 +5,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
+#include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -479,6 +480,22 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 	return scpsys_hwv_power_off_internal(pd);
 }
 
+/* MT6878 acknowledges each switch independently in the power control register. */
+static int scpsys_switch_power(struct scpsys_domain *pd, u32 bit, u32 ack, bool on)
+{
+	struct regmap *base = pd->scpsys->base;
+	u32 reg = pd->data->ctl_offs;
+	u32 val;
+	int ret;
+
+	ret = regmap_update_bits(base, reg, bit, on ? bit : 0);
+	if (ret)
+		return ret;
+
+	return regmap_read_poll_timeout(base, reg, val, !!(val & ack) == on,
+					MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+}
+
 static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
@@ -486,12 +503,21 @@ static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
 	int ret;
 
 	/* subsys power on */
-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SEQUENTIAL_PWR_ACK)) {
+		ret = scpsys_switch_power(pd, PWR_ON_BIT, pd->data->sta_mask, true);
+		if (ret)
+			return ret;
 
-	/* wait until PWR_ACK = 1 */
-	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp, MTK_POLL_DELAY_US,
-				 MTK_POLL_TIMEOUT);
+		/* Allow the first stage to settle before closing the second switch. */
+		fsleep(50);
+		ret = scpsys_switch_power(pd, PWR_ON_2ND_BIT, pd->data->sta2nd_mask, true);
+	} else {
+		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+
+		ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
 	if (ret < 0)
 		return ret;
 
@@ -587,6 +613,16 @@ static int scpsys_ctl_pwrseq_off(struct scpsys_domain *pd)
 	/* Wait for RTFF HW to sync buck isolation state if this is PCIe PHY RTFF */
 	if (pd->data->rtff_type == SCPSYS_RTFF_TYPE_PCIE_PHY)
 		udelay(1);
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SEQUENTIAL_PWR_ACK)) {
+		regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
+		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
+		ret = scpsys_switch_power(pd, PWR_ON_BIT, pd->data->sta_mask, false);
+		if (ret)
+			return ret;
+
+		return scpsys_switch_power(pd, PWR_ON_2ND_BIT, pd->data->sta2nd_mask, false);
+	}
 
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
