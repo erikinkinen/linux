@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6878-mminfra.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 multimedia infrastructure clocks
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+properties:
+  compatible:
+    const: mediatek,mt6878-mminfra-config
+
+  reg:
+    maxItems: 1
+
+  mediatek,hardware-voter:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Hardware voter register bank for the GCE clock gates
+
+  '#clock-cells':
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - mediatek,hardware-voter
+  - '#clock-cells'
+
+additionalProperties: false
+
+examples:
+  - |
+    hwv: syscon@10320000 {
+        compatible = "syscon";
+        reg = <0x10320000 0x2000>;
+    };
+
+    clock-controller@1e800000 {
+        compatible = "mediatek,mt6878-mminfra-config";
+        reg = <0x1e800000 0x1000>;
+        #clock-cells = <1>;
+        mediatek,hardware-voter = <&hwv>;
+    };
