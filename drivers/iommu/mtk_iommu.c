@@ -309,6 +309,15 @@ struct mtk_iommu_domain {
 	struct mutex			mutex; /* Protect "data" in this structure */
 };
 
+static bool mtk_iommu_is_mt6878_gce(struct device *dev,
+				    const struct mtk_iommu_plat_data *plat_data)
+{
+	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+
+	return plat_data->m4u_plat == M4U_MT6878 && fwspec &&
+	       fwspec->num_ids == 1 && fwspec->ids[0] == MTK_M4U_ID(41, 0);
+}
+
 static int mtk_iommu_bind(struct device *dev)
 {
 	struct mtk_iommu_data *data = dev_get_drvdata(dev);
@@ -370,6 +379,8 @@ static const struct mtk_iommu_iova_region single_domain[] = {
 
 static const struct mtk_iommu_iova_region mt6878_disp_region[] = {
 	{ .iova_base = SZ_4K, .size = 4 * SZ_4G - SZ_4K },
+	/* Contiguous firmware, CCU, protected video and decoder windows. */
+	{ .iova_base = SZ_4G + SZ_64M + SZ_32M, .size = SZ_4G - SZ_64M - SZ_32M },
 };
 
 #define MT6789_MULTI_REGION_NR_MAX	3
@@ -603,7 +614,8 @@ static int mtk_iommu_get_iova_region_id(struct device *dev,
 	const u32 *rgn_larb_msk;
 	int i;
 
-	if (plat_data->iova_region_nr == 1)
+	/* On MT6878 all display clients share the normal address space. */
+	if (plat_data->iova_region_nr == 1 || plat_data->m4u_plat == M4U_MT6878)
 		return 0;
 
 	larbid = MTK_M4U_TO_LARB(fwspec->ids[0]);
@@ -634,6 +646,10 @@ static int mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 	unsigned long portid_msk = 0;
 	struct arm_smccc_res res;
 	int i, ret = 0;
+
+	/* GCE's M4U port is connected directly, without an SMI larb. */
+	if (mtk_iommu_is_mt6878_gce(dev, data->plat_data))
+		return 0;
 
 	for (i = 0; i < fwspec->num_ids; ++i) {
 		portid = MTK_M4U_TO_PORT(fwspec->ids[i]);
@@ -971,6 +987,8 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
 		return &data->iommu;
+	if (mtk_iommu_is_mt6878_gce(dev, data->plat_data))
+		return &data->iommu;
 
 	/*
 	 * Link the consumer device with the smi-larb device(supplier).
@@ -1030,6 +1048,8 @@ static void mtk_iommu_release_device(struct device *dev)
 
 	data = dev_iommu_priv_get(dev);
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
+		return;
+	if (mtk_iommu_is_mt6878_gce(dev, data->plat_data))
 		return;
 
 	for (i = 0; i < fwspec->num_ids; i++) {
