@@ -30743,6 +30743,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6877-imp-iic-wrap.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6877-infracfg.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-clock.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-infracfg.yaml
+F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mdpsys.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
 F:	drivers/clk/mediatek/clk-mt6763-mm.c
