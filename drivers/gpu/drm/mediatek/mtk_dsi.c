@@ -256,6 +256,7 @@ struct mtk_dsi_driver_data {
 	const u32 reg_vm_cmd_off;
 	const u32 reg_shadow_dbg_off;
 	bool has_shadow_ctl;
+	bool power_before_connect;
 	bool shadow_bypass_only;
 	bool wait_fifo_full;
 	bool has_size_ctl;
@@ -1568,18 +1569,39 @@ static const struct drm_bridge_funcs mtk_dsi_bridge_funcs = {
 	.mode_set = mtk_dsi_bridge_mode_set,
 };
 
+/* MT6878 needs the DSI clocks running when the display muxes are restored. */
+int mtk_dsi_ddp_clk_enable(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (dsi->driver_data->power_before_connect)
+		return mtk_dsi_poweron(dsi);
+
+	return 0;
+}
+
+void mtk_dsi_ddp_clk_disable(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (dsi->driver_data->power_before_connect)
+		mtk_dsi_poweroff(dsi);
+}
+
 void mtk_dsi_ddp_start(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	mtk_dsi_poweron(dsi);
+	if (!dsi->driver_data->power_before_connect)
+		mtk_dsi_poweron(dsi);
 }
 
 void mtk_dsi_ddp_stop(struct device *dev)
 {
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
-	mtk_dsi_poweroff(dsi);
+	if (!dsi->driver_data->power_before_connect)
+		mtk_dsi_poweroff(dsi);
 }
 
 static const struct drm_encoder_funcs mtk_dsi_encoder_funcs = {
@@ -2126,6 +2148,7 @@ static const struct mtk_dsi_driver_data mt6877_dsi_driver_data = {
 };
 
 static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
+	.power_before_connect = true,
 	.max_lane_rate_kbps = 2000000,
 	.skip_hstx_ckl_wc = true,
 	.ignore_no_eot = true,
