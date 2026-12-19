@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/mediatek/mediatek,mt6878-disp-c3d.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 display image processing blocks
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The MT6878 display pipeline contains separate blocks for resizing
+  (RSZ), sharpening (TDSHP) and three-dimensional color correction (C3D).
+  Each block has its own register space and functional clock.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6878-disp-c3d
+      - mediatek,mt6878-disp-rsz
+      - mediatek,mt6878-disp-tdshp
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  mediatek,gce-client-reg:
+    description: GCE phandle, subsystem ID, register offset and size
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - power-domains
+  - clocks
+
+additionalProperties: false
