@@ -25,6 +25,7 @@
 #define MT8183_MUTEX0_SOF0			0x2c
 
 #define DISP_REG_MUTEX_EN(n)			(0x20 + 0x20 * (n))
+#define DISP_REG_MUTEX_CFG			0x08
 #define DISP_REG_MUTEX(n)			(0x24 + 0x20 * (n))
 #define DISP_REG_MUTEX_RST(n)			(0x28 + 0x20 * (n))
 /*
@@ -395,6 +396,7 @@ struct mtk_mutex_data {
 	const u16 mutex_sof_reg;
 	const bool no_clk;
 	const bool reset_on_prepare;
+	const bool pulse_enable;
 };
 
 struct mtk_mutex_ctx {
@@ -503,7 +505,15 @@ static const u8 mt6877_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_DSI0] = 14,
 };
 
+static const u32 mt6878_mutex_mod_output[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_DSI0] = BIT(25),
+	[DDP_COMPONENT_DSI1] = BIT(26),
+};
+
 static const u8 mt6878_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+	[DDP_COMPONENT_C3D0] = 8,
+	[DDP_COMPONENT_RSZ0] = 6,
+	[DDP_COMPONENT_TDSHP0] = 7,
 	[DDP_COMPONENT_OVL_2L0] = 0,
 	[DDP_COMPONENT_OVL_2L1] = 1,
 	[DDP_COMPONENT_OVL_2L2] = 2,
@@ -945,9 +955,12 @@ static const struct mtk_mutex_data mt6877_mutex_driver_data = {
 
 static const struct mtk_mutex_data mt6878_mutex_driver_data = {
 	.mutex_mod = mt6878_mutex_mod,
+	.mutex_mod_output = mt6878_mutex_mod_output,
 	.mutex_sof = mt6789_mutex_sof,
 	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
 	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
+	.reset_on_prepare = true,
+	.pulse_enable = true,
 };
 
 static const struct mtk_mutex_data mt8183_mutex_driver_data = {
@@ -1223,6 +1236,13 @@ int mtk_mutex_enable_by_cmdq(struct mtk_mutex *mutex, void *pkt)
 		return -ENODEV;
 	}
 
+	if (mtx->data->pulse_enable) {
+		mtx->cmdq_reg.pkt_write(cmdq_pkt, mtx->cmdq_reg.subsys,
+					 mtx->addr + DISP_REG_MUTEX_CFG,
+					 mtx->addr + DISP_REG_MUTEX_CFG, 0);
+		mtx->cmdq_reg.pkt_write(cmdq_pkt, mtx->cmdq_reg.subsys,
+					 en_addr, en_addr, 0);
+	}
 	mtx->cmdq_reg.pkt_write(cmdq_pkt, mtx->cmdq_reg.subsys, en_addr, en_addr, 1);
 
 	return 0;
