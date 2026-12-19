@@ -58,6 +58,10 @@ properties:
   iommus:
     maxItems: 1
 
+  mediatek,smi:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SMI sub-common supplying command fetches from memory.
+
   power-domains:
     maxItems: 1
 
@@ -93,6 +97,7 @@ allOf:
         - power-domains
     else:
       properties:
+        mediatek,smi: false
         clocks:
           minItems: 1
           items:
