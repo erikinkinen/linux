@@ -1377,17 +1377,16 @@ static int mtk_drm_of_ddp_path_build(struct device *dev, struct device_node *nod
 }
 
 /*
- * The CRTCs silently fall back to CPU register writes when the GCE mailbox of
- * the mmsys is not available yet, which leaves command mode panels without
- * frame updates. Wait for the mailbox controller to be bound instead.
+ * Wait for the GCE mailbox used by the CRTC. Otherwise a command-mode
+ * panel can fall back to CPU register writes and miss frame updates.
  */
-static int mtk_drm_wait_for_mbox(struct device_node *mmsys_np)
+static int mtk_drm_wait_for_mbox(struct device_node *client_np)
 {
 	struct device_node *mbox_np;
 	struct platform_device *mbox_pdev;
 	bool bound;
 
-	mbox_np = of_parse_phandle(mmsys_np, "mboxes", 0);
+	mbox_np = of_parse_phandle(client_np, "mboxes", 0);
 	if (!mbox_np)
 		return 0;
 
@@ -1418,10 +1417,6 @@ static int mtk_drm_probe(struct platform_device *pdev)
 	private = devm_kzalloc_obj(dev, *private);
 	if (!private)
 		return -ENOMEM;
-
-	ret = mtk_drm_wait_for_mbox(phandle);
-	if (ret)
-		return ret;
 
 	private->mmsys_dev = dev->parent;
 	if (!private->mmsys_dev) {
@@ -1549,6 +1544,13 @@ static int mtk_drm_probe(struct platform_device *pdev)
 		ret = -ENODEV;
 		goto err_node;
 	}
+
+	if (of_property_present(private->mutex_node, "mboxes"))
+		ret = mtk_drm_wait_for_mbox(private->mutex_node);
+	else
+		ret = mtk_drm_wait_for_mbox(phandle);
+	if (ret)
+		goto err_node;
 
 	pm_runtime_enable(dev);
 
