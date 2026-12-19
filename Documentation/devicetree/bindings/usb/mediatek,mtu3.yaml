@@ -23,6 +23,7 @@ properties:
       - enum:
           - mediatek,mt2712-mtu3
           - mediatek,mt6595-mtu3
+          - mediatek,mt6878-mtu3
           - mediatek,mt8173-mtu3
           - mediatek,mt8183-mtu3
           - mediatek,mt8186-mtu3
@@ -64,23 +65,11 @@ properties:
 
   clocks:
     minItems: 1
-    items:
-      - description: Controller clock used by normal mode
-      - description: Reference clock used by low power mode etc
-      - description: Mcu bus clock for register access
-      - description: DMA bus clock for data transfer
-      - description: DRD controller clock
-      - description: Frame count clock
+    maxItems: 6
 
   clock-names:
     minItems: 1
-    items:
-      - const: sys_ck  # required, others are optional
-      - const: ref_ck
-      - const: mcu_ck
-      - const: dma_ck
-      - const: xhci_ck
-      - const: frmcnt_ck
+    maxItems: 6
 
   phys:
     description:
@@ -248,6 +237,44 @@ required:
   - interrupts
   - clocks
   - clock-names
+
+if:
+  properties:
+    compatible:
+      contains:
+        const: mediatek,mt6878-mtu3
+then:
+  properties:
+    clocks:
+      items:
+        - description: Controller clock used by normal mode
+        - description: DRD controller clock
+        - description: Frame count clock
+    clock-names:
+      items:
+        - const: sys_ck
+        - const: xhci_ck
+        - const: frmcnt_ck
+else:
+  properties:
+    clocks:
+      minItems: 1
+      items:
+        - description: Controller clock used by normal mode
+        - description: Reference clock used by low power mode etc
+        - description: Mcu bus clock for register access
+        - description: DMA bus clock for data transfer
+        - description: DRD controller clock
+        - description: Frame count clock
+    clock-names:
+      minItems: 1
+      items:
+        - const: sys_ck
+        - const: ref_ck
+        - const: mcu_ck
+        - const: dma_ck
+        - const: xhci_ck
+        - const: frmcnt_ck
 
 additionalProperties: false
 
