@@ -9,6 +9,8 @@
 
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/dma-mapping.h>
+#include <linux/iommu.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -27,6 +29,8 @@
 #define DISP_REG_OVL_INTSTA			0x0008
 #define DISP_REG_OVL_EN				0x000c
 #define DISP_REG_OVL_RST			0x0014
+#define DISP_REG_OVL_TRIG			0x0010
+#define DISP_REG_OVL_ROI_TIMING_0		0x0740
 #define DISP_REG_OVL_FLOW_CTRL_DBG		0x0240
 #define DISP_REG_OVL_ROI_SIZE			0x0020
 #define DISP_REG_OVL_DATAPATH_CON		0x0024
@@ -34,11 +38,13 @@
 #define OVL_BGCLR_SEL_IN				BIT(2)
 #define OVL_OUTPUT_NO_RND			BIT(3)
 #define OVL_GCLAST_EN				BIT(24)
+#define OVL_HDR_GCLAST_EN			BIT(25)
 #define OVL_OUTPUT_CLAMP			BIT(26)
 #define OVL_COMPATIBLE				BIT(31)
 #define OVL_LAYER_AFBC_EN(n)				BIT(4+n)
 #define DISP_REG_OVL_ROI_BGCLR			0x0028
 #define DISP_REG_OVL_SRC_CON			0x002c
+#define OVL_FORCE_RELAY_MODE			BIT(8)
 #define DISP_REG_OVL_CON(n)			(0x0030 + 0x20 * (n))
 #define DISP_REG_OVL_SRC_SIZE(n)		(0x0038 + 0x20 * (n))
 #define DISP_REG_OVL_OFFSET(n)			(0x003c + 0x20 * (n))
@@ -51,6 +57,7 @@
 #define DISP_REG_OVL_RDMA_FIFO_CTRL(n)		(0x00d0 + 0x20 * (n))
 #define DISP_REG_OVL_RDMA_MEM_GMC_S2(n)		(0x01e0 + 0x04 * (n))
 #define DISP_REG_OVL_RDMA_GREQ_NUM		0x01f0
+#define DISP_REG_OVL_RDMA_BURST_CON1		0x01f4
 #define DISP_REG_OVL_RDMA_GREQ_URG_NUM		0x01f4
 #define DISP_REG_OVL_RDMA_ULTRA_SRC		0x01f8
 #define DISP_REG_OVL_RDMA_BUF_LOW		0x01fc
@@ -67,6 +74,8 @@
 #define OVL_CON_CLRFMT_10_BIT				(1)
 #define DISP_REG_OVL_ADDR_MT8173		0x0f40
 #define DISP_REG_OVL_ADDR(ovl, n)		((ovl)->data->addr + 0x20 * (n))
+#define DISP_REG_OVL_ADDR_MSB(n)		(0x0f4c + 0x20 * (n))
+#define OVL_ADDR_MSB				GENMASK(3, 0)
 #define DISP_REG_OVL_HDR_ADDR(ovl, n)		((ovl)->data->addr + 0x20 * (n) + 0x04)
 #define DISP_REG_OVL_HDR_PITCH(ovl, n)		((ovl)->data->addr + 0x20 * (n) + 0x08)
 
@@ -185,6 +194,7 @@ struct mtk_disp_ovl_data {
 	bool bypass_shadow;
 	bool quiesce_at_probe;
 	bool poll_reset;
+	bool config_trigger;
 	u32 datapath_mask;
 	u32 datapath_value;
 	bool supports_afbc;
@@ -192,6 +202,7 @@ struct mtk_disp_ovl_data {
 	const u32 *formats;
 	size_t num_formats;
 	bool supports_clrfmt_ext;
+	bool supports_34bit;
 	const struct mtk_ovl_rdma_qos *rdma_qos;
 };
 
@@ -318,6 +329,15 @@ void mtk_ovl_start(struct device *dev)
 		reg |= ovl->data->datapath_value;
 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
 	}
+	if (ovl->data->config_trigger) {
+		u32 reg = readl(ovl->regs + DISP_REG_OVL_RDMA_BURST_CON1);
+
+		writel_relaxed(reg | BIT(28),
+			       ovl->regs + DISP_REG_OVL_RDMA_BURST_CON1);
+		reg = readl(ovl->regs + DISP_REG_OVL_SRC_CON);
+		writel_relaxed(reg | OVL_FORCE_RELAY_MODE,
+			       ovl->regs + DISP_REG_OVL_SRC_CON);
+	}
 	writel_relaxed(BIT(0) | (ovl->data->bypass_shadow ? OVL_BYPASS_SHADOW : 0),
 		       ovl->regs + DISP_REG_OVL_EN);
 }
@@ -377,6 +397,12 @@ void mtk_ovl_config(struct device *dev, unsigned int w,
 	 */
 	mtk_ddp_write_relaxed(cmdq_pkt, OVL_COLOR_ALPHA, &ovl->cmdq_reg,
 			      ovl->regs, DISP_REG_OVL_ROI_BGCLR);
+	if (ovl->data->config_trigger) {
+		mtk_ddp_write_mask(cmdq_pkt, BIT(12), &ovl->cmdq_reg, ovl->regs,
+				   DISP_REG_OVL_TRIG, BIT(12));
+		mtk_ddp_write(cmdq_pkt, h * 9 / 10, &ovl->cmdq_reg, ovl->regs,
+			      DISP_REG_OVL_ROI_TIMING_0);
+	}
 
 	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
 	mtk_ddp_write(cmdq_pkt, 0x0, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
@@ -591,7 +617,7 @@ void mtk_ovl_layer_config(struct device *dev, unsigned int idx,
 {
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
 	struct mtk_plane_pending_state *pending = &state->pending;
-	unsigned int addr = pending->addr;
+	dma_addr_t addr = pending->addr;
 	unsigned int pitch_lsb = pending->pitch & GENMASK(15, 0);
 	unsigned int fmt = pending->format;
 	unsigned int rotation = pending->rotation;
@@ -657,8 +683,15 @@ void mtk_ovl_layer_config(struct device *dev, unsigned int idx,
 			      DISP_REG_OVL_SRC_SIZE(idx));
 	mtk_ddp_write_relaxed(cmdq_pkt, offset, &ovl->cmdq_reg, ovl->regs,
 			      DISP_REG_OVL_OFFSET(idx));
-	mtk_ddp_write_relaxed(cmdq_pkt, addr, &ovl->cmdq_reg, ovl->regs,
+	mtk_ddp_write_relaxed(cmdq_pkt, lower_32_bits(addr), &ovl->cmdq_reg, ovl->regs,
 			      DISP_REG_OVL_ADDR(ovl, idx));
+	if (ovl->data->supports_34bit) {
+		/* Clear firmware's high address bits even for a low DMA address. */
+		mtk_ddp_write_mask(cmdq_pkt, upper_32_bits(addr), &ovl->cmdq_reg,
+				   ovl->regs, DISP_REG_OVL_ADDR_MSB(idx), OVL_ADDR_MSB);
+		mtk_ddp_write_relaxed(cmdq_pkt, pending->pitch >> 16, &ovl->cmdq_reg,
+				      ovl->regs, DISP_REG_OVL_PITCH_MSB(idx));
+	}
 
 	if (ovl->data->supports_afbc)
 		mtk_ovl_afbc_layer_config(ovl, idx, pending, cmdq_pkt);
@@ -735,17 +768,18 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 #endif
 
 	priv->data = of_device_get_match_data(dev);
+	if (priv->data->supports_34bit && of_property_present(dev->of_node, "iommus")) {
+		if (!device_iommu_mapped(dev))
+			return -EPROBE_DEFER;
+
+		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to set overlay DMA mask\n");
+	}
 	platform_set_drvdata(pdev, priv);
 
-	/*
-	 * MT6877 has no upstream IOMMU, so the SMI larb that feeds this OVL is
-	 * not powered via the usual iommu-created device link. Create the PM
-	 * link here from the optional "mediatek,larb" phandle so the larb (and
-	 * its SMI common) are resumed and clocked whenever the OVL is powered.
-	 * Harmless on SoCs whose larb is additionally linked via the IOMMU.
-	 */
-	larb_node = of_device_is_compatible(dev->of_node, "mediatek,mt6877-disp-ovl") ?
-		of_parse_phandle(dev->of_node, "mediatek,larb", 0) : NULL;
+	/* Direct scanout needs the same SMI power link as translated DMA. */
+	larb_node = of_parse_phandle(dev->of_node, "mediatek,larb", 0);
 	if (larb_node) {
 		struct platform_device *larb_pdev = of_find_device_by_node(larb_node);
 
@@ -953,7 +987,16 @@ static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
 	.gmc_bits = 10,
 	.layer_nr = 2,
 	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
 	.bypass_shadow = true,
+	.config_trigger = true,
+	.supports_34bit = true,
+	.supports_clrfmt_ext = true,
+	.datapath_mask = OVL_GCLAST_EN | OVL_HDR_GCLAST_EN |
+			 OVL_OUTPUT_CLAMP,
+	.datapath_value = OVL_GCLAST_EN | OVL_HDR_GCLAST_EN |
+			  OVL_OUTPUT_CLAMP,
+	.rdma_qos = &mt6877_ovl_rdma_qos,
 	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
 		       BIT(DRM_MODE_BLEND_COVERAGE) |
 		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
