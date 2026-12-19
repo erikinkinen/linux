@@ -1005,13 +1005,13 @@ config REGULATOR_MT6363
 	  through regulator interface.
 
 config REGULATOR_MT6369_VUSB
-	tristate "MT6369 VUSB regulator"
+	tristate "MT6369 VUSB and VTP regulators"
 	depends on MFD_MTK_SPMI_PMIC
 	help
-	  Say Y here to control the VUSB supply on the MediaTek MT6369
-	  power management chip. The driver uses the parent PMIC register
-	  map to enable the rail and select the voltage requested by the
-	  USB controller.
+	  Say Y here to control the VUSB and VTP supplies on the MediaTek
+	  MT6369 power management chip. The driver uses the parent PMIC
+	  register map to enable the USB and touchscreen rails and select
+	  the voltage requested by each consumer.
 
 config REGULATOR_MT6370
 	tristate "MT6370 SubPMIC Regulator"
