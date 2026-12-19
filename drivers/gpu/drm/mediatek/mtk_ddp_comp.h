@@ -24,6 +24,7 @@ struct drm_crtc_state;
 enum mtk_ddp_comp_type {
 	MTK_DISP_AAL,
 	MTK_DISP_BLS,
+	MTK_DISP_C3D,
 	MTK_DISP_CCORR,
 	MTK_DISP_COLOR,
 	MTK_DISP_DITHER,
@@ -38,6 +39,8 @@ enum mtk_ddp_comp_type {
 	MTK_DISP_POSTMASK,
 	MTK_DISP_PWM,
 	MTK_DISP_RDMA,
+	MTK_DISP_RSZ,
+	MTK_DISP_TDSHP,
 	MTK_DISP_UFOE,
 	MTK_DISP_WDMA,
 	MTK_DPI,

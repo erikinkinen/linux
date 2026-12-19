@@ -158,6 +158,7 @@ static const struct mtk_disp_color_data mt6789_color_driver_data = {
 };
 
 static const struct of_device_id mtk_disp_color_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6878-disp-color", .data = &mt6789_color_driver_data },
 	{ .compatible = "mediatek,mt6877-disp-color",
 	  .data = &mt6789_color_driver_data },
 	{ .compatible = "mediatek,mt6789-disp-color",

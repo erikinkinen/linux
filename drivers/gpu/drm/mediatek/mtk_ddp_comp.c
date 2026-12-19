@@ -31,6 +31,9 @@
 #define DITHER_ENGINE_EN			BIT(1)
 #define DISP_DITHERING				BIT(2)
 #define DISP_REG_DITHER_SIZE			0x0030
+#define DISP_REG_DITHER_SHADOW_CTRL		0x0100
+#define DITHER_BYPASS_SHADOW			BIT(0)
+#define DISP_REG_DITHER(n)			(0x0100 + 4 * (n))
 #define DISP_REG_DITHER_5			0x0114
 #define DISP_REG_DITHER_7			0x011c
 #define DISP_REG_DITHER_15			0x013c
@@ -81,7 +84,43 @@
 #define POSTMASK_EN					BIT(0)
 #define DISP_REG_POSTMASK_CFG			0x0020
 #define POSTMASK_RELAY_MODE				BIT(0)
+#define DISP_REG_POSTMASK_SHADOW_CTRL		0x0024
+#define POSTMASK_BYPASS_SHADOW			BIT(1)
 #define DISP_REG_POSTMASK_SIZE			0x0030
+
+#define DISP_REG_C3D_EN				0x0000
+#define DISP_REG_C3D_CFG			0x0004
+#define C3D_RELAY_MODE				BIT(0)
+#define C3D_ENGINE_EN				BIT(1)
+#define DISP_REG_C3D_SIZE			0x0024
+#define DISP_REG_C3D_SHADOW_CTL			0x0030
+#define C3D_BYPASS_SHADOW			BIT(0)
+#define DISP_REG_C3D_R2Y_09			0x00c0
+#define DISP_REG_C3D_Y2R_09			0x00e8
+
+#define DISP_REG_RSZ_ENABLE			0x0000
+#define DISP_REG_RSZ_CONTROL_1			0x0004
+#define RSZ_HOR_EN				BIT(0)
+#define RSZ_VER_EN				BIT(1)
+#define DISP_REG_RSZ_CONTROL_2			0x0008
+#define DISP_REG_RSZ_INPUT_IMAGE		0x0010
+#define DISP_REG_RSZ_OUTPUT_IMAGE		0x0014
+#define DISP_REG_RSZ_HORIZONTAL_COEFF_STEP	0x0018
+#define DISP_REG_RSZ_VERTICAL_COEFF_STEP	0x001c
+#define RSZ_UNIT_STEP				BIT(15)
+
+#define DISP_REG_RSZ_SHADOW_CTRL		0x00f0
+#define RSZ_BYPASS_SHADOW			BIT(0)
+
+#define DISP_REG_TDSHP_SHADOW_CTRL		0x0724
+#define TDSHP_BYPASS_SHADOW			BIT(0)
+#define DISP_REG_TDSHP_CTRL			0x0100
+#define DISP_TDSHP_CTRL_EN			BIT(0)
+#define DISP_REG_TDSHP_CFG			0x0110
+#define DISP_TDSHP_RELAY_MODE			BIT(0)
+#define DISP_REG_TDSHP_INPUT_SIZE		0x0120
+#define DISP_REG_TDSHP_OUTPUT_OFFSET		0x0124
+#define DISP_REG_TDSHP_OUTPUT_SIZE		0x0128
 
 #define DISP_REG_UFO_START			0x0000
 #define UFO_BYPASS				BIT(2)
@@ -124,6 +163,11 @@ static const struct mtk_disp_dsc_data mt6878_dsc_data = {
 };
 
 static const struct of_device_id mtk_disp_generic_driver_dt_match[] = {
+	{ .compatible = "mediatek,mt6878-disp-rsz" },
+	{ .compatible = "mediatek,mt6878-disp-tdshp" },
+	{ .compatible = "mediatek,mt6878-disp-c3d" },
+	{ .compatible = "mediatek,mt6878-disp-postmask" },
+	{ .compatible = "mediatek,mt6878-disp-dither" },
 	{ .compatible = "mediatek,mt6877-disp-dither" },
 	{ .compatible = "mediatek,mt6877-disp-dsc" },
 	{ .compatible = "mediatek,mt6878-disp-dsc" },
@@ -235,8 +279,28 @@ static void mtk_dither_config(struct device *dev, unsigned int w,
 			      unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+	bool mt6878 = of_device_is_compatible(dev->of_node, "mediatek,mt6878-disp-dither");
+	unsigned int i;
 
+	if (mt6878)
+		mtk_ddp_write_mask(cmdq_pkt, DITHER_BYPASS_SHADOW, &priv->cmdq_reg,
+				   priv->regs, DISP_REG_DITHER_SHADOW_CTRL,
+				   DITHER_BYPASS_SHADOW);
 	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs, DISP_REG_DITHER_SIZE);
+	if (mt6878 && (bpc == 8 || bpc == 10)) {
+		static const u32 dither[15] = { [6] = 0x3002, [12] = 0x11 };
+
+		for (i = 5; i < ARRAY_SIZE(dither); i++)
+			mtk_ddp_write(cmdq_pkt, dither[i], &priv->cmdq_reg,
+				      priv->regs, DISP_REG_DITHER(i));
+		mtk_ddp_write(cmdq_pkt, bpc == 10 ? 0x20200001 : 0x40400001,
+			      &priv->cmdq_reg, priv->regs, DISP_REG_DITHER_15);
+		mtk_ddp_write(cmdq_pkt, bpc == 10 ? 0x20202020 : 0x40404040,
+			      &priv->cmdq_reg, priv->regs, DISP_REG_DITHER_16);
+		mtk_ddp_write(cmdq_pkt, DITHER_ENGINE_EN, &priv->cmdq_reg,
+			      priv->regs, DISP_REG_DITHER_CFG);
+		return;
+	}
 	mtk_ddp_write(cmdq_pkt, DITHER_RELAY_MODE, &priv->cmdq_reg, priv->regs,
 		      DISP_REG_DITHER_CFG);
 	mtk_dither_set_common(priv->regs, &priv->cmdq_reg, bpc, priv->pipe_bpc,
@@ -417,6 +481,107 @@ static void mtk_dsc_stop(struct device *dev)
 		writel_relaxed(0x0, priv->regs + DISP_REG_DSC_CON);
 }
 
+static void mtk_rsz_config(struct device *dev, unsigned int w,
+			   unsigned int h, unsigned int vrefresh,
+			   unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+	u32 size = h << 16 | w;
+
+	/* Keep RSZ in the MT6878 pixel path at unity scale. */
+	mtk_ddp_write_mask(cmdq_pkt, RSZ_BYPASS_SHADOW, &priv->cmdq_reg,
+			   priv->regs, DISP_REG_RSZ_SHADOW_CTRL,
+			   RSZ_BYPASS_SHADOW);
+	mtk_ddp_write(cmdq_pkt, RSZ_HOR_EN | RSZ_VER_EN, &priv->cmdq_reg,
+		      priv->regs, DISP_REG_RSZ_CONTROL_1);
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs, DISP_REG_RSZ_CONTROL_2);
+	mtk_ddp_write(cmdq_pkt, size, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_INPUT_IMAGE);
+	mtk_ddp_write(cmdq_pkt, size, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_OUTPUT_IMAGE);
+	mtk_ddp_write(cmdq_pkt, RSZ_UNIT_STEP, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_HORIZONTAL_COEFF_STEP);
+	mtk_ddp_write(cmdq_pkt, RSZ_UNIT_STEP, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_RSZ_VERTICAL_COEFF_STEP);
+}
+
+static void mtk_rsz_start(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(1, priv->regs + DISP_REG_RSZ_ENABLE);
+}
+
+static void mtk_rsz_stop(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(0, priv->regs + DISP_REG_RSZ_ENABLE);
+}
+
+static void mtk_tdshp_config(struct device *dev, unsigned int w,
+			     unsigned int h, unsigned int vrefresh,
+			     unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	mtk_ddp_write_mask(cmdq_pkt, TDSHP_BYPASS_SHADOW, &priv->cmdq_reg,
+			   priv->regs, DISP_REG_TDSHP_SHADOW_CTRL,
+			   TDSHP_BYPASS_SHADOW);
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_INPUT_SIZE);
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_OUTPUT_SIZE);
+	mtk_ddp_write(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+		      DISP_REG_TDSHP_OUTPUT_OFFSET);
+	mtk_ddp_write(cmdq_pkt, DISP_TDSHP_RELAY_MODE, &priv->cmdq_reg,
+		      priv->regs, DISP_REG_TDSHP_CFG);
+}
+
+static void mtk_tdshp_start(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(DISP_TDSHP_CTRL_EN, priv->regs + DISP_REG_TDSHP_CTRL);
+}
+
+static void mtk_tdshp_stop(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(0, priv->regs + DISP_REG_TDSHP_CTRL);
+}
+
+static void mtk_c3d_config(struct device *dev, unsigned int w, unsigned int h,
+			   unsigned int vrefresh, unsigned int bpc,
+			   struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	mtk_ddp_write_mask(cmdq_pkt, C3D_BYPASS_SHADOW, &priv->cmdq_reg, priv->regs,
+			   DISP_REG_C3D_SHADOW_CTL, C3D_BYPASS_SHADOW);
+	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs, DISP_REG_C3D_SIZE);
+	mtk_ddp_write_mask(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs, DISP_REG_C3D_R2Y_09, BIT(0));
+	mtk_ddp_write_mask(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs, DISP_REG_C3D_Y2R_09, BIT(0));
+}
+
+static void mtk_c3d_start(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+	u32 cfg = C3D_ENGINE_EN | C3D_RELAY_MODE;
+
+	/* Pass through RGB until a 3D colour lookup table is available. */
+	writel(1, priv->regs + DISP_REG_C3D_EN);
+	mtk_ddp_write_mask(NULL, cfg, &priv->cmdq_reg, priv->regs, DISP_REG_C3D_CFG, cfg);
+}
+
+static void mtk_c3d_stop(struct device *dev)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	writel(0, priv->regs + DISP_REG_C3D_EN);
+}
+
 static void mtk_od_config(struct device *dev, unsigned int w,
 			  unsigned int h, unsigned int vrefresh,
 			  unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
@@ -441,6 +606,10 @@ static void mtk_postmask_config(struct device *dev, unsigned int w,
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
 
+	if (of_device_is_compatible(dev->of_node, "mediatek,mt6878-disp-postmask"))
+		mtk_ddp_write_mask(cmdq_pkt, POSTMASK_BYPASS_SHADOW, &priv->cmdq_reg,
+				   priv->regs, DISP_REG_POSTMASK_SHADOW_CTRL,
+				   POSTMASK_BYPASS_SHADOW);
 	mtk_ddp_write(cmdq_pkt, w << 16 | h, &priv->cmdq_reg, priv->regs,
 		      DISP_REG_POSTMASK_SIZE);
 	mtk_ddp_write(cmdq_pkt, POSTMASK_RELAY_MODE, &priv->cmdq_reg,
@@ -593,6 +762,30 @@ static const struct mtk_ddp_comp_funcs ddp_postmask = {
 	.stop = mtk_postmask_stop,
 };
 
+static const struct mtk_ddp_comp_funcs ddp_c3d = {
+	.clk_enable = mtk_ddp_clk_enable,
+	.clk_disable = mtk_ddp_clk_disable,
+	.config = mtk_c3d_config,
+	.start = mtk_c3d_start,
+	.stop = mtk_c3d_stop,
+};
+
+static const struct mtk_ddp_comp_funcs ddp_rsz = {
+	.clk_enable = mtk_ddp_clk_enable,
+	.clk_disable = mtk_ddp_clk_disable,
+	.config = mtk_rsz_config,
+	.start = mtk_rsz_start,
+	.stop = mtk_rsz_stop,
+};
+
+static const struct mtk_ddp_comp_funcs ddp_tdshp = {
+	.clk_enable = mtk_ddp_clk_enable,
+	.clk_disable = mtk_ddp_clk_disable,
+	.config = mtk_tdshp_config,
+	.start = mtk_tdshp_start,
+	.stop = mtk_tdshp_stop,
+};
+
 static const struct mtk_ddp_comp_funcs ddp_rdma = {
 	.clk_enable = mtk_rdma_clk_enable,
 	.clk_disable = mtk_rdma_clk_disable,
@@ -643,6 +836,7 @@ static const struct mtk_ddp_comp_funcs ddp_ovl_adaptor = {
 static const char * const mtk_ddp_comp_stem[MTK_DDP_COMP_TYPE_MAX] = {
 	[MTK_DISP_AAL] = "aal",
 	[MTK_DISP_BLS] = "bls",
+	[MTK_DISP_C3D] = "c3d",
 	[MTK_DISP_CCORR] = "ccorr",
 	[MTK_DISP_COLOR] = "color",
 	[MTK_DISP_DITHER] = "dither",
@@ -657,6 +851,8 @@ static const char * const mtk_ddp_comp_stem[MTK_DDP_COMP_TYPE_MAX] = {
 	[MTK_DISP_POSTMASK] = "postmask",
 	[MTK_DISP_PWM] = "pwm",
 	[MTK_DISP_RDMA] = "rdma",
+	[MTK_DISP_RSZ] = "rsz",
+	[MTK_DISP_TDSHP] = "tdshp",
 	[MTK_DISP_UFOE] = "ufoe",
 	[MTK_DISP_WDMA] = "wdma",
 	[MTK_DP_INTF] = "dp-intf",
@@ -674,6 +870,7 @@ static const struct mtk_ddp_comp_match mtk_ddp_matches[DDP_COMPONENT_DRM_ID_MAX]
 	[DDP_COMPONENT_AAL0]		= { MTK_DISP_AAL,		0, &ddp_aal },
 	[DDP_COMPONENT_AAL1]		= { MTK_DISP_AAL,		1, &ddp_aal },
 	[DDP_COMPONENT_BLS]		= { MTK_DISP_BLS,		0, NULL },
+	[DDP_COMPONENT_C3D0]		= { MTK_DISP_C3D,		0, &ddp_c3d },
 	[DDP_COMPONENT_CCORR]		= { MTK_DISP_CCORR,		0, &ddp_ccorr },
 	[DDP_COMPONENT_CCORR1]		= { MTK_DISP_CCORR,		1, &ddp_ccorr_relay },
 	[DDP_COMPONENT_COLOR0]		= { MTK_DISP_COLOR,		0, &ddp_color },
@@ -704,6 +901,8 @@ static const struct mtk_ddp_comp_match mtk_ddp_matches[DDP_COMPONENT_DRM_ID_MAX]
 	[DDP_COMPONENT_OVL_2L0]		= { MTK_DISP_OVL_2L,		0, &ddp_ovl },
 	[DDP_COMPONENT_OVL_2L1]		= { MTK_DISP_OVL_2L,		1, &ddp_ovl },
 	[DDP_COMPONENT_OVL_2L2]		= { MTK_DISP_OVL_2L,		2, &ddp_ovl },
+	[DDP_COMPONENT_RSZ0]		= { MTK_DISP_RSZ,		0, &ddp_rsz },
+	[DDP_COMPONENT_TDSHP0]	= { MTK_DISP_TDSHP,		0, &ddp_tdshp },
 	[DDP_COMPONENT_POSTMASK0]	= { MTK_DISP_POSTMASK,		0, &ddp_postmask },
 	[DDP_COMPONENT_PWM0]		= { MTK_DISP_PWM,		0, NULL },
 	[DDP_COMPONENT_PWM1]		= { MTK_DISP_PWM,		1, NULL },
@@ -960,6 +1159,7 @@ static int mtk_disp_generic_probe(struct platform_device *pdev)
 		priv->dsc_data = &mt6877_dsc_data;
 	else if (of_device_is_compatible(dev->of_node, "mediatek,mt6878-disp-dsc"))
 		priv->dsc_data = &mt6878_dsc_data;
+	priv->pipe_bpc = MTK_MAX_BPC;
 
 	priv->clk = devm_clk_get(dev, NULL);
 	if (IS_ERR(priv->clk))
