@@ -785,6 +785,29 @@ static int cmdq_get_clocks(struct device *dev, struct cmdq *cmdq)
 	return 0;
 }
 
+static int cmdq_link_smi(struct device *dev)
+{
+	struct device_node *np;
+	struct device *smi;
+	struct device_link *link;
+
+	np = of_parse_phandle(dev->of_node, "mediatek,smi", 0);
+	if (!np)
+		return 0;
+
+	smi = bus_find_device_by_of_node(&platform_bus_type, np);
+	of_node_put(np);
+	if (!smi)
+		return -EPROBE_DEFER;
+
+	link = device_link_add(dev, smi, DL_FLAG_PM_RUNTIME | DL_FLAG_AUTOREMOVE_CONSUMER);
+	put_device(smi);
+	if (!link)
+		return -EINVAL;
+
+	return 0;
+}
+
 static int cmdq_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -811,6 +834,10 @@ static int cmdq_probe(struct platform_device *pdev)
 	if (of_device_is_compatible(dev->of_node, "mediatek,mt6878-gce") &&
 	    !device_iommu_mapped(dev))
 		return -EPROBE_DEFER;
+
+	err = cmdq_link_smi(dev);
+	if (err)
+		return dev_err_probe(dev, err, "Failed to link SMI supplier\n");
 
 	cmdq->irq_mask = GENMASK(cmdq->pdata->thread_nr - 1, 0);
 
