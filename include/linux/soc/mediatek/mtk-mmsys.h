@@ -88,6 +88,9 @@ enum mtk_ddp_comp_id {
 	DDP_COMPONENT_ID_MAX,
 };
 
+void mtk_mmsys_ddp_connect_by_cmdq(struct device *dev, enum mtk_ddp_comp_id cur,
+				   enum mtk_ddp_comp_id next, struct cmdq_pkt *pkt);
+
 void mtk_mmsys_ddp_connect(struct device *dev,
 			   enum mtk_ddp_comp_id cur,
 			   enum mtk_ddp_comp_id next);

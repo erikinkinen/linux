@@ -225,23 +225,38 @@ static void mtk_mmsys_update_bits(struct mtk_mmsys *mmsys, u32 offset, u32 mask,
 	writel_relaxed(tmp, mmsys->regs + offset);
 }
 
-void mtk_mmsys_ddp_connect(struct device *dev,
-			   enum mtk_ddp_comp_id cur,
-			   enum mtk_ddp_comp_id next)
+/**
+ * mtk_mmsys_ddp_connect_by_cmdq - route one display component to another
+ * @dev: powered MMSYS device
+ * @cur: source component
+ * @next: destination component
+ * @pkt: caller-owned command packet or NULL for immediate writes
+ *
+ * The caller submits the packet after adding the pipeline configuration.
+ */
+void mtk_mmsys_ddp_connect_by_cmdq(struct device *dev, enum mtk_ddp_comp_id cur,
+				   enum mtk_ddp_comp_id next, struct cmdq_pkt *pkt)
 {
 	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
 	const struct mtk_mmsys_routes *routes = mmsys->data->routes;
 	int i;
 
 	for (i = 0; i < mmsys->data->num_routes; i++)
-		if (cur == routes[i].from_comp && next == routes[i].to_comp) {
+		if (cur == routes[i].from_comp && next == routes[i].to_comp)
 			mtk_mmsys_update_bits(mmsys, routes[i].addr, routes[i].mask,
-					      routes[i].val, NULL);
-		}
+					      routes[i].val, pkt);
 
 	if (mmsys->data->vsync_len)
 		mtk_mmsys_update_bits(mmsys, MT8188_VDO1_MIXER_VSYNC_LEN, GENMASK(31, 0),
-				      mmsys->data->vsync_len, NULL);
+				      mmsys->data->vsync_len, pkt);
+}
+EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_connect_by_cmdq);
+
+void mtk_mmsys_ddp_connect(struct device *dev,
+			   enum mtk_ddp_comp_id cur,
+			   enum mtk_ddp_comp_id next)
+{
+	mtk_mmsys_ddp_connect_by_cmdq(dev, cur, next, NULL);
 }
 EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_connect);
 
