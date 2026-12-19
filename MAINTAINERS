@@ -30769,6 +30769,7 @@ F:	drivers/clk/mediatek/clk-mt6877-topckgen.c
 F:	drivers/clk/mediatek/clk-mt6878-apmixedsys.c
 F:	drivers/clk/mediatek/clk-mt6878-infracfg.c
 F:	drivers/clk/mediatek/clk-mt6878-mm.c
+F:	drivers/clk/mediatek/clk-mt6878-mminfra.c
 F:	drivers/clk/mediatek/clk-mt6878-pericfg.c
 F:	drivers/clk/mediatek/clk-mt6878-top.c
 F:	drivers/clk/mediatek/clk-mt6878-vlp.c
