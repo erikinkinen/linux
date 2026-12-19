@@ -501,8 +501,11 @@ static int cmdq_suspend(struct device *dev)
 static int cmdq_resume(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
+	int ret;
 
-	WARN_ON(pm_runtime_force_resume(dev));
+	ret = pm_runtime_force_resume(dev);
+	if (ret)
+		return ret;
 	cmdq->suspended = false;
 
 	return 0;
