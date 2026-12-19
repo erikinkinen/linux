@@ -24,6 +24,7 @@ properties:
       - enum:
           - mediatek,mt6789-disp-ccorr
           - mediatek,mt6877-disp-ccorr
+          - mediatek,mt6878-disp-ccorr
           - mediatek,mt8183-disp-ccorr
           - mediatek,mt8192-disp-ccorr
       - items:

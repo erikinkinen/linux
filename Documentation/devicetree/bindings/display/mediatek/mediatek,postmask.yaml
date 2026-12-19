@@ -24,6 +24,7 @@ properties:
       - enum:
           - mediatek,mt6789-disp-postmask
           - mediatek,mt6877-disp-postmask
+          - mediatek,mt6878-disp-postmask
           - mediatek,mt8192-disp-postmask
       - items:
           - enum:
