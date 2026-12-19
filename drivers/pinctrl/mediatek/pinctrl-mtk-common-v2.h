@@ -248,6 +248,7 @@ struct mtk_pin_soc {
 	u8				gpio_m;
 	bool				ies_present;
 	const char * const		*base_names;
+	const char * const		*legacy_base_names;
 	unsigned int			nbase_names;
 	const unsigned int		*pull_type;
 	const struct mtk_pin_rsel	*pin_rsel;

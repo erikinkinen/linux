@@ -996,6 +996,7 @@ static int mtk_pctrl_build_state(struct platform_device *pdev)
 int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	const char * const *base_names;
 	struct pinctrl_pin_desc *pins;
 	struct mtk_pinctrl *hw;
 	int err, i;
@@ -1021,9 +1022,14 @@ int mtk_paris_pinctrl_probe(struct platform_device *pdev)
 	if (!hw->base)
 		return -ENOMEM;
 
+	/* Some older DTBs use a different set of names for the same banks. */
+	base_names = hw->soc->base_names;
+	if (hw->soc->legacy_base_names &&
+	    !platform_get_resource_byname(pdev, IORESOURCE_MEM, base_names[0]))
+		base_names = hw->soc->legacy_base_names;
+
 	for (i = 0; i < hw->soc->nbase_names; i++) {
-		hw->base[i] = devm_platform_ioremap_resource_byname(pdev,
-					hw->soc->base_names[i]);
+		hw->base[i] = devm_platform_ioremap_resource_byname(pdev, base_names[i]);
 		if (IS_ERR(hw->base[i]))
 			return PTR_ERR(hw->base[i]);
 	}
