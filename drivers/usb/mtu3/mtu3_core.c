@@ -394,13 +394,33 @@ void mtu3_stop(struct mtu3 *mtu)
 	mtu3_dev_power_down(mtu);
 }
 
-static void mtu3_dev_suspend(struct mtu3 *mtu)
+static void mtu3_dev_suspend(struct mtu3 *mtu, pm_message_t msg)
 {
 	if (!mtu->is_active)
 		return;
 
 	mtu3_intr_disable(mtu);
-	mtu3_dev_power_down(mtu);
+	synchronize_irq(mtu->irq);
+
+	if (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL &&
+	    mtu->ssusb->force_vbus && !PMSG_IS_AUTO(msg)) {
+		/*
+		 * Forced VBUS keeps the port active after pullup removal.
+		 * Finish the disconnect if the link IRQ did not arrive before
+		 * masking interrupts, then disable the port for IP sleep.
+		 */
+		spin_lock_bh(&mtu->lock);
+		if (mtu->connected) {
+			mtu->connected = false;
+			mtu->g.speed = USB_SPEED_UNKNOWN;
+			mtu3_gadget_disconnect(mtu);
+			pm_runtime_put_noidle(mtu->dev);
+		}
+		spin_unlock_bh(&mtu->lock);
+		mtu3_device_disable(mtu);
+	} else {
+		mtu3_dev_power_down(mtu);
+	}
 }
 
 static void mtu3_dev_resume(struct mtu3 *mtu)
@@ -1057,8 +1077,7 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
 		mtu3_dev_on_off(mtu, 0);
 
-	mtu3_dev_suspend(mtu);
-	synchronize_irq(mtu->irq);
+	mtu3_dev_suspend(mtu, msg);
 
 	return 0;
 }
