@@ -64,6 +64,8 @@
 #define REG_MMU_WR_LEN_CTRL			0x054
 #define F_MMU_WR_THROT_DIS_MASK			(BIT(5) | BIT(21))
 
+#define REG_MMU_TBW_ID				0x0a0
+
 #define REG_MMU_CTRL_REG			0x110
 #define F_MMU_SYNC_INVLDT_EN			BIT(3)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR		(2 << 4)
@@ -158,6 +160,13 @@
 #define LEGACY_MMU_CTRL			BIT(22)
 #define HYP_MMU_TYPE2			BIT(23)
 #define TLB_SYNC_EN			BIT(24)
+#define DISP_SECURE_BANK		BIT(25)
+
+/* TF-A encodes the display MMU as type 0, instance 0, secure bank 4. */
+#define MTK_MMU_DISP_BANK4		(4 << 8)
+#define MTK_MMU_BANK_INIT		0
+#define MTK_MMU_BANK_BACKUP		2
+#define MTK_MMU_BANK_RESTORE		3
 
 #define MTK_SIP_HYPMMU_TYPE2_ENABLED	0xbb00ffa4
 #define MTK_SIP_HYPMMU_TYPE2_INV	0xbb00ffa7
@@ -208,6 +217,7 @@ struct mtk_iommu_suspend_reg {
 	u32			ctrl_reg;
 	u32			vld_pa_rng;
 	u32			wr_len_ctrl;
+	u32			tbw_id;
 
 	u32			int_control[MTK_IOMMU_BANK_MAX];
 	u32			int_main_control[MTK_IOMMU_BANK_MAX];
@@ -1202,6 +1212,17 @@ static void mtk_iommu_legacy_hw_init(void __iomem *base)
 	writel_relaxed(val & ~BIT(0), base + REG_MMU_LEGACY_IDLE_CTRL);
 }
 
+static void mtk_iommu_disp_bank_op(const struct mtk_iommu_data *data, u32 op)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL, MTK_MMU_DISP_BANK4 | op,
+		      0, 0, 0, 0, 0, 0, &res);
+	if (res.a0 && (long)res.a0 != SIP_SVC_E_NOT_SUPPORTED)
+		dev_warn_ratelimited(data->dev, "Display bank operation %u failed: %ld\n",
+				     op, (long)res.a0);
+}
+
 static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int bankid)
 {
 	const struct mtk_iommu_bank_data *bankx = &data->bank[bankid];
@@ -1245,6 +1266,9 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 			    F_MMU_WR_THROT_DIS_MASK);
 		writel_relaxed(regval, bank0->base + REG_MMU_WR_LEN_CTRL);
 	}
+
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DISP_SECURE_BANK))
+		mtk_iommu_disp_bank_op(data, MTK_MMU_BANK_INIT);
 
 	/* Older MMUs keep these controls outside MISC_CTRL. */
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, LEGACY_MMU_CTRL))
@@ -1663,6 +1687,10 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 	reg->misc_ctrl = readl_relaxed(base + REG_MMU_MISC_CTRL);
 	reg->dcm_dis = readl_relaxed(base + REG_MMU_DCM_DIS);
 	reg->ctrl_reg = readl_relaxed(base + REG_MMU_CTRL_REG);
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DISP_SECURE_BANK)) {
+		reg->tbw_id = readl_relaxed(base + REG_MMU_TBW_ID);
+		mtk_iommu_disp_bank_op(data, MTK_MMU_BANK_BACKUP);
+	}
 	/* This slot is reserved in the legacy MT6763 register layout. */
 	if (!MTK_IOMMU_HAS_FLAG(data->plat_data, LEGACY_MMU_CTRL))
 		reg->vld_pa_rng = readl_relaxed(base + REG_MMU_VLD_PA_RNG);
@@ -1701,6 +1729,8 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 		return 0;
 
 	base = data->bank[i].base;
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DISP_SECURE_BANK))
+		writel_relaxed(reg->tbw_id, base + REG_MMU_TBW_ID);
 	writel_relaxed(reg->wr_len_ctrl, base + REG_MMU_WR_LEN_CTRL);
 	writel_relaxed(reg->misc_ctrl, base + REG_MMU_MISC_CTRL);
 	writel_relaxed(reg->dcm_dis, base + REG_MMU_DCM_DIS);
@@ -1719,6 +1749,9 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 		writel_relaxed(reg->ivrp_paddr[i], base + REG_MMU_IVRP_PADDR);
 		writel(m4u_dom->cfg.arm_v7s_cfg.ttbr, base + REG_MMU_PT_BASE_ADDR);
 	} while (++i < data->plat_data->banks_num);
+
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DISP_SECURE_BANK))
+		mtk_iommu_disp_bank_op(data, MTK_MMU_BANK_RESTORE);
 
 	/*
 	 * Users may allocate dma buffer before they call pm_runtime_get,
@@ -1822,7 +1855,7 @@ static const struct mtk_iommu_plat_data mt6878_disp_data = {
 	.m4u_plat = M4U_MT6878,
 	.hw_list = &m4ulist,
 	.flags = OUT_ORDER_WR_EN | IOVA_34_EN | PGTABLE_PA_35_EN |
-		 HYP_MMU_TYPE2 | TLB_SYNC_EN | MTK_IOMMU_TYPE_MM,
+		 HYP_MMU_TYPE2 | TLB_SYNC_EN | DISP_SECURE_BANK | MTK_IOMMU_TYPE_MM,
 	.inv_sel_reg = REG_MMU_INV_SEL_GEN2,
 	.banks_num = 1,
 	.banks_enable = { true },
