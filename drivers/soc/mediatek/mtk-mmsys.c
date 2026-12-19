@@ -226,6 +226,21 @@ static void mtk_mmsys_update_bits(struct mtk_mmsys *mmsys, u32 offset, u32 mask,
 }
 
 /**
+ * mtk_mmsys_ddp_prepare - prepare the display routing registers
+ * @dev: powered MMSYS device
+ *
+ * Run the SoC-specific setup before connecting the pipeline components.
+ */
+void mtk_mmsys_ddp_prepare(struct device *dev)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+
+	if (mmsys->data->ddp_prepare)
+		mmsys->data->ddp_prepare(mmsys->regs);
+}
+EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_prepare);
+
+/**
  * mtk_mmsys_ddp_connect_by_cmdq - route one display component to another
  * @dev: powered MMSYS device
  * @cur: source component
