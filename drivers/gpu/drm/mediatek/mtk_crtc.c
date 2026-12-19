@@ -48,6 +48,7 @@ struct mtk_crtc {
 	struct drm_crtc			base;
 	bool				enabled;
 	bool				needs_first_frame_config;
+	bool				route_pending;
 
 	bool				pending_needs_vblank;
 	struct drm_pending_vblank_event	*event;
@@ -387,6 +388,20 @@ ddp_cmdq_cb_out:
 }
 #endif
 
+static void mtk_crtc_connect_path(struct mtk_crtc *mtk_crtc, struct cmdq_pkt *pkt)
+{
+	struct device *mmsys = mtk_crtc->mmsys_dev;
+	int i;
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr - 1; i++) {
+		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+		enum mtk_ddp_comp_id next = mtk_crtc->ddp_comp[i + 1]->id;
+
+		if (!mtk_ddp_comp_connect(comp, mmsys, next))
+			mtk_mmsys_ddp_connect_by_cmdq(mmsys, comp->id, next, pkt);
+	}
+}
+
 static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc = &mtk_crtc->base;
@@ -440,18 +455,17 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		goto err_mutex_unprepare;
 	}
 
-	for (i = 0; i < mtk_crtc->ddp_comp_nr - 1; i++) {
-		if (!mtk_ddp_comp_connect(mtk_crtc->ddp_comp[i], mtk_crtc->mmsys_dev,
-					  mtk_crtc->ddp_comp[i + 1]->id))
-			mtk_mmsys_ddp_connect(mtk_crtc->mmsys_dev,
-					      mtk_crtc->ddp_comp[i]->id,
-					      mtk_crtc->ddp_comp[i + 1]->id);
+	mtk_mmsys_ddp_prepare(mtk_crtc->mmsys_dev);
+	/* In command mode commit the route, including DSC, with the first frame. */
+	mtk_crtc->route_pending = !!mtk_crtc->cmdq_dev;
+	if (!mtk_crtc->route_pending)
+		mtk_crtc_connect_path(mtk_crtc, NULL);
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
 		if (!mtk_ddp_comp_add(mtk_crtc->ddp_comp[i], mtk_crtc->mutex))
 			mtk_mutex_add_comp(mtk_crtc->mutex,
 					   mtk_crtc->ddp_comp[i]->id);
-	}
-	if (!mtk_ddp_comp_add(mtk_crtc->ddp_comp[i], mtk_crtc->mutex))
-		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
+
 	if (priv->data->cmd_mode) {
 		ret = mtk_mutex_write_sof(mtk_crtc->mutex,
 					  MUTEX_SOF_IDX_SINGLE_MODE);
@@ -701,6 +715,8 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 			/* In single mode DSI signals the end of the frame. */
 			if (frame_done >= 0)
 				cmdq_pkt_clear_event(cmdq_handle, frame_done);
+			if (mtk_crtc->route_pending)
+				mtk_crtc_connect_path(mtk_crtc, cmdq_handle);
 			mtk_crtc_ddp_config(crtc, cmdq_handle);
 			if (mtk_crtc->cmdq_te_event >= 0) {
 				cmdq_pkt_clear_event(cmdq_handle, mtk_crtc->cmdq_te_event);
@@ -741,7 +757,12 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 		if (pm_runtime_resume_and_get(mtk_crtc->cmdq_client.chan->mbox->dev) < 0)
 			goto update_config_out;
 
-		mbox_send_message(mtk_crtc->cmdq_client.chan, cmdq_handle);
+		if (mbox_send_message(mtk_crtc->cmdq_client.chan, cmdq_handle) < 0) {
+			pm_runtime_put(mtk_crtc->cmdq_client.chan->mbox->dev);
+			drm_err(crtc->dev, "Failed to queue display update\n");
+			goto update_config_out;
+		}
+		mtk_crtc->route_pending = false;
 		mbox_client_txdone(mtk_crtc->cmdq_client.chan, 0);
 		goto update_config_out;
 	}
