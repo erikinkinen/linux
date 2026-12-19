@@ -32,7 +32,8 @@ int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
 	ret = readl_poll_timeout(ibase + U3D_SSUSB_IP_PW_STS1, value,
 			(check_val == (value & check_val)), 100, 20000);
 	if (ret) {
-		dev_err(ssusb->dev, "clks of sts1 are not stable!\n");
+		dev_err(ssusb->dev, "unstable IP clocks: STS1 %#x, expected mask %#x\n",
+			value, check_val);
 		return ret;
 	}
 
@@ -174,7 +175,7 @@ static void ssusb_rscs_exit(struct ssusb_mtk *ssusb)
 	ssusb_phy_exit(ssusb);
 }
 
-static void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
+void ssusb_ip_sw_reset(struct ssusb_mtk *ssusb)
 {
 	/* reset whole ip (xhci & u3d) */
 	mtu3_setbits(ssusb->ippc_base, U3D_SSUSB_IP_PW_CTRL0, SSUSB_IP_SW_RST);
@@ -493,8 +494,7 @@ static int resume_ip_and_ports(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
-		ssusb_gadget_resume(ssusb, msg);
-		break;
+		return ssusb_gadget_resume(ssusb, msg);
 	case USB_DR_MODE_HOST:
 		ssusb_host_resume(ssusb, false);
 		break;
@@ -572,8 +572,11 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
 	if (ret)
 		goto phy_err;
 
-	return resume_ip_and_ports(ssusb, msg);
+	ret = resume_ip_and_ports(ssusb, msg);
+	if (!ret)
+		return 0;
 
+	ssusb_phy_power_off(ssusb);
 phy_err:
 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
 clks_err:

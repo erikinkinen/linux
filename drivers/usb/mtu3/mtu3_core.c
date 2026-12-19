@@ -1066,6 +1066,29 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	struct mtu3 *mtu = ssusb->u3d;
+	int ret;
+
+	/*
+	 * A disabled port indicates a forced disconnect or a power-domain
+	 * reset. Restore the MAC even if no gadget driver was bound when
+	 * the domain lost power.
+	 */
+	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL &&
+	    (mtu3_readl(mtu->ippc_base, SSUSB_U2_CTRL(0)) & SSUSB_U2_PORT_DIS)) {
+		ssusb_ip_sw_reset(ssusb);
+		mtu3_device_reset(mtu);
+		ret = mtu3_device_enable(mtu);
+		if (ret)
+			return ret;
+
+		mtu3_regs_init(mtu);
+		if (mtu->is_active)
+			mtu3_start(mtu);
+		else
+			mtu3_dev_power_down(mtu);
+
+		return 0;
+	}
 
 	if (!mtu->gadget_driver)
 		return 0;
