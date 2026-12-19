@@ -34,7 +34,7 @@
  * struct mtk_crtc - MediaTek specific crtc structure.
  * @base: crtc object.
  * @enabled: records whether crtc_enable succeeded
- * @planes: array of 4 drm_plane structures, one for each overlay plane
+ * @planes: DRM planes spanning the active overlay engines
  * @pending_planes: whether any plane has pending changes to be applied
  * @mmsys_dev: pointer to the mmsys device for configuration registers
  * @mutex: handle to one of the ten disp_mutex streams
@@ -243,6 +243,22 @@ static void mtk_crtc_mode_set_nofb(struct drm_crtc *crtc)
 	state->pending_config = true;
 }
 
+static bool mtk_crtc_chained_ovl(struct mtk_crtc *mtk_crtc, int i)
+{
+	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+
+	return i > 0 && comp->funcs && comp->funcs->bgclr_in_on;
+}
+
+static void mtk_crtc_comp_disable(struct mtk_crtc *mtk_crtc, int i)
+{
+	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+
+	mtk_ddp_comp_clk_disable(comp);
+	if (mtk_crtc_chained_ovl(mtk_crtc, i))
+		mtk_ddp_comp_power_off(comp);
+}
+
 static int mtk_crtc_ddp_clk_enable(struct mtk_crtc *mtk_crtc)
 {
 	struct drm_device *dev = mtk_crtc->base.dev;
@@ -250,8 +266,19 @@ static int mtk_crtc_ddp_clk_enable(struct mtk_crtc *mtk_crtc)
 	int i;
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
-		ret = mtk_ddp_comp_clk_enable(mtk_crtc->ddp_comp[i]);
+		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+
+		/* Each additional overlay can have a different SMI supplier. */
+		if (mtk_crtc_chained_ovl(mtk_crtc, i)) {
+			ret = mtk_ddp_comp_power_on(comp);
+			if (ret < 0)
+				goto err;
+		}
+
+		ret = mtk_ddp_comp_clk_enable(comp);
 		if (ret) {
+			if (mtk_crtc_chained_ovl(mtk_crtc, i))
+				mtk_ddp_comp_power_off(comp);
 			drm_err(dev, "Failed to enable clock %d: %d\n", i, ret);
 			goto err;
 		}
@@ -260,7 +287,7 @@ static int mtk_crtc_ddp_clk_enable(struct mtk_crtc *mtk_crtc)
 	return 0;
 err:
 	while (--i >= 0)
-		mtk_ddp_comp_clk_disable(mtk_crtc->ddp_comp[i]);
+		mtk_crtc_comp_disable(mtk_crtc, i);
 	return ret;
 }
 
@@ -269,7 +296,7 @@ static void mtk_crtc_ddp_clk_disable(struct mtk_crtc *mtk_crtc)
 	int i;
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
-		mtk_ddp_comp_clk_disable(mtk_crtc->ddp_comp[i]);
+		mtk_crtc_comp_disable(mtk_crtc, i);
 }
 
 static
@@ -431,7 +458,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		/* The first overlay has no upstream background pixel source. */
 		if (i == 0)
 			mtk_ddp_comp_bgclr_in_off(comp);
-		else if (i == 1)
+		else if (mtk_crtc_chained_ovl(mtk_crtc, i))
 			mtk_ddp_comp_bgclr_in_on(comp);
 
 		mtk_ddp_comp_set_dsc(comp, dsc);
@@ -475,7 +502,7 @@ static void mtk_crtc_ddp_hw_fini(struct mtk_crtc *mtk_crtc)
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 		mtk_ddp_comp_stop(mtk_crtc->ddp_comp[i]);
-		if (i == 1)
+		if (mtk_crtc_chained_ovl(mtk_crtc, i))
 			mtk_ddp_comp_bgclr_in_off(mtk_crtc->ddp_comp[i]);
 	}
 
@@ -1145,19 +1172,10 @@ err_cleanup_crtc:
 
 static int mtk_crtc_num_comp_planes(struct mtk_crtc *mtk_crtc, int comp_idx)
 {
-	struct mtk_ddp_comp *comp;
-
-	if (comp_idx > 1)
+	if (comp_idx && !mtk_crtc_chained_ovl(mtk_crtc, comp_idx))
 		return 0;
 
-	comp = mtk_crtc->ddp_comp[comp_idx];
-	if (!comp->funcs)
-		return 0;
-
-	if (comp_idx == 1 && !comp->funcs->bgclr_in_on)
-		return 0;
-
-	return mtk_ddp_comp_layer_nr(comp);
+	return mtk_ddp_comp_layer_nr(mtk_crtc->ddp_comp[comp_idx]);
 }
 
 static inline
@@ -1175,7 +1193,7 @@ enum drm_plane_type mtk_crtc_plane_type(unsigned int plane_idx,
 
 static int mtk_crtc_init_comp_planes(struct drm_device *drm_dev,
 				     struct mtk_crtc *mtk_crtc,
-				     int comp_idx, int pipe)
+				     int comp_idx, int pipe, int total_planes)
 {
 	int num_planes = mtk_crtc_num_comp_planes(mtk_crtc, comp_idx);
 	struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[comp_idx];
@@ -1185,7 +1203,7 @@ static int mtk_crtc_init_comp_planes(struct drm_device *drm_dev,
 		ret = mtk_plane_init(drm_dev,
 				&mtk_crtc->planes[mtk_crtc->layer_nr],
 				BIT(pipe),
-				mtk_crtc_plane_type(mtk_crtc->layer_nr, num_planes),
+				mtk_crtc_plane_type(mtk_crtc->layer_nr, total_planes),
 				mtk_ddp_comp_supported_rotations(comp),
 				mtk_ddp_comp_get_blend_modes(comp),
 				mtk_ddp_comp_get_formats(comp),
@@ -1359,7 +1377,8 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		return -ENOMEM;
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
-		ret = mtk_crtc_init_comp_planes(drm_dev, mtk_crtc, i, crtc_i);
+		ret = mtk_crtc_init_comp_planes(drm_dev, mtk_crtc, i, crtc_i,
+						num_comp_planes);
 		if (ret)
 			return ret;
 	}
