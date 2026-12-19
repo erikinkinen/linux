@@ -113,6 +113,7 @@ struct mtk_mmsys_routes {
  * struct mtk_mmsys_driver_data - Settings of the mmsys
  * @clk_driver: Clock driver name that the mmsys is using
  *              (defined in drivers/clk/mediatek/clk-*.c).
+ * @ddp_prepare: Restore shared display settings before connecting components.
  * @routes: Routing table of the mmsys.
  *          It provides mux settings from one module to another.
  * @num_routes: Array size of the routes.
@@ -139,6 +140,7 @@ struct mtk_mmsys_routes {
  */
 struct mtk_mmsys_driver_data {
 	const char *clk_driver;
+	void (*ddp_prepare)(void __iomem *regs);
 	const struct mtk_mmsys_routes *routes;
 	const unsigned int num_routes;
 	const u16 sw0_rst_offset;
