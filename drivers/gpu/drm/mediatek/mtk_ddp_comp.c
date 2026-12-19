@@ -47,8 +47,10 @@
 #define DSC_EN					BIT(0)
 #define DSC_DUAL_INOUT				BIT(2)
 #define DSC_BYPASS				BIT(4)
+#define DSC_SW_RESET				BIT(8)
 #define DSC_UFOE_SEL				BIT(16)
 #define DSC_CON_DEFAULT				0x80
+#define DISP_REG_DSC_SPR			0x0014
 #define DISP_REG_DSC_PIC_W			0x0018
 #define DISP_REG_DSC_PIC_H			0x001c
 #define DISP_REG_DSC_SLICE_W			0x0020
@@ -100,12 +102,14 @@ struct mtk_ddp_comp_dev {
  * struct mtk_disp_dsc_data - SoC specific DSC encoder data
  * @shadow_ctrl: offset of the shadow register control
  * @obuf: output buffer setting for pictures narrower than 1440 pixels, or 0
+ * @reset_after_eof: reset the encoder after the DSI transfer completes
  * @init_delay_height: DSC output delay in lines for an unbuffered DSI link
  */
 struct mtk_disp_dsc_data {
 	u32 shadow_ctrl;
 	u32 obuf;
 	u8 init_delay_height;
+	bool reset_after_eof;
 };
 
 static const struct mtk_disp_dsc_data mt6877_dsc_data = {
@@ -116,6 +120,7 @@ static const struct mtk_disp_dsc_data mt6877_dsc_data = {
 static const struct mtk_disp_dsc_data mt6878_dsc_data = {
 	.shadow_ctrl = 0x228,
 	.obuf = 0x800002d9,
+	.reset_after_eof = true,
 };
 
 static const struct of_device_id mtk_disp_generic_driver_dt_match[] = {
@@ -279,13 +284,15 @@ static void mtk_dsc_encoder_config(struct mtk_ddp_comp_dev *priv,
 #define DSC_W(off, v) mtk_ddp_write_relaxed(cmdq_pkt, v, &priv->cmdq_reg, \
 					     priv->regs, off)
 
-	if (priv->dsc_data->obuf && pic_w < 1440)
-		DSC_W(DISP_REG_DSC_OBUF, priv->dsc_data->obuf);
+	if (priv->dsc_data->obuf) {
+		/* The panel takes full RGB pixels without subpixel rendering. */
+		DSC_W(DISP_REG_DSC_SPR, 0);
+		if (pic_w < 1440)
+			DSC_W(DISP_REG_DSC_OBUF, priv->dsc_data->obuf);
+	}
 	DSC_W(DISP_REG_DSC_ENC_WIDTH, pic_w << 16 | slice_w);
-	/* leave DSC_EN to start/stop */
-	mtk_ddp_write_mask(cmdq_pkt, DSC_CON_DEFAULT | DSC_UFOE_SEL,
-			   &priv->cmdq_reg, priv->regs, DISP_REG_DSC_CON,
-			   GENMASK(31, 1));
+	/* Drop any inherited enable before loading the new picture parameters. */
+	DSC_W(DISP_REG_DSC_CON, DSC_CON_DEFAULT | DSC_UFOE_SEL);
 	DSC_W(DISP_REG_DSC_PIC_W, (group_w * slices - 1) << 16 | pic_w);
 	DSC_W(DISP_REG_DSC_PIC_H, (slices_per_col * slice_h - 1) << 16 | (h - 1));
 	DSC_W(DISP_REG_DSC_SLICE_W, (group_w - 1) << 16 | slice_w);
@@ -384,6 +391,19 @@ static void mtk_dsc_start(struct device *dev)
 				   DSC_FORCE_COMMIT | DSC_BYPASS_SHADOW);
 	/* write with mask to reserve the value set in mtk_dsc_config */
 	mtk_ddp_write_mask(NULL, DSC_EN, &priv->cmdq_reg, priv->regs, DISP_REG_DSC_CON, DSC_EN);
+}
+
+static void mtk_dsc_eof(struct device *dev, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	if (!priv->dsc || !priv->dsc_data || !priv->dsc_data->reset_after_eof)
+		return;
+
+	mtk_ddp_write_mask(cmdq_pkt, DSC_SW_RESET, &priv->cmdq_reg, priv->regs,
+			   DISP_REG_DSC_CON, DSC_SW_RESET);
+	mtk_ddp_write_mask(cmdq_pkt, 0, &priv->cmdq_reg, priv->regs,
+			   DISP_REG_DSC_CON, DSC_SW_RESET);
 }
 
 static void mtk_dsc_stop(struct device *dev)
@@ -503,6 +523,7 @@ static const struct mtk_ddp_comp_funcs ddp_dsc = {
 	.config = mtk_dsc_config,
 	.start = mtk_dsc_start,
 	.stop = mtk_dsc_stop,
+	.eof = mtk_dsc_eof,
 	.set_dsc = mtk_dsc_set_dsc,
 };
 

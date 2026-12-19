@@ -61,6 +61,7 @@ struct mtk_ddp_comp_funcs {
 	void (*stop)(struct device *dev);
 	/* Push one frame to a command-mode output (no-op for video mode). */
 	void (*trigger)(struct device *dev, struct cmdq_pkt *cmdq_pkt);
+	void (*eof)(struct device *dev, struct cmdq_pkt *cmdq_pkt);
 	/* DSC parameters of the sink of an output, NULL if uncompressed */
 	const struct drm_dsc_config *(*get_dsc)(struct device *dev);
 	/* Pass the sink's DSC parameters (or NULL) to a DSC encoder */
@@ -173,6 +174,12 @@ static inline void mtk_ddp_comp_trigger(struct mtk_ddp_comp *comp,
 {
 	if (comp->funcs && comp->funcs->trigger)
 		comp->funcs->trigger(comp->dev, cmdq_pkt);
+}
+
+static inline void mtk_ddp_comp_eof(struct mtk_ddp_comp *comp, struct cmdq_pkt *cmdq_pkt)
+{
+	if (comp->funcs && comp->funcs->eof)
+		comp->funcs->eof(comp->dev, cmdq_pkt);
 }
 
 static inline const struct drm_dsc_config *
