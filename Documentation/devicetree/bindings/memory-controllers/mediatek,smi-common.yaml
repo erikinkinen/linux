@@ -54,6 +54,7 @@ properties:
           - mediatek,mt6789-smi-sub-common
           - mediatek,mt6877-smi-common
           - mediatek,mt6878-smi-common
+          - mediatek,mt6878-smi-sub-common
           - mediatek,mt6795-smi-common
           - mediatek,mt6797-smi-common
           - mediatek,mt6893-smi-common
@@ -114,7 +115,9 @@ allOf:
   - if:
       properties:
         compatible:
-          const: mediatek,mt6878-smi-common
+          enum:
+            - mediatek,mt6878-smi-common
+            - mediatek,mt6878-smi-sub-common
     then:
       properties:
         clocks: false
@@ -147,6 +150,7 @@ allOf:
           contains:
             enum:
               - mediatek,mt6789-smi-sub-common
+              - mediatek,mt6878-smi-sub-common
               - mediatek,mt8188-smi-sub-common
               - mediatek,mt8189-smi-sub-common
               - mediatek,mt8195-smi-sub-common
