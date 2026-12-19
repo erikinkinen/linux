@@ -1533,6 +1533,13 @@ static int scpsys_probe(struct platform_device *pdev)
 		goto err_cleanup_domains;
 	}
 
+	ret = of_genpd_add_child_ids(np, &scpsys->pd_data);
+	if (ret < 0) {
+		dev_err_probe(dev, ret, "failed to link parent power domains\n");
+		of_genpd_del_provider(np);
+		goto err_cleanup_domains;
+	}
+
 	devm_kfree(dev, added_pds_idx);
 	return 0;
 
