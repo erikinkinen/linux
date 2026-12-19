@@ -260,6 +260,10 @@ static void mtk_eint_chip_write_mask(const struct mtk_eint *eint,
 			writel_relaxed(~buf[inst][port], reg + eint->regs->mask_set);
 			writel_relaxed(buf[inst][port], reg + eint->regs->mask_clr);
 		}
+
+		/* Complete the mask writes before entering sleep or enabling IRQs. */
+		if (port_num)
+			readl(eint->base[inst] + eint->regs->mask);
 	}
 }
 
