@@ -65,6 +65,7 @@
 #define F_MMU_WR_THROT_DIS_MASK			(BIT(5) | BIT(21))
 
 #define REG_MMU_CTRL_REG			0x110
+#define F_MMU_SYNC_INVLDT_EN			BIT(3)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR		(2 << 4)
 #define F_MMU_PREFETCH_RT_REPLACE_MOD		BIT(4)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173	(2 << 5)
@@ -156,6 +157,7 @@
 #define DL_WITH_MULTI_LARB		BIT(21)
 #define LEGACY_MMU_CTRL			BIT(22)
 #define HYP_MMU_TYPE2			BIT(23)
+#define TLB_SYNC_EN			BIT(24)
 
 #define MTK_SIP_HYPMMU_TYPE2_ENABLED	0xbb00ffa4
 #define MTK_SIP_HYPMMU_TYPE2_INV	0xbb00ffa7
@@ -441,6 +443,13 @@ static void mtk_iommu_tlb_flush_all(struct mtk_iommu_data *data)
 	spin_lock_irqsave(&bank->tlb_lock, flags);
 	writel_relaxed(F_INVLD_EN1 | F_INVLD_EN0, base + data->plat_data->inv_sel_reg);
 	writel_relaxed(F_ALL_INVLD, base + REG_MMU_INVALIDATE);
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN)) {
+		u32 done;
+
+		if (readl_poll_timeout_atomic(base + REG_MMU_CPE_DONE, done, done, 10, 1000))
+			dev_warn_ratelimited(data->dev, "Full TLB invalidation timed out\n");
+		writel_relaxed(0, base + REG_MMU_CPE_DONE);
+	}
 	wmb(); /* Make sure the tlb flush all done */
 	spin_unlock_irqrestore(&bank->tlb_lock, flags);
 }
@@ -1208,7 +1217,10 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 			 F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173;
 	} else {
 		regval = readl_relaxed(bank0->base + REG_MMU_CTRL_REG);
-		regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN))
+			regval |= F_MMU_SYNC_INVLDT_EN;
+		else
+			regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
 	}
 	writel_relaxed(regval, bank0->base + REG_MMU_CTRL_REG);
 
@@ -1810,7 +1822,7 @@ static const struct mtk_iommu_plat_data mt6878_disp_data = {
 	.m4u_plat = M4U_MT6878,
 	.hw_list = &m4ulist,
 	.flags = OUT_ORDER_WR_EN | IOVA_34_EN | PGTABLE_PA_35_EN |
-		 HYP_MMU_TYPE2 | MTK_IOMMU_TYPE_MM,
+		 HYP_MMU_TYPE2 | TLB_SYNC_EN | MTK_IOMMU_TYPE_MM,
 	.inv_sel_reg = REG_MMU_INV_SEL_GEN2,
 	.banks_num = 1,
 	.banks_enable = { true },
