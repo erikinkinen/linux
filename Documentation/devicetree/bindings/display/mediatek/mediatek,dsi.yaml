@@ -16,9 +16,6 @@ description: |
   drive up to 4-lane MIPI DSI output. Two DSIs can be synchronized for dual-
   channel output.
 
-allOf:
-  - $ref: /schemas/display/dsi-controller.yaml#
-
 properties:
   compatible:
     oneOf:
@@ -55,16 +52,20 @@ properties:
     maxItems: 1
 
   clocks:
+    minItems: 3
     items:
       - description: Engine Clock
       - description: Digital Clock
       - description: HS Clock
+      - description: Image data-link relay clock
 
   clock-names:
+    minItems: 3
     items:
       - const: engine
       - const: digital
       - const: hs
+      - const: relay
 
   mediatek,gce-client-reg:
     description: GCE phandle, subsystem ID, register offset and size
@@ -114,6 +115,26 @@ properties:
     required:
       - port@0
       - port@1
+
+allOf:
+  - $ref: /schemas/display/dsi-controller.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6768-dsi
+    then:
+      properties:
+        clocks:
+          minItems: 4
+        clock-names:
+          minItems: 4
+    else:
+      properties:
+        clocks:
+          maxItems: 3
+        clock-names:
+          maxItems: 3
 
 required:
   - compatible
