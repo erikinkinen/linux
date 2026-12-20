@@ -36,3 +36,19 @@ config VIDEO_MEDIATEK_VDEC_MT6763
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-vdec-mt6763.
+
+config VIDEO_MEDIATEK_VENC_MT6763
+	tristate "MediaTek MT6763 intra-only H.264 encoder"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV
+	depends on MTK_IOMMU || COMPILE_TEST
+	select MULTIPLEXER
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  Enable the MT6763 video encoder for intra-only H.264 encoding.
+	  This encoder operates without a video coprocessor and shares a
+	  hardware selector with the JPEG encoder and video decoder.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-venc-mt6763.
