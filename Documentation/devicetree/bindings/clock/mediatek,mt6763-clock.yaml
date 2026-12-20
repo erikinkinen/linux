@@ -4,13 +4,13 @@
 $id: http://devicetree.org/schemas/clock/mediatek,mt6763-clock.yaml#
 $schema: http://devicetree.org/meta-schemas/core.yaml#
 
-title: MediaTek MT6763 graphics and media clock gates
+title: MediaTek MT6763 audio, graphics and media clock gates
 
 maintainers:
   - Erik Inkinen <erik.inkinen@erikinkinen.fi>
 
 description:
-  The graphics, image, camera and video subsystems have local clock gates
+  The audio, graphics, image, camera and video blocks have local gates
   accessible only while their respective power domains are active. The
   video controller also supplies the JPEG encoder and video decoder.
 
@@ -18,11 +18,15 @@ properties:
   compatible:
     items:
       - enum:
+          - mediatek,mt6763-audiosys
           - mediatek,mt6763-camsys
           - mediatek,mt6763-imgsys
           - mediatek,mt6763-mfgcfg
           - mediatek,mt6763-vencsys
       - const: syscon
+
+  audio-controller:
+    $ref: /schemas/sound/mediatek,mt6763-audio.yaml#
 
   reg:
     maxItems: 1
@@ -50,6 +54,19 @@ then:
 else:
   properties:
     '#mux-state-cells': false
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6763-audiosys
+    then:
+      required:
+        - audio-controller
+    else:
+      properties:
+        audio-controller: false
 
 required:
   - compatible
