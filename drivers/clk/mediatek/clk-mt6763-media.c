@@ -4,6 +4,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mux/driver.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -24,6 +25,39 @@ static const struct mtk_gate_regs media_cg_regs = {
 
 #define GATE_VENC(id, name, shift) \
 	GATE_MTK(id, name, "mm_sel", &media_cg_regs, shift, &mtk_clk_gate_ops_setclr_inv)
+
+static const struct mtk_gate_regs audio_regs[] = {
+	{ .set_ofs = 0, .clr_ofs = 0, .sta_ofs = 0 },
+	{ .set_ofs = 4, .clr_ofs = 4, .sta_ofs = 4 },
+};
+
+#define GATE_AUDIO(id, name, parent, reg, shift)		\
+	GATE_MTK(id, name, parent, &audio_regs[reg], shift,	\
+		 &mtk_clk_gate_ops_no_setclr)
+
+static const struct mtk_gate audio_clks[] = {
+	GATE_DUMMY(CLK_DUMMY, "mt6763_audio_dummy"),
+	GATE_AUDIO(CLK_AUDIO_AFE, "aud_afe", "audio_sel", 0, 2),
+	GATE_AUDIO(CLK_AUDIO_I2S, "aud_i2s", "audio_sel", 0, 6),
+	GATE_AUDIO(CLK_AUDIO_22M, "aud_22m", "aud_eng1_sel", 0, 8),
+	GATE_AUDIO(CLK_AUDIO_24M, "aud_24m", "aud_eng2_sel", 0, 9),
+	GATE_AUDIO(CLK_AUDIO_APLL2_TUNER, "aud_apll2_tuner", "aud_eng2_sel", 0, 18),
+	GATE_AUDIO(CLK_AUDIO_APLL_TUNER, "aud_apll_tuner", "aud_eng1_sel", 0, 19),
+	GATE_AUDIO(CLK_AUDIO_ADC, "aud_adc", "audio_sel", 0, 24),
+	GATE_AUDIO(CLK_AUDIO_DAC, "aud_dac", "audio_sel", 0, 25),
+	GATE_AUDIO(CLK_AUDIO_DAC_PREDIS, "aud_dac_predis", "audio_sel", 0, 26),
+	GATE_AUDIO(CLK_AUDIO_TML, "aud_tml", "audio_sel", 0, 27),
+	GATE_AUDIO(CLK_AUDIO_I2S1_BCLK_SW, "aud_i2s1_bclk", "audio_sel", 1, 4),
+	GATE_AUDIO(CLK_AUDIO_I2S2_BCLK_SW, "aud_i2s2_bclk", "audio_sel", 1, 5),
+	GATE_AUDIO(CLK_AUDIO_I2S3_BCLK_SW, "aud_i2s3_bclk", "audio_sel", 1, 6),
+	GATE_AUDIO(CLK_AUDIO_I2S4_BCLK_SW, "aud_i2s4_bclk", "audio_sel", 1, 7),
+};
+
+static const struct mtk_clk_desc audio_desc = {
+	.clks = audio_clks,
+	.num_clks = ARRAY_SIZE(audio_clks),
+	.need_runtime_pm = true,
+};
 
 static const struct mtk_gate cam_clks[] = {
 	GATE_DUMMY(CLK_DUMMY, "mt6763_cam_dummy"),
@@ -173,17 +207,29 @@ static int clk_mt6763_media_probe(struct platform_device *pdev)
 	int ret;
 
 	ret = mtk_clk_simple_probe(pdev);
-	if (ret || device_get_match_data(&pdev->dev) != &venc_desc)
+	if (ret)
 		return ret;
 
-	ret = mt6763_vcodec_mux_register(&pdev->dev);
+	if (device_get_match_data(&pdev->dev) == &audio_desc)
+		ret = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
+	else if (device_get_match_data(&pdev->dev) == &venc_desc)
+		ret = mt6763_vcodec_mux_register(&pdev->dev);
+
 	if (ret)
 		mtk_clk_simple_remove(pdev);
 
 	return ret;
 }
 
+static void clk_mt6763_media_remove(struct platform_device *pdev)
+{
+	if (device_get_match_data(&pdev->dev) == &audio_desc)
+		of_platform_depopulate(&pdev->dev);
+	mtk_clk_simple_remove(pdev);
+}
+
 static const struct of_device_id clk_mt6763_media_match[] = {
+	{ .compatible = "mediatek,mt6763-audiosys", .data = &audio_desc },
 	{ .compatible = "mediatek,mt6763-camsys", .data = &cam_desc },
 	{ .compatible = "mediatek,mt6763-imgsys", .data = &img_desc },
 	{ .compatible = "mediatek,mt6763-mfgcfg", .data = &mfg_desc },
@@ -194,7 +240,7 @@ MODULE_DEVICE_TABLE(of, clk_mt6763_media_match);
 
 static struct platform_driver clk_mt6763_media_driver = {
 	.probe = clk_mt6763_media_probe,
-	.remove = mtk_clk_simple_remove,
+	.remove = clk_mt6763_media_remove,
 	.driver = {
 		.name = "clk-mt6763-media",
 		.of_match_table = clk_mt6763_media_match,
