@@ -20,19 +20,25 @@ properties:
     const: mediatek,mt6763-consys
 
   reg:
+    minItems: 2
     items:
       - description: Connectivity processor configuration
       - description: Radio analog front end
+      - description: Wi-Fi AHB interface
 
   reg-names:
+    minItems: 2
     items:
       - const: mcu
       - const: afe
+      - const: wlan
 
   interrupts:
+    minItems: 2
     items:
       - description: Bluetooth interface wake request
       - description: Connectivity watchdog
+      - description: Wi-Fi host interrupt
 
   clocks:
     maxItems: 1
@@ -106,6 +112,24 @@ required:
   - vcn33-wifi-supply
   - mcu
 
+allOf:
+  - if:
+      properties:
+        reg:
+          minItems: 3
+    then:
+      properties:
+        reg-names:
+          minItems: 3
+        interrupts:
+          minItems: 3
+    else:
+      properties:
+        reg-names:
+          maxItems: 2
+        interrupts:
+          maxItems: 2
+
 additionalProperties: false
 
 examples:
@@ -116,10 +140,12 @@ examples:
 
     connectivity@18070000 {
         compatible = "mediatek,mt6763-consys";
-        reg = <0x18070000 0x200>, <0x180b2000 0x100>;
-        reg-names = "mcu", "afe";
+        reg = <0x18070000 0x200>, <0x180b2000 0x100>,
+              <0x180f0000 0x5c>;
+        reg-names = "mcu", "afe", "wlan";
         interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
-                     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>;
+                     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>,
+                     <GIC_SPI 270 IRQ_TYPE_LEVEL_LOW>;
         clocks = <&clk26m>;
         clock-names = "xo";
         resets = <&watchdog MT6768_TOPRGU_CONN_MCU_RST>;
