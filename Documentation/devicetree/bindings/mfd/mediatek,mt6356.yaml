@@ -58,6 +58,20 @@ properties:
       ldo-vcamio:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
+      ldo-vcn18:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+      ldo-vcn28:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+      ldo-vcn33-bt:
+        $ref: /schemas/regulator/regulator.yaml#
+        description: Bluetooth request for the shared 3.3 V connectivity supply.
+        unevaluatedProperties: false
+      ldo-vcn33-wifi:
+        $ref: /schemas/regulator/regulator.yaml#
+        description: Wi-Fi request for the shared 3.3 V connectivity supply.
+        unevaluatedProperties: false
       ldo-vemc:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
