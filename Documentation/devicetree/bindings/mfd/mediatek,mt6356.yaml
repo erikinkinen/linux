@@ -42,6 +42,12 @@ properties:
       ldo-vldo28:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
+      ldo-vmc:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+      ldo-vmch:
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
 
   rtc:
     type: object
