@@ -22,6 +22,21 @@
 		serial0 = &uart0;
 	};
 
+	/* Both rates work at the lowest firmware-managed VCORE level. */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-390000000 {
+			opp-hz = /bits/ 64 <390000000>;
+			opp-microvolt = <725000 700000 800000>;
+		};
+
+		opp-530000000 {
+			opp-hz = /bits/ 64 <530000000>;
+			opp-microvolt = <725000 700000 800000>;
+		};
+	};
+
 	battery: battery {
 		compatible = "simple-battery";
 		/* Room-temperature profile from the stock battery table. */
@@ -492,6 +507,31 @@
 	status = "okay";
 };
 
+&gpu {
+	assigned-clocks = <&topckgen CLK_TOP_MUX_MFG>;
+	assigned-clock-parents = <&topckgen CLK_TOP_MFGPLL_CK>;
+	mali-supply = <&mt6356_vcore>;
+	operating-points-v2 = <&gpu_opp_table>;
+	status = "okay";
+};
+
+&gpu_thermal {
+	trips {
+		gpu_passive: trip-passive {
+			temperature = <85000>;
+			hysteresis = <2000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&gpu_passive>;
+			cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
 &imgsys {
 	status = "okay";
 };
@@ -508,11 +548,31 @@
 	status = "okay";
 };
 
+&mfgcfg {
+	status = "okay";
+};
+
 &power_domain_cam {
 	status = "okay";
 };
 
 &power_domain_isp {
+	status = "okay";
+};
+
+&power_domain_mfg {
+	status = "okay";
+};
+
+&power_domain_mfg_async {
+	status = "okay";
+};
+
+&power_domain_mfg_core0 {
+	status = "okay";
+};
+
+&power_domain_mfg_core1 {
 	status = "okay";
 };
 
@@ -645,6 +705,11 @@
 		};
 
 		regulators {
+			mt6356_vcore: buck-vcore {
+				regulator-name = "vcore";
+				regulator-always-on;
+			};
+
 			mt6356_vemc: ldo-vemc {
 				regulator-name = "vemc";
 				regulator-min-microvolt = <2900000>;
