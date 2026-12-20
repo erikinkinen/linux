@@ -7,6 +7,7 @@
 #include <dt-bindings/pinctrl/mediatek,mt6763-pinfunc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6356-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/leds/common.h>
 
@@ -19,6 +20,38 @@
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		serial0 = &uart0;
+	};
+
+	battery: battery {
+		compatible = "simple-battery";
+		/* Room-temperature profile from the stock battery table. */
+		factory-internal-resistance-micro-ohms = <134000>;
+		ocv-capacity-celsius = <25>;
+		ocv-capacity-table-0 = <4337000 100>,
+				       <4264800 95>,
+				       <4207600 90>,
+				       <4153300 85>,
+				       <4101400 80>,
+				       <4053600 75>,
+				       <4007300 70>,
+				       <3966800 65>,
+				       <3922300 60>,
+				       <3870700 55>,
+				       <3841600 49>,
+				       <3819500 44>,
+				       <3800900 39>,
+				       <3782700 34>,
+				       <3764200 29>,
+				       <3736500 24>,
+				       <3689600 19>,
+				       <3682500 14>,
+				       <3554500 9>,
+				       <3488700 6>,
+				       <3454300 4>,
+				       <3416900 3>,
+				       <3336300 2>,
+				       <3238600 1>,
+				       <3020000 0>;
 	};
 
 	firmware {
@@ -517,6 +550,44 @@
 		interrupts = <150 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
+
+		mt6356_auxadc: adc {
+			compatible = "mediatek,mt6356-auxadc";
+			#io-channel-cells = <1>;
+		};
+
+		fuel-gauge {
+			compatible = "mediatek,mt6356-fg";
+			monitored-battery = <&battery>;
+			io-channels = <&mt6356_auxadc MT6356_AUXADC_BATADC>,
+				      <&mt6356_auxadc MT6356_AUXADC_BAT_TEMP>,
+				      <&mt6356_auxadc MT6356_AUXADC_VBIF>;
+			io-channel-names = "batadc", "bat-temp", "vbif";
+			shunt-resistor-micro-ohms = <10000>;
+			mediatek,ground-resistance-micro-ohms = <7500>;
+			mediatek,ntc-pullup-ohms = <24000>;
+			mediatek,ntc-resistance-table = <(-40000) 195652>,
+							<(-35000) 148171>,
+							<(-30000) 113347>,
+							<(-25000) 87559>,
+							<(-20000) 68237>,
+							<(-15000) 53650>,
+							<(-10000) 42506>,
+							<(-5000) 33892>,
+							<0 27219>,
+							<5000 22021>,
+							<10000 17926>,
+							<15000 14674>,
+							<20000 12081>,
+							<25000 10000>,
+							<30000 8315>,
+							<35000 6948>,
+							<40000 5834>,
+							<45000 4917>,
+							<50000 4161>,
+							<55000 3535>,
+							<60000 3014>;
+		};
 
 		keys {
 			compatible = "mediatek,mt6356-keys";
