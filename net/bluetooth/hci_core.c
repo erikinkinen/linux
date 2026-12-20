@@ -3048,6 +3048,34 @@ int hci_resume_dev(struct hci_dev *hdev)
 }
 EXPORT_SYMBOL(hci_resume_dev);
 
+/**
+ * hci_restart_dev - reinitialize a controller after loss of power
+ * @hdev: HCI device whose transport is ready to be reopened
+ *
+ * A transport which loses controller state during suspend needs the full
+ * setup sequence before the PM notifier restores scanning. Serialize both
+ * steps with management requests and leave a powered-down controller off.
+ * The caller must be able to sleep and must not hold the request lock.
+ *
+ * Return: zero on success or a negative error code.
+ */
+int hci_restart_dev(struct hci_dev *hdev)
+{
+	int err = 0;
+
+	hci_req_sync_lock(hdev);
+	if (test_bit(HCI_UP, &hdev->flags) &&
+	    !hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
+		err = hci_dev_close_sync(hdev);
+		if (!err)
+			err = hci_dev_open_sync(hdev);
+	}
+	hci_req_sync_unlock(hdev);
+
+	return err;
+}
+EXPORT_SYMBOL_GPL(hci_restart_dev);
+
 /* Reset HCI device */
 int __hci_reset_dev(struct hci_dev *hdev, u8 hw_err_code)
 {
