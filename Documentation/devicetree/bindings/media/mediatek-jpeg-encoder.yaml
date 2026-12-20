@@ -16,6 +16,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6763-jpgenc
           - mediatek,mt8189-jpgenc
       - items:
           - enum:
@@ -50,6 +51,10 @@ properties:
       Documentation/devicetree/bindings/iommu/mediatek,iommu.yaml for details.
       Ports are according to the HW.
 
+  mux-states:
+    maxItems: 1
+    description: Route the shared video memory interface to the JPEG encoder.
+
   mediatek,larb:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: |
@@ -69,6 +74,18 @@ required:
   - iommus
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6763-jpgenc
+    then:
+      required:
+        - mux-states
+    else:
+      properties:
+        mux-states: false
+
   - if:
       properties:
         compatible:
