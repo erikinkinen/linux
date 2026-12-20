@@ -838,6 +838,10 @@
 				regulator-always-on;
 			};
 
+			buck-vmodem {
+				regulator-name = "vmodem";
+			};
+
 			mt6356_vcama: ldo-vcama {
 				regulator-name = "vcama";
 				regulator-min-microvolt = <2800000>;
