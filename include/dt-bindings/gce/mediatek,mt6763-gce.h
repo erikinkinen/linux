@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#ifndef _DT_BINDINGS_GCE_MT6763_H
+#define _DT_BINDINGS_GCE_MT6763_H
+
+/* GCE thread priority */
+#define CMDQ_THR_PRIO_HIGHEST		7
+
+/* Display register subsystems */
+#define SUBSYS_1400XXXX			1
+#define SUBSYS_1401XXXX			2
+
+/* Display events */
+#define CMDQ_EVENT_DISP_RDMA0_EOF	23
+#define CMDQ_EVENT_DISP_DSI0_EOF	41
+#define CMDQ_EVENT_MUTEX0_STREAM_EOF	130
+
+#endif
