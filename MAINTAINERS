@@ -30925,6 +30925,7 @@ F:	drivers/clk/mediatek/clk-mt6878-pericfg.c
 F:	drivers/clk/mediatek/clk-mt6878-top.c
 F:	drivers/clk/mediatek/clk-mt6878-vlp.c
 F:	drivers/clk/mediatek/clk-mt8183-pericfg.c
+F:	drivers/cpufreq/mt6763-cpufreq.c
 F:	drivers/cpuidle/cpuidle-mt6763.c
 F:	drivers/cpuidle/cpuidle-mt6789-protocol.c
 F:	drivers/cpuidle/cpuidle-mt6789-protocol.h

@@ -141,6 +141,16 @@ config ARM_MEDIATEK_CPUFREQ_HW
 	  The driver implements the cpufreq interface for this HW engine.
 	  Say Y if you want to support CPUFreq HW.
 
+config ARM_MT6763_CPUFREQ
+	bool "MediaTek MT6763 SSPM CPU frequency scaling"
+	depends on ARM64 && ARCH_MEDIATEK && NVMEM
+	select PM_OPP
+	help
+	  Use the boot firmware on MT6763 to scale the CPU clusters and
+	  the cache coherent interconnect with a shared processor supply.
+	  This requires the SSPM hybrid DVFS service and the internal
+	  MT6356 processor buck on a segment 1 device.
+
 config ARM_QCOM_CPUFREQ_NVMEM
 	tristate "Qualcomm nvmem based CPUFreq"
 	depends on ARCH_QCOM || COMPILE_TEST
