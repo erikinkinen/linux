@@ -72,6 +72,7 @@
 
 struct mtk_rtc_data {
 	u32                     wrtgr;
+	u8                      year_offset;
 };
 
 struct mt6397_rtc {

@@ -8,6 +8,7 @@
 #include <linux/bitfield.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
+#include <linux/mfd/mt6356/registers.h>
 #include <linux/mfd/mt6397/core.h>
 #include <linux/mfd/mt6358/registers.h>
 #include <linux/module.h>
@@ -19,6 +20,9 @@
 #include <linux/reboot.h>
 #include <linux/rtc.h>
 #include <linux/mfd/mt6397/rtc.h>
+
+#define MT6356_RTC_PROT_UNLOCK1		0x586a
+#define MT6356_RTC_PROT_UNLOCK2		0x9136
 
 #define MT6358_RTC_PDN1_GPIO_USERS	GENMASK(12, 8)
 #define MT6358_RTC_CON_F32KOB		BIT(5)
@@ -50,6 +54,24 @@ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 			"failed to write WRTGR: %d\n", ret);
 
 	return ret;
+}
+
+static int mt6356_rtc_unlock(struct mt6397_rtc *rtc)
+{
+	static const u16 keys[] = { MT6356_RTC_PROT_UNLOCK1, MT6356_RTC_PROT_UNLOCK2 };
+	int i, ret;
+
+	/* Each key needs a separate transfer to the battery-backed domain. */
+	for (i = 0; i < ARRAY_SIZE(keys); i++) {
+		ret = regmap_write(rtc->regmap, MT6356_RTC_PROT, keys[i]);
+		if (ret)
+			return ret;
+		ret = mtk_rtc_write_trigger(rtc);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 static int mt6358_rtc_enable_sdn_delay(struct mt6397_rtc *rtc)
@@ -215,7 +237,7 @@ static int __mtk_rtc_read_time(struct mt6397_rtc *rtc,
 	tm->tm_mday = data[RTC_OFFSET_DOM];
 	tm->tm_wday = data[RTC_OFFSET_DOW];
 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_TC_MTH_MASK;
-	tm->tm_year = data[RTC_OFFSET_YEAR];
+	tm->tm_year = data[RTC_OFFSET_YEAR] + rtc->data->year_offset;
 
 	ret = regmap_read(rtc->regmap, rtc->addr_base + RTC_TC_SEC, sec);
 exit:
@@ -257,7 +279,7 @@ static int mtk_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	data[RTC_OFFSET_DOM] = tm->tm_mday;
 	data[RTC_OFFSET_DOW] = tm->tm_wday;
 	data[RTC_OFFSET_MTH] = tm->tm_mon;
-	data[RTC_OFFSET_YEAR] = tm->tm_year;
+	data[RTC_OFFSET_YEAR] = tm->tm_year - rtc->data->year_offset;
 
 	mutex_lock(&rtc->lock);
 	ret = regmap_bulk_write(rtc->regmap, rtc->addr_base + RTC_TC_SEC,
@@ -303,7 +325,7 @@ static int mtk_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	tm->tm_hour = data[RTC_OFFSET_HOUR] & RTC_AL_HOU_MASK;
 	tm->tm_mday = data[RTC_OFFSET_DOM] & RTC_AL_DOM_MASK;
 	tm->tm_mon = data[RTC_OFFSET_MTH] & RTC_AL_MTH_MASK;
-	tm->tm_year = data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK;
+	tm->tm_year = (data[RTC_OFFSET_YEAR] & RTC_AL_YEA_MASK) + rtc->data->year_offset;
 
 	tm->tm_mon--;
 
@@ -338,8 +360,8 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 				(tm->tm_mday & RTC_AL_DOM_MASK));
 	data[RTC_OFFSET_MTH] = ((data[RTC_OFFSET_MTH] & ~(RTC_AL_MTH_MASK)) |
 				(tm->tm_mon & RTC_AL_MTH_MASK));
-	data[RTC_OFFSET_YEAR] = ((data[RTC_OFFSET_YEAR] & ~(RTC_AL_YEA_MASK)) |
-				(tm->tm_year & RTC_AL_YEA_MASK));
+	data[RTC_OFFSET_YEAR] = (data[RTC_OFFSET_YEAR] & ~RTC_AL_YEA_MASK) |
+				((tm->tm_year - rtc->data->year_offset) & RTC_AL_YEA_MASK);
 
 	if (alm->enabled) {
 		ret = regmap_bulk_write(rtc->regmap,
@@ -494,6 +516,12 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	if (IS_ERR(rtc->rtc_dev))
 		return PTR_ERR(rtc->rtc_dev);
 
+	if (mt6397_chip->chip_id == MT6356_CHIP_ID) {
+		ret = mt6356_rtc_unlock(rtc);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret, "failed to unlock RTC\n");
+	}
+
 	ret = devm_request_threaded_irq(&pdev->dev, rtc->irq, NULL,
 					mtk_rtc_irq_handler_thread,
 					IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
@@ -508,10 +536,18 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	device_init_wakeup(&pdev->dev, true);
 
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
-	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
-	rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
-	rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
-	rtc->rtc_dev->set_start_time = true;
+	if (rtc->data->year_offset) {
+		unsigned int start = 1900 + rtc->data->year_offset;
+
+		rtc->rtc_dev->range_min = mktime64(start, 1, 1, 0, 0, 0);
+		rtc->rtc_dev->range_max = mktime64(start + RTC_AL_YEA_MASK, 12, 31,
+						   23, 59, 59);
+	} else {
+		rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
+		rtc->rtc_dev->range_max = mktime64(2027, 12, 31, 23, 59, 59);
+		rtc->rtc_dev->start_secs = mktime64(1968, 1, 2, 0, 0, 0);
+		rtc->rtc_dev->set_start_time = true;
+	}
 
 	ret = devm_rtc_register_device(rtc->rtc_dev);
 	if (ret)
@@ -551,6 +587,12 @@ static int mt6397_rtc_resume(struct device *dev)
 static SIMPLE_DEV_PM_OPS(mt6397_pm_ops, mt6397_rtc_suspend,
 			mt6397_rtc_resume);
 
+static const struct mtk_rtc_data mt6356_rtc_data = {
+	.wrtgr = RTC_WRTGR_MT6358,
+	/* MT6356 firmware stores years since 1968 in both calendars. */
+	.year_offset = 1968 - 1900,
+};
+
 static const struct mtk_rtc_data mt6358_rtc_data = {
 	.wrtgr = RTC_WRTGR_MT6358,
 };
@@ -561,6 +603,7 @@ static const struct mtk_rtc_data mt6397_rtc_data = {
 
 static const struct of_device_id mt6397_rtc_of_match[] = {
 	{ .compatible = "mediatek,mt6323-rtc", .data = &mt6397_rtc_data },
+	{ .compatible = "mediatek,mt6356-rtc", .data = &mt6356_rtc_data },
 	{ .compatible = "mediatek,mt6357-rtc", .data = &mt6358_rtc_data },
 	{ .compatible = "mediatek,mt6358-rtc", .data = &mt6358_rtc_data },
 	{ .compatible = "mediatek,mt6397-rtc", .data = &mt6397_rtc_data },
