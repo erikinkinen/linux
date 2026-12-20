@@ -20,6 +20,8 @@
 #define MTK_SCPD_SIMPLE_PWRSEQ		BIT(13)
 #define MTK_SCPD_MODEM_SECURE_PWRSEQ	BIT(14)
 #define MTK_SCPD_SEQUENTIAL_PWR_ACK	BIT(15)
+#define MTK_SCPD_SEQUENTIAL_SRAM	BIT(16)
+#define MTK_SCPD_PRIMARY_OFF_FIRST	BIT(17)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
 					 (_scpd)->data->caps & (_x) :	\
 					 (_scpd)->hwv_data->caps & (_x))
@@ -163,6 +165,8 @@ enum scpsys_mtcmos_type {
  * @ctl_offs: The offset for main power control register.
  * @sram_pdn_bits: The mask for sram power control bits.
  * @sram_pdn_ack_bits: The mask for sram power control acked bits.
+ * @sram_repair_offs: Status register for SRAM repair after reset.
+ * @sram_repair_mask: Bits indicating completion of SRAM repair.
  * @ext_buck_iso_offs: The offset for external buck isolation
  * @ext_buck_iso_mask: The mask for external buck isolation
  * @caps: The flag for active wake-up action.
@@ -176,9 +180,11 @@ struct scpsys_domain_data {
 	int ctl_offs;
 	u32 sram_pdn_bits;
 	u32 sram_pdn_ack_bits;
+	u16 sram_repair_offs;
+	u16 sram_repair_mask;
 	int ext_buck_iso_offs;
 	u32 ext_buck_iso_mask;
-	u16 caps;
+	u32 caps;
 	enum scpsys_rtff_type rtff_type;
 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
 	int pwr_sta_offs;

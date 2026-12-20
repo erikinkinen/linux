@@ -145,12 +145,52 @@ static int scpsys_sec_infra_power_on(bool on)
 	return res.a0;
 }
 
+/* Release one SRAM bank at a time, starting with the lowest numbered bank. */
+static int scpsys_sram_enable_banks(struct scpsys_domain *pd)
+{
+	const struct scpsys_domain_data *data = pd->data;
+	struct regmap *base = pd->scpsys->base;
+	u32 banks = data->sram_pdn_bits, ack = data->sram_pdn_ack_bits;
+	u32 val;
+	int ret;
+
+	while (banks) {
+		ret = regmap_clear_bits(base, data->ctl_offs, BIT(__ffs(banks)));
+		if (ret)
+			return ret;
+
+		ret = regmap_read_poll_timeout(base, data->ctl_offs, val,
+					       !(val & BIT(__ffs(ack))),
+					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+		if (ret)
+			return ret;
+
+		banks &= banks - 1;
+		ack &= ack - 1;
+	}
+
+	return 0;
+}
+
 static int scpsys_sram_enable(struct scpsys_domain *pd)
 {
 	u32 expected_ack, pdn_ack = pd->data->sram_pdn_ack_bits;
 	struct scpsys *scpsys = pd->scpsys;
 	unsigned int tmp;
 	int ret;
+
+	if (pd->data->sram_repair_mask) {
+		u32 mask = pd->data->sram_repair_mask;
+
+		ret = regmap_read_poll_timeout(scpsys->base, pd->data->sram_repair_offs,
+					       tmp, (tmp & mask) == mask,
+					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+		if (ret)
+			return ret;
+	}
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SEQUENTIAL_SRAM))
+		return scpsys_sram_enable_banks(pd);
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SRAM_PDN_INVERTED)) {
 		regmap_set_bits(scpsys->base, pd->data->ctl_offs, pd->data->sram_pdn_bits);
@@ -635,6 +675,28 @@ static int scpsys_ctl_pwrseq_off(struct scpsys_domain *pd)
 
 	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_PRIMARY_OFF_FIRST)) {
+		u32 val;
+
+		ret = regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+		if (ret)
+			return ret;
+		ret = regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+		if (ret)
+			return ret;
+
+		/* Both status banks must report off before the parent can stop. */
+		ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs,
+					       val, !(val & pd->data->sta_mask),
+					       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+		if (ret)
+			return ret;
+
+		return regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta2nd_offs,
+						val, !(val & pd->data->sta_mask),
+						MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
+
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
 	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
 
