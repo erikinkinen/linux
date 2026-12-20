@@ -42,6 +42,10 @@ properties:
     type: object
     additionalProperties: false
     properties:
+      buck-vcore:
+        $ref: /schemas/regulator/regulator.yaml#
+        description: System core voltage controlled by the power management firmware.
+        unevaluatedProperties: false
       ldo-vemc:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
