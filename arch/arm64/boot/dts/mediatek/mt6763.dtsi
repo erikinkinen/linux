@@ -378,6 +378,17 @@
 			status = "disabled";
 		};
 
+		cpufreq: cpufreq@11bc00 {
+			compatible = "mediatek,mt6763-sspm-cpufreq";
+			reg = <0 0x0011bc00 0 0x1400>,
+			      <0 0x1045000c 0 0x10>,
+			      <0 0x10451000 0 0x8>;
+			reg-names = "sram", "mbox0-data", "mbox0-control";
+			nvmem-cells = <&cpu_segment>;
+			nvmem-cell-names = "segment";
+			status = "disabled";
+		};
+
 		topckgen: clock-controller@10000000 {
 			compatible = "mediatek,mt6763-topckgen", "syscon";
 			reg = <0 0x10000000 0 0x1000>;
