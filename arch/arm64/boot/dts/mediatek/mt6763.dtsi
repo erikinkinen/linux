@@ -413,6 +413,20 @@
 			status = "disabled";
 		};
 
+		dvfsrc: system-controller@10012000 {
+			compatible = "mediatek,mt6763-dvfsrc";
+			reg = <0 0x10012000 0 0x1000>,
+			      <0 0x10228000 0 0x2000>;
+			reg-names = "dvfsrc", "ddrphy";
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_DVFSRC_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_DRAMC_F26M_CG>;
+			clock-names = "dvfsrc", "dramc";
+			mediatek,sspm = <&sspm>;
+			nvmem-cells = <&dram_quirk>;
+			nvmem-cell-names = "dram-quirk";
+			status = "disabled";
+		};
+
 		systimer: timer@10017000 {
 			compatible = "mediatek,mt6763-timer", "mediatek,mt6765-timer";
 			reg = <0 0x10017000 0 0x1000>;
@@ -970,6 +984,11 @@
 				cpu_speedbin: cpu-speedbin@588 {
 					reg = <0x588 0x1>;
 					bits = <0 3>;
+				};
+
+				dram_quirk: dram-quirk@7c1 {
+					reg = <0x7c1 0x1>;
+					bits = <0 1>;
 				};
 			};
 		};
