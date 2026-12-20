@@ -30967,6 +30967,7 @@ F:	drivers/media/platform/mediatek/mtk-cam-mt6763.c
 F:	drivers/media/platform/mediatek/mtk-mdp-mt6763.c
 F:	drivers/media/platform/mediatek/mtk-venc-mt6763.c
 F:	drivers/mfd/mtk-spmi-pmic.c
+F:	drivers/net/wireless/mediatek/mt6763_wlan.c
 F:	drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6763.c
 F:	drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6789.c
 F:	drivers/phy/mediatek/phy-mtk-mipi-dsi-mt6877.c

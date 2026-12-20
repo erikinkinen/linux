@@ -13,4 +13,18 @@ config WLAN_VENDOR_MEDIATEK
 if WLAN_VENDOR_MEDIATEK
 source "drivers/net/wireless/mediatek/mt7601u/Kconfig"
 source "drivers/net/wireless/mediatek/mt76/Kconfig"
+
+config MT6763_WLAN
+	tristate "MediaTek MT6763 integrated WLAN"
+	depends on MTK_MT6763_CONSYS && CFG80211
+	select CRC32
+	help
+	  Support the MT6763 Gen2 AHB WLAN interface in station mode.
+	  This driver supports 2.4 GHz legacy rates and WPA2-Personal
+	  with CCMP. It requires the device's own radio calibration and
+	  WIFI_RAM_CODE_6755 firmware under mediatek/mt6763.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mt6763_wlan.
+
 endif # WLAN_VENDOR_MEDIATEK
