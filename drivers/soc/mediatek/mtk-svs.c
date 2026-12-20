@@ -11,6 +11,7 @@
 #include <linux/completion.h>
 #include <linux/cleanup.h>
 #include <linux/cpu.h>
+#include <linux/cpufreq.h>
 #include <linux/cpuidle.h>
 #include <linux/debugfs.h>
 #include <linux/device.h>
@@ -27,6 +28,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
+#include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
@@ -34,6 +36,7 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/thermal.h>
+#include <linux/units.h>
 
 /* svs bank mode support */
 #define SVSB_MODE_ALL_DISABLE		0
@@ -1439,8 +1442,37 @@ static bool svs_mode_available(struct svs_platform *svsp, u8 mode)
 	return false;
 }
 
+struct svs_cpu_limits {
+	struct cpufreq_policy *policy;
+	struct freq_qos_request min;
+	struct freq_qos_request max;
+};
+
+static int svs_limit_cpu_freq(struct svs_cpu_limits *limits, unsigned int freq_hz)
+{
+	struct cpufreq_policy *policy = limits->policy;
+	unsigned int freq = freq_hz / HZ_PER_KHZ;
+	int ret;
+
+	ret = freq_qos_add_request(&policy->constraints, &limits->max, FREQ_QOS_MAX, freq);
+	if (ret < 0)
+		return ret;
+
+	ret = freq_qos_add_request(&policy->constraints, &limits->min, FREQ_QOS_MIN, freq);
+	if (ret < 0)
+		return ret;
+
+	/* The QoS notifier only schedules work. Apply the limits before measuring. */
+	cpufreq_update_limits(policy->cpu);
+	if (cpufreq_quick_get(policy->cpu) != freq)
+		return -EBUSY;
+
+	return 0;
+}
+
 static int svs_init01(struct svs_platform *svsp)
 {
+	struct svs_cpu_limits *limits __free(kfree) = NULL;
 	const struct svs_bank_pdata *bdata;
 	struct svs_bank *svsb;
 	unsigned long flags, time_left;
@@ -1450,6 +1482,10 @@ static int svs_init01(struct svs_platform *svsp)
 
 	if (!svs_mode_available(svsp, SVSB_MODE_INIT01))
 		return 0;
+
+	limits = kzalloc_objs(*limits, svsp->bank_max);
+	if (!limits)
+		return -ENOMEM;
 
 	/* Keep CPUs' core power on for svs_init01 initialization */
 	cpuidle_pause_and_lock();
@@ -1501,6 +1537,14 @@ static int svs_init01(struct svs_platform *svsp)
 			continue;
 
 		/*
+		 * CPUFreq caches the frequency table. Keep its OPPs available
+		 * and constrain the governor for the duration of INIT01.
+		 */
+		if (bdata->sw_id == SVSB_SWID_CPU_LITTLE ||
+		    bdata->sw_id == SVSB_SWID_CPU_BIG)
+			limits[idx].policy = cpufreq_cpu_get(bdata->cpu_id);
+
+		/*
 		 * Find the fastest freq that can be run at vboot and
 		 * fix to that freq until svs_init01 is done.
 		 */
@@ -1512,6 +1556,12 @@ static int svs_init01(struct svs_platform *svsp)
 		for (i = 0; i < bdata->opp_count; i++) {
 			opp_freq = svsb->opp_dfreq[i];
 			if (!search_done && svsb->opp_dvolt[i] <= opp_vboot) {
+				if (limits[idx].policy) {
+					ret = svs_limit_cpu_freq(&limits[idx], opp_freq);
+					if (ret)
+						goto svs_init01_finish;
+				}
+
 				ret = dev_pm_opp_adjust_voltage(svsb->opp_dev,
 								opp_freq,
 								opp_vboot,
@@ -1525,7 +1575,7 @@ static int svs_init01(struct svs_platform *svsp)
 				}
 
 				search_done = true;
-			} else {
+			} else if (!limits[idx].policy) {
 				ret = dev_pm_opp_disable(svsb->opp_dev,
 							 svsb->opp_dfreq[i]);
 				if (ret) {
@@ -1535,6 +1585,10 @@ static int svs_init01(struct svs_platform *svsp)
 					goto svs_init01_finish;
 				}
 			}
+		}
+		if (!search_done) {
+			ret = -ERANGE;
+			goto svs_init01_finish;
 		}
 	}
 
@@ -1580,7 +1634,7 @@ svs_init01_finish:
 		if (!(svsb->mode_support & SVSB_MODE_INIT01))
 			continue;
 
-		for (i = 0; i < bdata->opp_count; i++) {
+		for (i = 0; !limits[idx].policy && i < bdata->opp_count; i++) {
 			r = dev_pm_opp_enable(svsb->opp_dev,
 					      svsb->opp_dfreq[i]);
 			if (r)
@@ -1611,6 +1665,18 @@ svs_init01_finish:
 
 svs_init01_resume_cpuidle:
 	cpuidle_resume_and_unlock();
+
+	/* CPU frequency changes can select CCI OPPs. Restore those first. */
+	for (idx = 0; idx < svsp->bank_max; idx++) {
+		if (!limits[idx].policy)
+			continue;
+
+		if (freq_qos_request_active(&limits[idx].min))
+			freq_qos_remove_request(&limits[idx].min);
+		if (freq_qos_request_active(&limits[idx].max))
+			freq_qos_remove_request(&limits[idx].max);
+		cpufreq_cpu_put(limits[idx].policy);
+	}
 
 	return ret;
 }
