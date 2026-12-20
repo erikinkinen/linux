@@ -302,6 +302,7 @@
 
 		port {
 			ov16885_out: endpoint {
+				remote-endpoint = <&seninf_in0>;
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <384000000>;
 			};
@@ -835,6 +836,19 @@
 
 &dvfsrc {
 	status = "okay";
+};
+
+&seninf {
+	status = "okay";
+
+	port {
+		seninf_in0: endpoint {
+			remote-endpoint = <&ov16885_out>;
+			clock-lanes = <2>;
+			data-lanes = <1 3 0 4>;
+			link-frequencies = /bits/ 64 <384000000>;
+		};
+	};
 };
 
 &systimer {
