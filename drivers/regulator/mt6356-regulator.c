@@ -32,6 +32,13 @@ static const struct regulator_ops mt6356_vcore_ops = {
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
 };
 
+/* Report the applied state without taking over the modem supply. */
+static const struct regulator_ops mt6356_vmodem_ops = {
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_linear,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+};
+
 static const struct regulator_ops mt6356_ldo_ops = {
 	.enable = regulator_enable_regmap,
 	.disable = regulator_disable_regmap,
@@ -151,6 +158,24 @@ static const struct mt6356_regulator_info mt6356_regulators[] = {
 			.uV_step = 6250,
 			.vsel_reg = MT6356_BUCK_VCORE_DBG0,
 			.vsel_mask = GENMASK(6, 0),
+		},
+	},
+	{
+		.desc = {
+			.name = "VMODEM",
+			.of_match = "buck-vmodem",
+			.regulators_node = "regulators",
+			.id = 13,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &mt6356_vmodem_ops,
+			.n_voltages = 128,
+			.min_uV = 500000,
+			.uV_step = 6250,
+			.vsel_reg = MT6356_BUCK_VMODEM_DBG0,
+			.vsel_mask = GENMASK(6, 0),
+			.enable_reg = MT6356_BUCK_VMODEM_DBG1,
+			.enable_mask = BIT(0),
 		},
 	},
 	MT6356_LDO(2, VLDO28, "ldo-vldo28", vldo28),
