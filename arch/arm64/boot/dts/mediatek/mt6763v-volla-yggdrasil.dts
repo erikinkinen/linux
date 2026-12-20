@@ -280,6 +280,35 @@
 	};
 };
 
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	rear_camera: camera@36 {
+		compatible = "ovti,ov16885";
+		reg = <0x36>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
+		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D52>;
+		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
+		enable-gpios = <&pio 20 GPIO_ACTIVE_HIGH>;
+		avdd-supply = <&mt6356_vcama>;
+		dovdd-supply = <&mt6356_vcamio>;
+		dvdd-supply = <&mt6356_vcamd>;
+
+		port {
+			ov16885_out: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <384000000>;
+			};
+		};
+	};
+};
+
 &i2c3 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c3_pins>;
@@ -416,6 +445,12 @@
 		};
 	};
 
+	cam0_mclk_pins: cam0-mclk-pins {
+		pins-mclk {
+			pinmux = <MT6763_GPIO99__FUNC_CMMCLK0>;
+		};
+	};
+
 	i2c0_pins: i2c0-pins {
 		pins-bus {
 			pinmux = <MT6763_GPIO82__FUNC_SDA0>,
@@ -429,6 +464,15 @@
 				 <MT6763_GPIO84__FUNC_SCL1>;
 			bias-pull-up;
 			input-enable;
+		};
+	};
+
+	i2c2_pins: i2c2-pins {
+		pins-bus {
+			pinmux = <MT6763_GPIO103__FUNC_SCL2>,
+				 <MT6763_GPIO104__FUNC_SDA2>;
+			input-enable;
+			bias-pull-up;
 		};
 	};
 
@@ -716,6 +760,27 @@
 			mt6356_vcore: buck-vcore {
 				regulator-name = "vcore";
 				regulator-always-on;
+			};
+
+			mt6356_vcama: ldo-vcama {
+				regulator-name = "vcama";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+
+			mt6356_vcamd: ldo-vcamd {
+				regulator-name = "vcamd";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-enable-ramp-delay = <264>;
+			};
+
+			mt6356_vcamio: ldo-vcamio {
+				regulator-name = "vcamio";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-enable-ramp-delay = <264>;
 			};
 
 			mt6356_vemc: ldo-vemc {
