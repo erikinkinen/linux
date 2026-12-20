@@ -37,7 +37,9 @@ properties:
               - samsung,exynos850-mali
           - const: arm,mali-bifrost # Mali Bifrost GPU model/revision is fully discoverable
       - items:
-          - const: mediatek,mt6768-mali
+          - enum:
+              - mediatek,mt6763-mali
+              - mediatek,mt6768-mali
           - const: mediatek,mt8186-mali
           - const: arm,mali-bifrost
       - items:
