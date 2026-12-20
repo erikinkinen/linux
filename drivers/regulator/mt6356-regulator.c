@@ -52,43 +52,29 @@ static const unsigned int vldo28_voltages[] = {
 	[11] = 3000000,
 };
 
+#define MT6356_LDO(_id, _name, _match, _table)			\
+{								\
+	.desc = {						\
+		.name = #_name,					\
+		.of_match = _match,				\
+		.regulators_node = "regulators",		\
+		.id = _id,					\
+		.type = REGULATOR_VOLTAGE,			\
+		.owner = THIS_MODULE,				\
+		.ops = &mt6356_ldo_ops,				\
+		.n_voltages = ARRAY_SIZE(_table##_voltages),	\
+		.volt_table = _table##_voltages,		\
+		.vsel_reg = MT6356_##_name##_ANA_CON0,		\
+		.vsel_mask = GENMASK(11, 8),			\
+		.enable_reg = MT6356_LDO_##_name##_CON0,	\
+		.enable_mask = BIT(0),				\
+	},							\
+	.status_reg = MT6356_LDO_##_name##_CON1,		\
+}
+
 static const struct mt6356_regulator_info mt6356_regulators[] = {
-	{
-		.desc = {
-			.name = "VLDO28",
-			.of_match = "ldo-vldo28",
-			.regulators_node = "regulators",
-			.id = 2,
-			.type = REGULATOR_VOLTAGE,
-			.owner = THIS_MODULE,
-			.ops = &mt6356_ldo_ops,
-			.n_voltages = ARRAY_SIZE(vldo28_voltages),
-			.volt_table = vldo28_voltages,
-			.vsel_reg = MT6356_VLDO28_ANA_CON0,
-			.vsel_mask = GENMASK(11, 8),
-			.enable_reg = MT6356_LDO_VLDO28_CON0,
-			.enable_mask = BIT(0),
-		},
-		.status_reg = MT6356_LDO_VLDO28_CON1,
-	},
-	{
-		.desc = {
-			.name = "VEMC",
-			.of_match = "ldo-vemc",
-			.regulators_node = "regulators",
-			.id = 0,
-			.type = REGULATOR_VOLTAGE,
-			.owner = THIS_MODULE,
-			.ops = &mt6356_ldo_ops,
-			.n_voltages = ARRAY_SIZE(vemc_voltages),
-			.volt_table = vemc_voltages,
-			.vsel_reg = MT6356_VEMC_ANA_CON0,
-			.vsel_mask = GENMASK(11, 8),
-			.enable_reg = MT6356_LDO_VEMC_CON0,
-			.enable_mask = BIT(0),
-		},
-		.status_reg = MT6356_LDO_VEMC_CON1,
-	},
+	MT6356_LDO(2, VLDO28, "ldo-vldo28", vldo28),
+	MT6356_LDO(0, VEMC, "ldo-vemc", vemc),
 	{
 		.desc = {
 			.name = "VIO18",
