@@ -16,6 +16,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/sched/clock.h>
 #include <linux/slab.h>
+#include <linux/soc/mediatek/mt6763-sspm.h>
 #include <linux/string.h>
 #include <linux/suspend.h>
 
@@ -118,6 +119,55 @@ static void mt6763_sspm_unregister_notifier(void *data)
 #define MT6763_SLEEP_TIMER_MAX	(U32_MAX - 30 * MT6763_SLEEP_TIMER_HZ)
 
 static struct mt6763_sspm *sleep_sspm;
+
+#define MT6763_SIP_VCOREFS		0xc2000220
+#define MT6763_DRAM_WORKAROUND		BIT(8)
+#define MT6763_RUN_COMMON_SCENARIO	BIT(10)
+#define MT6763_PCM_REG15		0x13c
+#define MT6763_VCORE_HIGH		47	/* MT6356, 793750 uV */
+#define MT6763_VCORE_LOW		36	/* MT6356, 725000 uV */
+
+int mt6763_sspm_init_vcore(struct device *supplier, unsigned int opp, bool resume)
+{
+	struct mt6763_sspm *sspm = dev_get_drvdata(supplier);
+	struct arm_smccc_res res;
+	u32 status;
+	s32 ack;
+	int ret;
+
+	/* The same SiP ID selects system suspend on the second firmware ABI. */
+	if (!sspm || sspm != sleep_sspm || sspm->sleep_abi != &mt6763_sleep_v1 ||
+	    device_property_present(supplier, "external-buck-supply"))
+		return -ENODEV;
+
+	if (resume) {
+		/* A retained PCM is already running the common power scenario. */
+		ret = regmap_read(sspm->spm, MT6763_PCM_REG15, &status);
+		if (ret || status)
+			return ret;
+	} else {
+		/* DRAM erratum on this revision requires high VCORE at OPP1 too. */
+		const u32 msg[MT6763_SSPM_SUSPEND_WORDS] = {
+			MT6763_SSPM_VCORE_PWRAP,
+			MT6763_VCORE_HIGH, MT6763_VCORE_HIGH,
+			MT6763_VCORE_LOW, MT6763_VCORE_LOW,
+		};
+
+		if (sspm->prepared)
+			return -EBUSY;
+		ret = mt6763_sspm_suspend_xfer(&sspm->mailbox, msg, &ack);
+		if (ret || ack < 0)
+			return ret ?: -EIO;
+	}
+
+	arm_smccc_smc(MT6763_SIP_VCOREFS, 0, opp, MT6763_DRAM_WORKAROUND,
+		      0, 0, 0, 0, &res);
+	if (res.a0)
+		return -EIO;
+	arm_smccc_smc(MT6763_SIP_VCOREFS, 1, MT6763_RUN_COMMON_SCENARIO,
+		      0, 0, 0, 0, 0, &res);
+	return res.a0 ? -EIO : 0;
+}
 
 static int mt6763_sleep_get_config(struct device *dev,
 				   const struct mt6763_sleep_abi *abi,
@@ -289,11 +339,7 @@ static int mt6763_sleep_register(struct platform_device *pdev,
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
-	/*
-	 * Firmware dependency until DVFSRC has its own driver.
-	 * Keep its bus clock owned across sleep; do not access raw registers
-	 * or substitute a global critical-clock/ignore-unused workaround.
-	 */
+	/* Firmware uses this clock during suspend even without a devfreq client. */
 	dvfsrc_clk = devm_clk_get_enabled(&pdev->dev, "dvfsrc");
 	if (IS_ERR(dvfsrc_clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc_clk),

@@ -9,6 +9,7 @@ enum mt6763_sspm_command {
 	MT6763_SSPM_RESUME = 1,
 	MT6763_SSPM_PREPARE = 8,
 	MT6763_SSPM_POST = 9,
+	MT6763_SSPM_VCORE_PWRAP = 16,
 };
 
 static inline void mt6763_sspm_build_message(u32 message[MT6763_SSPM_SUSPEND_WORDS],

@@ -31022,6 +31022,7 @@ F:	include/dt-bindings/reset/mediatek,mt6789-wdt.h
 F:	include/dt-bindings/reset/mediatek,mt6877-wdt.h
 F:	include/linux/mfd/mt6356/core.h
 F:	include/linux/mfd/mt6356/registers.h
+F:	include/linux/soc/mediatek/mt6763-sspm.h
 F:	sound/soc/mediatek/mt6768/
 
 VOLTAGE AND CURRENT REGULATOR FRAMEWORK
