@@ -369,7 +369,6 @@
 
 struct mtk_mutex {
 	u8 id;
-	bool claimed;
 };
 
 enum mtk_mutex_sof_id {
@@ -404,6 +403,7 @@ struct mtk_mutex_ctx {
 	struct clk			*clk;
 	void __iomem			*regs;
 	struct mtk_mutex		mutex[MTK_MUTEX_MAX_HANDLES];
+	unsigned long			claimed;
 	const struct mtk_mutex_data	*data;
 	phys_addr_t			addr;
 	struct cmdq_client_reg		cmdq_reg;
@@ -1037,6 +1037,21 @@ static const struct mtk_mutex_data mt8365_mutex_driver_data = {
 	.no_clk = true,
 };
 
+struct mtk_mutex *mtk_mutex_get_by_id(struct device *dev, unsigned int id)
+{
+	struct mtk_mutex_ctx *mtx = dev_get_drvdata(dev);
+
+	if (!mtx)
+		return ERR_PTR(-EPROBE_DEFER);
+	if (id >= MTK_MUTEX_MAX_HANDLES)
+		return ERR_PTR(-EINVAL);
+	if (test_and_set_bit(id, &mtx->claimed))
+		return ERR_PTR(-EBUSY);
+
+	return &mtx->mutex[id];
+}
+EXPORT_SYMBOL_GPL(mtk_mutex_get_by_id);
+
 struct mtk_mutex *mtk_mutex_get(struct device *dev)
 {
 	struct mtk_mutex_ctx *mtx = dev_get_drvdata(dev);
@@ -1046,10 +1061,8 @@ struct mtk_mutex *mtk_mutex_get(struct device *dev)
 		return ERR_PTR(-EPROBE_DEFER);
 
 	for (i = 0; i < MTK_MUTEX_MAX_HANDLES; i++)
-		if (!mtx->mutex[i].claimed) {
-			mtx->mutex[i].claimed = true;
+		if (!test_and_set_bit(i, &mtx->claimed))
 			return &mtx->mutex[i];
-		}
 
 	return ERR_PTR(-EBUSY);
 }
@@ -1062,7 +1075,7 @@ void mtk_mutex_put(struct mtk_mutex *mutex)
 
 	WARN_ON(&mtx->mutex[mutex->id] != mutex);
 
-	mutex->claimed = false;
+	clear_bit(mutex->id, &mtx->claimed);
 }
 EXPORT_SYMBOL_GPL(mtk_mutex_put);
 
