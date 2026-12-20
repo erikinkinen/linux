@@ -1115,15 +1115,14 @@ static void u2_phy_instance_set_mode(struct mtk_tphy *tphy,
 		/* We are managing role in workqueue */
 		if (instance->software_role_switch)
 			return;
-		if (tphy->pdata->sw_force_role) {
-			tmp &= ~(P2C_RG_VBUSVALID | P2C_RG_BVALID |
-				 P2C_RG_AVALID);
-			tmp |= P2C_FORCE_ALL_MASK | P2C_RG_SESSEND |
-			       P2C_RG_IDPULLUP;
-		} else {
-			tmp &= ~P2C_FORCE_IDDIG;
-		}
-		tmp &= ~P2C_RG_IDDIG;
+		/*
+		 * OTG is also the initial mode before a role provider binds.
+		 * Leave session validity to power_on/off and release the
+		 * ID and B-device overrides from a previous forced role.
+		 */
+		if (tphy->pdata->sw_force_role)
+			tmp &= ~(P2C_FORCE_IDPULLUP | P2C_FORCE_BVALID);
+		tmp &= ~(P2C_FORCE_IDDIG | P2C_RG_IDDIG);
 		break;
 	default:
 		return;
