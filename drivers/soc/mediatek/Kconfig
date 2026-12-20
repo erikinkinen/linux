@@ -118,6 +118,21 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_MT6763_CONSYS
+	tristate "MediaTek MT6763 connectivity subsystem"
+	depends on ARM64 && HAVE_ARM_SMCCC && PM_GENERIC_DOMAINS_OF
+	depends on RESET_CONTROLLER && REGULATOR
+	select CRC16
+	select FW_LOADER
+	select MFD_SYSCON
+	help
+	  Manage the supplies, reference clock, reset and power domain for the
+	  connectivity processor in MT6763 systems using the shared oscillator.
+	  Boot and calibrate the radio firmware through BTIF and power down
+	  when idle. Bluetooth support requires the separate HCI driver.
+
+	  If built as a module, it will be called mt6763-consys.
+
 config MTK_MT6763_SSPM
 	bool "MediaTek MT6763 boot-firmware SSPM handoff"
 	depends on ARM64 && ARCH_MEDIATEK
