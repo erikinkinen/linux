@@ -30931,6 +30931,7 @@ F:	drivers/cpuidle/cpuidle-mt6763.c
 F:	drivers/cpuidle/cpuidle-mt6789-protocol.c
 F:	drivers/cpuidle/cpuidle-mt6789-protocol.h
 F:	drivers/cpuidle/cpuidle-mt6789.c
+F:	drivers/devfreq/mt6763-dvfsrc.c
 F:	drivers/gpu/drm/panel/panel-boe-rm692e5.c
 F:	drivers/gpu/drm/panel/panel-chipone-icnl9911c.c
 F:	drivers/gpu/drm/panel/panel-focaltech-ft8720.c
