@@ -455,6 +455,15 @@
 			};
 		};
 
+		auxadc: auxadc@11001000 {
+			compatible = "mediatek,mt6763-auxadc", "mediatek,mt6765-auxadc";
+			reg = <0 0x11001000 0 0x1000>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_AUXADC_CG>;
+			clock-names = "main";
+			nvmem-cells = <&auxadc_calibration>;
+			#io-channel-cells = <1>;
+		};
+
 		disp_pwm: pwm@1100e000 {
 			compatible = "mediatek,mt6763-disp-pwm";
 			reg = <0 0x1100e000 0 0x1000>;
@@ -598,6 +607,35 @@
 			dr_mode = "otg";
 
 			status = "disabled";
+		};
+
+		efuse: efuse@11f10000 {
+			compatible = "mediatek,mt6763-efuse", "mediatek,efuse";
+			reg = <0 0x11f10000 0 0x1000>;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				cpu_segment: cpu-segment@50 {
+					reg = <0x50 0x1>;
+					bits = <4 4>;
+				};
+
+				thermal_calibration: calibration@180 {
+					reg = <0x180 0xc>;
+				};
+
+				auxadc_calibration: calibration@198 {
+					reg = <0x198 0x4>;
+				};
+
+				cpu_speedbin: cpu-speedbin@588 {
+					reg = <0x588 0x1>;
+					bits = <0 3>;
+				};
+			};
 		};
 
 		usb2phy: t-phy@11f40000 {
