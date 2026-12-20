@@ -40,6 +40,17 @@ properties:
     items:
       - description: Clock that drives the DVFSRC MCU
 
+  mediatek,spm-firmware-index:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      DRAM configuration used by the MT6768 system power manager to
+      select its voltage and memory frequency scaling firmware.
+        0 - dual-channel LPDDR4 at 3200 MT/s
+        1 - dual-channel LPDDR4X at 3600 MT/s
+        2 - dual-channel LPDDR4X at 3200 MT/s
+        3 - single-channel LPDDR3 at 1866 MT/s
+    enum: [0, 1, 2, 3]
+
   regulators:
     type: object
     $ref: /schemas/regulator/mediatek,mt6873-dvfsrc-regulator.yaml#
@@ -53,6 +64,18 @@ required:
   - reg
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6768-dvfsrc
+    then:
+      required:
+        - clocks
+        - mediatek,spm-firmware-index
+    else:
+      properties:
+        mediatek,spm-firmware-index: false
+
   - if:
       properties:
         compatible:
