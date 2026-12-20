@@ -16,6 +16,7 @@
 #include "clk-gate.h"
 #include "clk-mux.h"
 #include "clk-pll.h"
+#include "reset.h"
 
 #include <dt-bindings/clock/mediatek,mt6763-clk.h>
 
@@ -960,11 +961,25 @@ free_data:
 	return ret;
 }
 
+static u16 mt6763_infra_rst_ofs[] = {
+	INFRA_RST0_SET_OFFSET,
+};
+
+static const struct mtk_clk_rst_desc mt6763_infra_rst_desc = {
+	.version = MTK_RST_SET_CLR,
+	.rst_bank_ofs = mt6763_infra_rst_ofs,
+	.rst_bank_nr = ARRAY_SIZE(mt6763_infra_rst_ofs),
+};
+
 static int clk_mt6763_infracfg_ao_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct clk_hw_onecell_data *clk_data;
 	int ret;
+
+	ret = mtk_register_reset_controller_with_dev(&pdev->dev, &mt6763_infra_rst_desc);
+	if (ret)
+		return ret;
 
 	clk_data = mtk_alloc_clk_data(CLK_INFRACFG_AO_NR_CLK);
 	if (!clk_data)
