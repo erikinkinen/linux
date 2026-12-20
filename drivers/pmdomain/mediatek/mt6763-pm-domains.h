@@ -118,6 +118,28 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6763[] = {
 		},
 		.caps = MT6763_PD_OFF,
 	},
+	[MT6763_POWER_DOMAIN_AUDIO] = {
+		.name = "audio",
+		.sta_mask = BIT(24),
+		.ctl_offs = 0x0314,
+		.pwr_sta_offs = 0x0180,
+		.pwr_sta2nd_offs = 0x0184,
+		.sram_pdn_bits = GENMASK(11, 8),
+		.sram_pdn_ack_bits = GENMASK(15, 12),
+		.caps = MT6763_PD_OFF | MTK_SCPD_SEQUENTIAL_SRAM,
+	},
+	[MT6763_POWER_DOMAIN_CONN] = {
+		.name = "conn",
+		.sta_mask = BIT(1),
+		.ctl_offs = 0x032c,
+		.pwr_sta_offs = 0x0180,
+		.pwr_sta2nd_offs = 0x0184,
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, GENMASK(14, 13),
+					0x02a0, 0x02a4, 0x0228),
+		},
+		.caps = MT6763_PD_OFF | MTK_SCPD_ACTIVE_WAKEUP,
+	},
 };
 
 static const struct scpsys_soc_data mt6763_scpsys_data = {
