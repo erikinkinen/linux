@@ -30992,6 +30992,7 @@ F:	include/dt-bindings/clock/mediatek,mt6877-clk.h
 F:	include/dt-bindings/clock/mediatek,mt6878-clock.h
 F:	include/dt-bindings/gce/mediatek,mt6789-gce.h
 F:	include/dt-bindings/gce/mt6878-gce.h
+F:	include/dt-bindings/iio/adc/mediatek,mt6356-auxadc.h
 F:	include/dt-bindings/interconnect/mediatek,mt6768.h
 F:	include/dt-bindings/interconnect/mediatek,mt6789.h
 F:	include/dt-bindings/mailbox/mediatek,mt6768-gce.h
