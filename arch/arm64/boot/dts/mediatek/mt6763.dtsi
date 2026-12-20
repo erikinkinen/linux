@@ -9,6 +9,7 @@
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/power/mediatek,mt6763-power.h>
 #include <dt-bindings/reset/mediatek,mt6763-resets.h>
+#include <dt-bindings/reset/mediatek,mt6768-wdt.h>
 #include <dt-bindings/thermal/thermal.h>
 
 / {
@@ -622,6 +623,27 @@
 			status = "disabled";
 		};
 
+		consys: connectivity@18070000 {
+			compatible = "mediatek,mt6763-consys";
+			reg = <0 0x18070000 0 0x200>,
+			      <0 0x180b2000 0 0x100>;
+			reg-names = "mcu", "afe";
+			interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>;
+			clocks = <&clk26m>;
+			clock-names = "xo";
+			resets = <&watchdog MT6768_TOPRGU_CONN_MCU_RST>;
+			reset-names = "mcu";
+			mediatek,btif = <&btif>;
+			mediatek,infracfg = <&infracfg_ao>;
+			status = "disabled";
+
+			consys_mcu: mcu {
+				power-domains = <&spm MT6763_POWER_DOMAIN_CONN>;
+				power-domain-names = "conn";
+			};
+		};
+
 		camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6763-camsys", "syscon";
 			reg = <0 0x1a000000 0 0x1000>;
@@ -952,6 +974,14 @@
 			status = "disabled";
 		};
 
+		btif: btif@1100c000 {
+			compatible = "mediatek,mt6763-btif";
+			reg = <0 0x1100c000 0 0x1000>;
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_BTIF_CG>;
+			status = "disabled";
+		};
+
 		disp_pwm: pwm@1100e000 {
 			compatible = "mediatek,mt6763-disp-pwm";
 			reg = <0 0x1100e000 0 0x1000>;
@@ -1241,9 +1271,10 @@
 			#interrupt-cells = <2>;
 		};
 
-		watchdog@10007000 {
+		watchdog: watchdog@10007000 {
 			compatible = "mediatek,mt6763-wdt", "mediatek,mt6768-wdt";
 			reg = <0 0x10007000 0 0x1000>;
+			#reset-cells = <1>;
 		};
 
 		apmixed: clock-controller@1000c000 {
