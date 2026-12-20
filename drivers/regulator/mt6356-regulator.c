@@ -23,6 +23,12 @@ static int mt6356_is_enabled(struct regulator_dev *rdev)
 	return ret ? ret : !!(value & BIT(15));
 }
 
+/* The system power manager owns VCORE and switches its voltage at runtime. */
+static const struct regulator_ops mt6356_vcore_ops = {
+	.list_voltage = regulator_list_voltage_linear,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+};
+
 static const struct regulator_ops mt6356_ldo_ops = {
 	.enable = regulator_enable_regmap,
 	.disable = regulator_disable_regmap,
@@ -80,6 +86,22 @@ static const unsigned int vldo28_voltages[] = {
 }
 
 static const struct mt6356_regulator_info mt6356_regulators[] = {
+	{
+		.desc = {
+			.name = "VCORE",
+			.of_match = "buck-vcore",
+			.regulators_node = "regulators",
+			.id = 5,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &mt6356_vcore_ops,
+			.n_voltages = 128,
+			.min_uV = 500000,
+			.uV_step = 6250,
+			.vsel_reg = MT6356_BUCK_VCORE_DBG0,
+			.vsel_mask = GENMASK(6, 0),
+		},
+	},
 	MT6356_LDO(2, VLDO28, "ldo-vldo28", vldo28),
 	MT6356_LDO(0, VEMC, "ldo-vemc", vemc),
 	{
