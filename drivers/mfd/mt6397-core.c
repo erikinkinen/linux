@@ -32,6 +32,8 @@
 #define MT6323_RTC_BASE		0x8000
 #define MT6323_RTC_SIZE		0x40
 
+#define MT6356_RTC_SIZE		0x3e
+
 #define MT6357_RTC_BASE		0x0588
 #define MT6357_RTC_SIZE		0x3c
 
@@ -50,6 +52,11 @@
 static const struct resource mt6323_rtc_resources[] = {
 	DEFINE_RES_MEM(MT6323_RTC_BASE, MT6323_RTC_SIZE),
 	DEFINE_RES_IRQ(MT6323_IRQ_STATUS_RTC),
+};
+
+static const struct resource mt6356_rtc_resources[] = {
+	DEFINE_RES_MEM(MT6356_RTC_BBPU, MT6356_RTC_SIZE),
+	DEFINE_RES_IRQ(MT6356_IRQ_RTC),
 };
 
 static const struct resource mt6357_rtc_resources[] = {
@@ -154,6 +161,11 @@ static const struct mfd_cell mt6356_devs[] = {
 		.num_resources = ARRAY_SIZE(mt6356_keys_resources),
 		.resources = mt6356_keys_resources,
 		.of_compatible = "mediatek,mt6356-keys",
+	}, {
+		.name = "mt6356-rtc",
+		.num_resources = ARRAY_SIZE(mt6356_rtc_resources),
+		.resources = mt6356_rtc_resources,
+		.of_compatible = "mediatek,mt6356-rtc",
 	},
 };
 
