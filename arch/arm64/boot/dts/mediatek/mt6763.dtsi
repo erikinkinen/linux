@@ -626,10 +626,12 @@
 		consys: connectivity@18070000 {
 			compatible = "mediatek,mt6763-consys";
 			reg = <0 0x18070000 0 0x200>,
-			      <0 0x180b2000 0 0x100>;
-			reg-names = "mcu", "afe";
+			      <0 0x180b2000 0 0x100>,
+			      <0 0x180f0000 0 0x5c>;
+			reg-names = "mcu", "afe", "wlan";
 			interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
-				     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>;
+				     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>,
+				     <GIC_SPI 270 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&clk26m>;
 			clock-names = "xo";
 			resets = <&watchdog MT6768_TOPRGU_CONN_MCU_RST>;
