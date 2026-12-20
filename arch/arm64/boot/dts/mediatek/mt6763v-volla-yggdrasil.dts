@@ -139,7 +139,7 @@
 			no-map;
 		};
 
-		consys {
+		consys_mem: consys {
 			#address-cells = <2>;
 			#size-cells = <2>;
 			no-map;
@@ -170,6 +170,26 @@
 };
 
 &power_domain_audio {
+	status = "okay";
+};
+
+&btif {
+	status = "okay";
+};
+
+&consys {
+	vcn18-supply = <&mt6356_vcn18>;
+	vcn28-supply = <&mt6356_vcn28>;
+	vcn33-bt-supply = <&mt6356_vcn33_bt>;
+	vcn33-wifi-supply = <&mt6356_vcn33_wifi>;
+	status = "okay";
+};
+
+&consys_mcu {
+	memory-region = <&consys_mem>;
+};
+
+&power_domain_conn {
 	status = "okay";
 };
 
@@ -831,6 +851,24 @@
 				regulator-min-microvolt = <1800000>;
 				regulator-max-microvolt = <1800000>;
 				regulator-enable-ramp-delay = <264>;
+			};
+
+			mt6356_vcn18: ldo-vcn18 {
+				regulator-name = "vcn18";
+			};
+
+			mt6356_vcn28: ldo-vcn28 {
+				regulator-name = "vcn28";
+			};
+
+			mt6356_vcn33_bt: ldo-vcn33-bt {
+				regulator-name = "vcn33-bt";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mt6356_vcn33_wifi: ldo-vcn33-wifi {
+				regulator-name = "vcn33-wifi";
 			};
 
 			mt6356_vemc: ldo-vemc {
