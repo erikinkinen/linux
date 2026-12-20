@@ -60,6 +60,7 @@ enum scpsys_bus_prot_flags {
 	BUS_PROT_IGNORE_CLR_ACK = BIT(2),
 	BUS_PROT_INVERTED = BIT(3),
 	BUS_PROT_IGNORE_SUBCLK = BIT(4),
+	BUS_PROT_IGNORE_SET_ACK = BIT(5),
 };
 
 enum scpsys_bus_prot_block {
@@ -121,6 +122,7 @@ struct scpsys_bus_prot_data {
 	u32 bus_prot_set;
 	u32 bus_prot_clr;
 	u32 bus_prot_sta_mask;
+	u32 bus_prot_busy_mask;
 	u32 bus_prot_sta;
 	u8 flags;
 };

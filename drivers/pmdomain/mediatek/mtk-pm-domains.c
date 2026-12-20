@@ -226,21 +226,25 @@ static int scpsys_bus_protect_clear(struct scpsys_domain *pd,
 	struct regmap *sta_regmap = scpsys_bus_protect_get_sta_regmap(pd, bpd);
 	struct regmap *regmap = scpsys_bus_protect_get_regmap(pd, bpd);
 	u32 sta_mask = bpd->bus_prot_sta_mask;
+	u32 busy_mask = bpd->bus_prot_busy_mask;
 	u32 expected_ack;
 	u32 val;
+	int ret;
 
 	expected_ack = (bpd->bus_prot_sta_block == BUS_PROT_BLOCK_INFRA_NAO ? sta_mask : 0);
 
 	if (bpd->flags & BUS_PROT_REG_UPDATE)
-		regmap_clear_bits(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
+		ret = regmap_clear_bits(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
 	else
-		regmap_write(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
+		ret = regmap_write(regmap, bpd->bus_prot_clr, bpd->bus_prot_set_clr_mask);
 
-	if (bpd->flags & BUS_PROT_IGNORE_CLR_ACK)
-		return 0;
+	if (ret || (bpd->flags & BUS_PROT_IGNORE_CLR_ACK))
+		return ret;
 
-	return regmap_read_poll_timeout(sta_regmap, bpd->bus_prot_sta,
-					val, (val & sta_mask) == expected_ack,
+	/* A disconnected AXI port can also acknowledge by going idle. */
+	return regmap_read_poll_timeout(sta_regmap, bpd->bus_prot_sta, val,
+					(val & sta_mask) == expected_ack ||
+					(busy_mask && !(val & busy_mask)),
 					MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
 }
 
@@ -251,11 +255,15 @@ static int scpsys_bus_protect_set(struct scpsys_domain *pd,
 	struct regmap *regmap = scpsys_bus_protect_get_regmap(pd, bpd);
 	u32 sta_mask = bpd->bus_prot_sta_mask;
 	u32 val;
+	int ret;
 
 	if (bpd->flags & BUS_PROT_REG_UPDATE)
-		regmap_set_bits(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
+		ret = regmap_set_bits(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
 	else
-		regmap_write(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
+		ret = regmap_write(regmap, bpd->bus_prot_set, bpd->bus_prot_set_clr_mask);
+
+	if (ret || (bpd->flags & BUS_PROT_IGNORE_SET_ACK))
+		return ret;
 
 	return regmap_read_poll_timeout(sta_regmap, bpd->bus_prot_sta,
 					val, (val & sta_mask) == sta_mask,
@@ -828,8 +836,12 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 	int ret;
 
 	ret = scpsys_bus_protect_enable(pd, 0);
-	if (ret < 0)
+	if (ret < 0) {
+		/* Reconnect the AXI port if its idle handshake failed. */
+		if (pd->data->bp_cfg[0].bus_prot_busy_mask)
+			scpsys_bus_protect_disable(pd, 0);
 		return ret;
+	}
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MODEM_SECURE_PWRSEQ)) {
 		ret = scpsys_modem_sec_power_on(false);
