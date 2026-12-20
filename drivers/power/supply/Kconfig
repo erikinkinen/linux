@@ -518,6 +518,18 @@ config BATTERY_MAX1721X
 	  Say Y here to enable support for the MAX17211/MAX17215 standalone
 	  battery gas-gauge.
 
+config BATTERY_MT6356
+	tristate "MediaTek MT6356 battery fuel gauge"
+	depends on MFD_MT6397 && IIO
+	help
+	  Say Y here to estimate capacity and measure battery voltage, current,
+	  charge and temperature on boards with a MediaTek MT6356 PMIC. It
+	  also needs the MT6356 auxiliary ADC to read the battery voltage
+	  and the external battery pack thermistor.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mt6356-fg.
+
 config BATTERY_TWL4030_MADC
 	tristate "TWL4030 MADC battery driver"
 	depends on TWL4030_MADC
