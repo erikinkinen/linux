@@ -17,6 +17,7 @@ static struct mtk_icc_node ddr_emi = {
 	.name = "ddr-emi",
 	.id = SLAVE_DDR_EMI,
 	.ep = 1,
+	.single_bw = true,
 };
 
 static struct mtk_icc_node mcusys = {
