@@ -1293,7 +1293,7 @@ config MEDIATEK_MT6359_AUXADC
 	tristate "MediaTek MT6359 PMIC AUXADC driver"
 	depends on MFD_MT6397
 	help
-	  Say yes here to enable support for MediaTek MT6357, MT6358 and
+	  Say yes here to enable support for MediaTek MT6356, MT6357, MT6358 and
 	  MT6359 PMICs Auxiliary ADC.
 	  This driver provides multiple channels for system monitoring,
 	  such as battery voltage, PMIC temperature, and others.

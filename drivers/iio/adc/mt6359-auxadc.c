@@ -21,6 +21,7 @@
 
 #include <linux/mfd/mt6397/core.h>
 
+#include <dt-bindings/iio/adc/mediatek,mt6356-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6357-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6359-auxadc.h>
@@ -35,6 +36,7 @@
 /* For PMIC_RG_RESET_VAL and MT6358_IMP0_CLEAR, the bits specific purpose is unknown. */
 #define PMIC_RG_RESET_VAL		(BIT(0) | BIT(3))
 #define PMIC_AUXADC_RDY_BIT		BIT(15)
+#define MT6356_BATON_TDET_EN		BIT(1)
 #define MT6357_IMP_ADC_NUM		30
 #define MT6358_IMP_ADC_NUM		28
 
@@ -147,6 +149,8 @@ struct mtk_pmic_auxadc_chan {
  * @regs:           List of PMIC specific registers
  * @sec_unlock_key: Security unlock key for HK_TOP writes
  * @vref_mV:        AUXADC Reference Voltage (VREF) in millivolts
+ * @baton_ctrl:     Battery detection control register shared with VBIF
+ * @req_clr_offset: Offset from request SET to CLR, zero for direct writes
  * @imp_adc_num:    ADC channel for battery impedance readings
  * @is_spmi:        Defines whether this PMIC communicates over SPMI
  * @no_reset:       If true, this PMIC does not support ADC reset
@@ -160,6 +164,8 @@ struct mtk_pmic_auxadc_info {
 	const u16 *regs;
 	u16 sec_unlock_key;
 	u32 vref_mV;
+	u16 baton_ctrl;
+	u8 req_clr_offset;
 	u8 imp_adc_num;
 	bool is_spmi;
 	bool no_reset;
@@ -203,6 +209,32 @@ struct mtk_pmic_auxadc_info {
 	.indexed = 1,								\
 	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE)	\
 }
+
+/* The AP has dedicated output registers for BATADC and ISENSE. */
+static const struct iio_chan_spec mt6356_auxadc_channels[] = {
+	MTK_PMIC_IIO_CHAN(MT6356, bat_adc, BATADC, 25, 15, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6356, isense, ISENSE, 27, 15, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6356, cdt_v, VCDT, 2, 12, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6356, batt_temp, BAT_TEMP, 3, 12, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6356, bif_v, VBIF, 11, 12, IIO_VOLTAGE),
+	MTK_PMIC_IIO_CHAN(MT6356, bat_id, BATID, 43, 12, IIO_VOLTAGE),
+};
+
+static const struct mtk_pmic_auxadc_chan mt6356_auxadc_ch_desc[] = {
+	MTK_PMIC_ADC_CHAN(BATADC, PMIC_AUXADC_RQST0, 0, 0, 0, 128, 3, 1),
+	MTK_PMIC_ADC_CHAN(ISENSE, PMIC_AUXADC_RQST0, 1, 0, 0, 128, 3, 1),
+	MTK_PMIC_ADC_CHAN(VCDT, PMIC_AUXADC_RQST0, 2, 0, 0, 8, 1, 1),
+	MTK_PMIC_ADC_CHAN(BAT_TEMP, PMIC_AUXADC_RQST0, 3, 0, 0, 8, 2, 1),
+	MTK_PMIC_ADC_CHAN(VBIF, PMIC_AUXADC_RQST0, 11, 0, 0, 8, 2, 1),
+	MTK_PMIC_ADC_CHAN(BATID, PMIC_AUXADC_RQST1, 3, 0, 0, 8, 2, 1),
+};
+
+static const u16 mt6356_auxadc_regs[] = {
+	[PMIC_AUXADC_ADC0]	= 0x0786,
+	/* Use the SET aliases to preserve requests from the modem and GPS. */
+	[PMIC_AUXADC_RQST0]	= 0x07ee,
+	[PMIC_AUXADC_RQST1]	= 0x07fa,
+};
 
 static const struct iio_chan_spec mt6357_auxadc_channels[] = {
 	MTK_PMIC_IIO_CHAN(MT6357, bat_adc, BATADC, 0, 15, IIO_VOLTAGE),
@@ -548,6 +580,19 @@ static int mt6359_read_imp(struct mt6359_auxadc *adc_dev,
 	return 0;
 }
 
+static const struct mtk_pmic_auxadc_info mt6356_chip_info = {
+	.model_name = "MT6356",
+	.channels = mt6356_auxadc_channels,
+	.num_channels = ARRAY_SIZE(mt6356_auxadc_channels),
+	.desc = mt6356_auxadc_ch_desc,
+	.regs = mt6356_auxadc_regs,
+	.vref_mV = 1800,
+	.baton_ctrl = 0x08fa,
+	.req_clr_offset = 2,
+	/* Reset would also interrupt the modem and GPS converters. */
+	.no_reset = true,
+};
+
 static const struct mtk_pmic_auxadc_info mt6357_chip_info = {
 	.model_name = "MT6357",
 	.channels = mt6357_auxadc_channels,
@@ -704,6 +749,15 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 	u8 ext_sel;
 	u32 val;
 
+	/* VBIF is unavailable while battery temperature detection owns the pin. */
+	if (cinfo->baton_ctrl && chan->scan_index == PMIC_AUXADC_CHAN_VBIF) {
+		ret = regmap_read(regmap, cinfo->baton_ctrl, &val);
+		if (ret)
+			return ret;
+		if (val & MT6356_BATON_TDET_EN)
+			return -EBUSY;
+	}
+
 	if (desc->ext_sel_idx >= 0) {
 		ext_sel = FIELD_PREP(MT6363_EXT_PURES_MASK, desc->ext_sel_pu);
 		ext_sel |= FIELD_PREP(MT6363_EXT_CHAN_MASK, desc->ext_sel_ch);
@@ -728,7 +782,8 @@ static int mt6359_auxadc_read_adc(struct mt6359_auxadc *adc_dev,
 	 */
 	ret = mt6359_auxadc_sample_adc_val(adc_dev, chan, &val);
 
-	adc_stop_err = regmap_write(regmap, cinfo->regs[desc->req_idx], 0);
+	adc_stop_err = regmap_write(regmap, cinfo->regs[desc->req_idx] + cinfo->req_clr_offset,
+				    cinfo->req_clr_offset ? desc->req_mask : 0);
 	if (adc_stop_err) {
 		dev_warn(adc_dev->dev, "Could not stop the ADC: %d\n,", adc_stop_err);
 		adc_dev->timed_out = true;
@@ -881,6 +936,7 @@ static int mt6359_auxadc_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id mt6359_auxadc_of_match[] = {
+	{ .compatible = "mediatek,mt6356-auxadc", .data = &mt6356_chip_info },
 	{ .compatible = "mediatek,mt6357-auxadc", .data = &mt6357_chip_info },
 	{ .compatible = "mediatek,mt6358-auxadc", .data = &mt6358_chip_info },
 	{ .compatible = "mediatek,mt6359-auxadc", .data = &mt6359_chip_info },
