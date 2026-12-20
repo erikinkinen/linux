@@ -808,6 +808,20 @@
 			status = "disabled";
 		};
 
+		mmc1: mmc@11240000 {
+			compatible = "mediatek,mt6763-mmc";
+			reg = <0 0x11240000 0 0x10000>,
+			      <0 0x11e10000 0 0x1000>;
+			interrupts = <GIC_SPI 80 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&topckgen CLK_TOP_MUX_MSDC30_1>,
+				 <&infracfg_ao CLK_INFRACFG_AO_MSDC1_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_MSDC1_SCK_CG>;
+			clock-names = "source", "hclk", "source_cg";
+			assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC30_1>;
+			assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_D2>;
+			status = "disabled";
+		};
+
 		pio: pinctrl@10005000 {
 			compatible = "mediatek,mt6763-pinctrl";
 			reg = <0 0x10005000 0 0x1000>,
