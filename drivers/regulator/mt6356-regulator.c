@@ -47,6 +47,13 @@ static const unsigned int vemc_voltages[] = {
 	[13] = 3300000,
 };
 
+static const unsigned int vmc_voltages[] = {
+	[4] = 1860000,
+	[10] = 2900000,
+	[11] = 3000000,
+	[13] = 3300000,
+};
+
 static const unsigned int vldo28_voltages[] = {
 	[9] = 2800000,
 	[11] = 3000000,
@@ -91,6 +98,8 @@ static const struct mt6356_regulator_info mt6356_regulators[] = {
 		},
 		.status_reg = MT6356_LDO_VIO18_CON1,
 	},
+	MT6356_LDO(3, VMC, "ldo-vmc", vmc),
+	MT6356_LDO(4, VMCH, "ldo-vmch", vemc),
 };
 
 static int mt6356_regulator_probe(struct platform_device *pdev)
