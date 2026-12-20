@@ -30830,6 +30830,7 @@ M:	Erik Inkinen <erik.inkinen@erikinkinen.fi>
 L:	linux-mediatek@lists.infradead.org (moderated for non-subscribers)
 S:	Maintained
 F:	Documentation/devicetree/bindings/arm/mediatek,mt6763-mcdi.yaml
+F:	Documentation/devicetree/bindings/clock/mediatek,mt6763-clock.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6763-sys-clock.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6768-clock.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6768-sys-clock.yaml
