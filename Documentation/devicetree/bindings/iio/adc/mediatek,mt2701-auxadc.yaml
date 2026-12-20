@@ -30,6 +30,7 @@ properties:
           - mediatek,mt8173-auxadc
       - items:
           - enum:
+              - mediatek,mt6763-auxadc
               - mediatek,mt6768-auxadc
           - const: mediatek,mt6765-auxadc
       - items:
