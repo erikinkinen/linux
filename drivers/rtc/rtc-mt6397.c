@@ -24,6 +24,20 @@
 #define MT6356_RTC_PROT_UNLOCK1		0x586a
 #define MT6356_RTC_PROT_UNLOCK2		0x9136
 
+#define MT6356_SRCLKEN_IN0_HW_MODE	BIT(1)
+#define MT6356_SRCLKEN_IN1_HW_MODE	BIT(3)
+#define MT6356_EOSC_CALI_TD		GENMASK(7, 5)
+#define MT6356_EOSC_CALI_8S		6
+#define MT6356_RTC_BBPU_AUTO		BIT(3)
+#define MT6356_RTC_AL_SEC_AUTO_PDN_SEL	BIT(6)
+#define MT6356_RTC_AL_SEC_2SEC_EN	BIT(8)
+#define MT6356_RTC_AL_YEA_K_EOSC	GENMASK(10, 8)
+#define MT6356_RTC_OSC32CON_UNLOCK1	0x1a57
+#define MT6356_RTC_OSC32CON_UNLOCK2	0x2b68
+#define MT6356_RTC_EMBCK_SEL		GENMASK(7, 6)
+#define MT6356_RTC_EMBCK_SEL_EOSC	BIT(6)
+#define MT6356_RTC_EMBCK_SRC_SEL	BIT(8)
+
 #define MTK_RTC_PDN1_GPIO_USERS		GENMASK(12, 8)
 #define MTK_RTC_CON_F32KOB		BIT(5)
 #define MTK_RTC_BBPU_PWREN		BIT(0)
@@ -112,6 +126,99 @@ static int mtk_rtc_disable_unused_32k(struct mt6397_rtc *rtc,
 	return mtk_rtc_write_trigger(rtc);
 }
 
+static int mt6356_rtc_select_eosc(struct mt6397_rtc *rtc)
+{
+	u16 seq[] = { MT6356_RTC_OSC32CON_UNLOCK1, MT6356_RTC_OSC32CON_UNLOCK2, 0 };
+	unsigned int osc;
+	int i, ret;
+
+	ret = regmap_read(rtc->regmap, MT6356_RTC_OSC32CON, &osc);
+	if (ret)
+		return ret;
+	seq[2] = (osc & ~MT6356_RTC_EMBCK_SEL) | MT6356_RTC_EMBCK_SEL_EOSC |
+		 MT6356_RTC_EMBCK_SRC_SEL;
+
+	/* OSC32CON keys and data take effect directly, without WRTGR. */
+	for (i = 0; i < ARRAY_SIZE(seq); i++) {
+		ret = regmap_write(rtc->regmap, MT6356_RTC_OSC32CON, seq[i]);
+		if (ret)
+			return ret;
+		ret = mtk_rtc_wait_idle(rtc);
+		if (ret)
+			return ret;
+	}
+
+	return mtk_rtc_reload(rtc);
+}
+
+static int mt6356_rtc_prepare_eosc(struct mt6397_rtc *rtc)
+{
+	struct regmap *map = rtc->regmap;
+	int ret;
+
+	/* Keep oscillator calibration running when the application processor stops. */
+	ret = regmap_write(map, MT6356_SCK_TOP_CKPDN_CON0_CLR, MTK_RTC_EOSC32_CK_PDN);
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(map, MT6356_TOP_CON,
+			      MT6356_SRCLKEN_IN0_HW_MODE | MT6356_SRCLKEN_IN1_HW_MODE);
+	if (ret)
+		return ret;
+	ret = regmap_update_bits(map, MT6356_EOSC_CALI_CON0, MT6356_EOSC_CALI_TD,
+				 FIELD_PREP(MT6356_EOSC_CALI_TD, MT6356_EOSC_CALI_8S));
+	if (ret)
+		return ret;
+	ret = regmap_clear_bits(map, MT6356_DCXO_CW02, MTK_XO_EN32K_MAN);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_reload(rtc);
+	if (ret)
+		return ret;
+
+	/* The calibration mode shares the upper bits of the alarm year. */
+	ret = regmap_update_bits(map, MT6356_RTC_AL_YEA, MT6356_RTC_AL_YEA_K_EOSC,
+				 FIELD_PREP(MT6356_RTC_AL_YEA_K_EOSC, 5));
+	if (ret)
+		return ret;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		return ret;
+
+	return mt6356_rtc_select_eosc(rtc);
+}
+
+static int mt6356_rtc_power_off(struct mt6397_rtc *rtc)
+{
+	int ret;
+
+	lockdep_assert_held(&rtc->lock);
+
+	ret = regmap_clear_bits(rtc->regmap, rtc->addr_base + RTC_AL_SEC,
+				MT6356_RTC_AL_SEC_2SEC_EN | MT6356_RTC_AL_SEC_AUTO_PDN_SEL);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		return ret;
+	ret = mt6356_rtc_prepare_eosc(rtc);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_disable_unused_32k(rtc, MT6356_RTC_PDN1, MT6356_RTC_CON);
+	if (ret)
+		return ret;
+
+	/* Arm automatic power-down before releasing the PMIC power hold. */
+	ret = regmap_write(rtc->regmap, MT6356_RTC_BBPU,
+			   RTC_BBPU_KEY | MT6356_RTC_BBPU_AUTO | MTK_RTC_BBPU_PWREN);
+	if (ret)
+		return ret;
+	ret = mtk_rtc_write_trigger(rtc);
+	if (ret)
+		return ret;
+
+	return regmap_clear_bits(rtc->regmap, MT6356_PPCCTL0, MTK_PWRHOLD);
+}
+
 static int mt6358_rtc_enable_sdn_delay(struct mt6397_rtc *rtc)
 {
 	int ret, lock_ret;
@@ -176,14 +283,14 @@ static int mt6358_rtc_power_off(struct mt6397_rtc *rtc)
 	return regmap_clear_bits(rtc->regmap, MT6358_RG_PPCCTL0, MTK_PWRHOLD);
 }
 
-static int mt6358_rtc_power_off_prepare(struct sys_off_data *data)
+static int mtk_rtc_power_off_prepare(struct sys_off_data *data)
 {
 	struct mt6397_rtc *rtc = data->cb_data;
 	int ret;
 
 	/* Share the alarm/nvmem transaction lock, including every WRTGR commit. */
 	mutex_lock(&rtc->lock);
-	ret = mt6358_rtc_power_off(rtc);
+	ret = rtc->power_off(rtc);
 	mutex_unlock(&rtc->lock);
 	if (ret)
 		dev_err(rtc->rtc_dev->dev.parent, "failed to power off PMIC: %d\n", ret);
@@ -191,17 +298,26 @@ static int mt6358_rtc_power_off_prepare(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
-static int mt6358_rtc_register_power_off(struct platform_device *pdev,
-					 struct mt6397_rtc *rtc, unsigned int chip_id)
+static int mtk_rtc_register_power_off(struct platform_device *pdev,
+				      struct mt6397_rtc *rtc, unsigned int chip_id)
 {
 	int ret;
 
 	if (!IS_ENABLED(CONFIG_POWER_RESET_MT6358) ||
 	    !device_property_read_bool(&pdev->dev, "system-power-controller"))
 		return 0;
-	if (chip_id != MT6358_CHIP_ID)
+
+	switch (chip_id) {
+	case MT6356_CHIP_ID:
+		rtc->power_off = mt6356_rtc_power_off;
+		break;
+	case MT6358_CHIP_ID:
+		rtc->power_off = mt6358_rtc_power_off;
+		break;
+	default:
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "unsupported PMIC power-off sequence\n");
+	}
 
 	/* A final non-sleeping system-off handler must remain available. */
 	if (!kernel_can_power_off())
@@ -209,7 +325,7 @@ static int mt6358_rtc_register_power_off(struct platform_device *pdev,
 
 	ret = devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
 					    SYS_OFF_PRIO_DEFAULT,
-					    mt6358_rtc_power_off_prepare, rtc);
+					    mtk_rtc_power_off_prepare, rtc);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret,
 				     "failed to register power-off preparation\n");
@@ -579,7 +695,7 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	return mt6358_rtc_register_power_off(pdev, rtc, mt6397_chip->chip_id);
+	return mtk_rtc_register_power_off(pdev, rtc, mt6397_chip->chip_id);
 }
 
 #ifdef CONFIG_PM_SLEEP
