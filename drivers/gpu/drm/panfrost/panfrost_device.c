@@ -76,7 +76,6 @@ static void panfrost_clks_disable(struct panfrost_device *pfdev, bool on_suspend
 static int panfrost_clk_init(struct panfrost_device *pfdev)
 {
 	unsigned long rate;
-	int err;
 
 	pfdev->clock = devm_clk_get(pfdev->base.dev, NULL);
 	if (IS_ERR(pfdev->clock)) {
@@ -87,59 +86,27 @@ static int panfrost_clk_init(struct panfrost_device *pfdev)
 	rate = clk_get_rate(pfdev->clock);
 	dev_info(pfdev->base.dev, "clock rate = %lu\n", rate);
 
-	err = clk_prepare(pfdev->clock);
-	if (err)
-		return err;
-
 	pfdev->bus_clock = devm_clk_get_optional(pfdev->base.dev, "bus");
-	if (IS_ERR(pfdev->bus_clock)) {
-		err = PTR_ERR(pfdev->bus_clock);
-		dev_err(pfdev->base.dev, "get bus_clock failed %d\n", err);
-		goto unprepare_clock;
-	}
+	if (IS_ERR(pfdev->bus_clock))
+		return dev_err_probe(pfdev->base.dev, PTR_ERR(pfdev->bus_clock),
+				     "Failed to get bus clock\n");
 
 	if (pfdev->bus_clock) {
 		rate = clk_get_rate(pfdev->bus_clock);
 		dev_info(pfdev->base.dev, "bus_clock rate = %lu\n", rate);
-
-		err = clk_prepare(pfdev->bus_clock);
-		if (err)
-			goto unprepare_clock;
 	}
 
 	pfdev->bus_ace_clock = devm_clk_get_optional(pfdev->base.dev, "bus_ace");
-	if (IS_ERR(pfdev->bus_ace_clock)) {
-		err = PTR_ERR(pfdev->bus_ace_clock);
-		dev_err(pfdev->base.dev, "get bus_ace_clock failed %d\n", err);
-		goto unprepare_bus_clock;
-	}
+	if (IS_ERR(pfdev->bus_ace_clock))
+		return dev_err_probe(pfdev->base.dev, PTR_ERR(pfdev->bus_ace_clock),
+				     "Failed to get ACE bus clock\n");
 
-	err = clk_prepare(pfdev->bus_ace_clock);
-	if (err)
-		goto unprepare_bus_clock;
-
-	err = panfrost_clks_enable(pfdev, true);
-	if (err)
-		goto unprepare_bus_ace_clock;
-
-	return 0;
-
-unprepare_bus_ace_clock:
-	clk_unprepare(pfdev->bus_ace_clock);
-unprepare_bus_clock:
-	clk_unprepare(pfdev->bus_clock);
-unprepare_clock:
-	clk_unprepare(pfdev->clock);
-
-	return err;
+	return panfrost_clks_enable(pfdev, true);
 }
 
 static void panfrost_clk_fini(struct panfrost_device *pfdev)
 {
 	panfrost_clks_disable(pfdev, true);
-	clk_unprepare(pfdev->bus_ace_clock);
-	clk_unprepare(pfdev->bus_clock);
-	clk_unprepare(pfdev->clock);
 }
 
 static int panfrost_regulator_init(struct panfrost_device *pfdev)
