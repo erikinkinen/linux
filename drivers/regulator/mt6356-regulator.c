@@ -19,6 +19,9 @@ static int mt6356_is_enabled(struct regulator_dev *rdev)
 	unsigned int value;
 	int ret;
 
+	if (!info->status_reg)
+		return regulator_is_enabled_regmap(rdev);
+
 	ret = regmap_read(rdev->regmap, info->status_reg, &value);
 	return ret ? ret : !!(value & BIT(15));
 }
@@ -37,6 +40,18 @@ static const struct regulator_ops mt6356_ldo_ops = {
 	.map_voltage = regulator_map_voltage_iterate,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+};
+
+/*
+ * The two VCN33 enables vote on the same LDO. Read each request bit
+ * independently. The BT supply owns the common voltage selector.
+ */
+static const struct regulator_ops mt6356_vcn33_wifi_ops = {
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_table,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
 };
 
 static const struct regulator_ops mt6356_fixed_ops = {
@@ -79,6 +94,28 @@ static const unsigned int vldo28_voltages[] = {
 	[11] = 3000000,
 };
 
+static const unsigned int vcn33_voltages[] = {
+	[13] = 3300000, 3400000, 3500000,
+};
+
+#define MT6356_FIXED(_id, _name, _match, _uv)			\
+{								\
+	.desc = {						\
+		.name = #_name,					\
+		.of_match = _match,				\
+		.regulators_node = "regulators",		\
+		.id = _id,					\
+		.type = REGULATOR_VOLTAGE,			\
+		.owner = THIS_MODULE,				\
+		.ops = &mt6356_fixed_ops,			\
+		.n_voltages = 1,				\
+		.min_uV = _uv,					\
+		.enable_reg = MT6356_LDO_##_name##_CON0,	\
+		.enable_mask = BIT(0),				\
+	},							\
+	.status_reg = MT6356_LDO_##_name##_CON1,		\
+}
+
 #define MT6356_LDO(_id, _name, _match, _table)			\
 {								\
 	.desc = {						\
@@ -118,41 +155,47 @@ static const struct mt6356_regulator_info mt6356_regulators[] = {
 	},
 	MT6356_LDO(2, VLDO28, "ldo-vldo28", vldo28),
 	MT6356_LDO(0, VEMC, "ldo-vemc", vemc),
-	{
-		.desc = {
-			.name = "VIO18",
-			.of_match = "ldo-vio18",
-			.regulators_node = "regulators",
-			.id = 1,
-			.type = REGULATOR_VOLTAGE,
-			.owner = THIS_MODULE,
-			.ops = &mt6356_fixed_ops,
-			.n_voltages = 1,
-			.min_uV = 1800000,
-			.enable_reg = MT6356_LDO_VIO18_CON0,
-			.enable_mask = BIT(0),
-		},
-		.status_reg = MT6356_LDO_VIO18_CON1,
-	},
+	MT6356_FIXED(1, VIO18, "ldo-vio18", 1800000),
 	MT6356_LDO(3, VMC, "ldo-vmc", vmc),
 	MT6356_LDO(4, VMCH, "ldo-vmch", vemc),
 	MT6356_LDO(6, VCAMA, "ldo-vcama", vcama),
 	MT6356_LDO(7, VCAMD, "ldo-vcamd", vcamd),
+	MT6356_FIXED(8, VCAMIO, "ldo-vcamio", 1800000),
+	MT6356_FIXED(9, VCN18, "ldo-vcn18", 1800000),
+	MT6356_FIXED(10, VCN28, "ldo-vcn28", 2800000),
 	{
 		.desc = {
-			.name = "VCAMIO",
-			.of_match = "ldo-vcamio",
+			.name = "VCN33_BT",
+			.of_match = "ldo-vcn33-bt",
 			.regulators_node = "regulators",
-			.id = 8,
+			.id = 11,
 			.type = REGULATOR_VOLTAGE,
 			.owner = THIS_MODULE,
-			.ops = &mt6356_fixed_ops,
-			.n_voltages = 1,
-			.min_uV = 1800000,
-			.enable_reg = MT6356_LDO_VCAMIO_CON0,
+			.ops = &mt6356_ldo_ops,
+			.n_voltages = ARRAY_SIZE(vcn33_voltages),
+			.volt_table = vcn33_voltages,
+			.vsel_reg = MT6356_VCN33_ANA_CON0,
+			.vsel_mask = GENMASK(11, 8),
+			.enable_reg = MT6356_LDO_VCN33_CON0_0,
 			.enable_mask = BIT(0),
 		},
-		.status_reg = MT6356_LDO_VCAMIO_CON1,
+	},
+	{
+		.desc = {
+			.name = "VCN33_WIFI",
+			.of_match = "ldo-vcn33-wifi",
+			.regulators_node = "regulators",
+			.id = 12,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &mt6356_vcn33_wifi_ops,
+			.n_voltages = ARRAY_SIZE(vcn33_voltages),
+			.volt_table = vcn33_voltages,
+			.vsel_reg = MT6356_VCN33_ANA_CON0,
+			.vsel_mask = GENMASK(11, 8),
+			.enable_reg = MT6356_LDO_VCN33_CON0_1,
+			.enable_mask = BIT(0),
+		},
 	},
 };
 
