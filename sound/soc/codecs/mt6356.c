@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * MediaTek MT6356 PMIC audio codec
+ *
+ * Register programming based on the MediaTek MT6356 codec driver.
+ * Copyright (C) 2015 MediaTek Inc.
+ */
+
+#include <linux/bitfield.h>
+#include <linux/delay.h>
+#include <linux/mfd/mt6397/core.h>
+#include <linux/module.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
+#include <sound/soc.h>
+#include <sound/tlv.h>
+
+#define MT6356_DRV_CON3			0x003a
+#define MT6356_GPIO_DIR0		0x004c
+#define MT6356_GPIO_MODE2		0x007a
+#define MT6356_GPIO_MODE3		0x0080
+#define MT6356_TOP_CLKSQ		0x0132
+#define MT6356_DCXO_CW14		0x09ea
+#define MT6356_AUD_TOP_CKPDN_CON0	0x154a
+#define MT6356_AUDNCP_CLKDIV_CON0	0x1566
+#define MT6356_AUDNCP_CLKDIV_CON1	0x1568
+#define MT6356_AUDNCP_CLKDIV_CON2	0x156a
+#define MT6356_AUDNCP_CLKDIV_CON3	0x156c
+#define MT6356_AUDNCP_CLKDIV_CON4	0x156e
+#define MT6356_AFE_UL_DL_CON0		0x1586
+#define MT6356_AFE_DL_SRC2_CON0_L	0x1588
+#define MT6356_AFE_UL_SRC_CON0_H	0x158a
+#define MT6356_AFE_UL_SRC_CON0_L	0x158c
+#define MT6356_AFE_TOP_CON0		0x158e
+#define MT6356_AUDIO_TOP_CON0		0x1590
+#define MT6356_AFUNC_AUD_CON0		0x1594
+#define MT6356_AFUNC_AUD_CON2		0x1598
+#define MT6356_AFE_ADDA_MTKAIF_CFG0	0x15ae
+#define MT6356_AFE_AUD_PAD_TOP		0x15c6
+#define MT6356_AUDENC_ANA_CON0		0x1606
+#define MT6356_AUDENC_ANA_CON3		0x160c
+#define MT6356_AUDENC_ANA_CON9		0x1618
+#define MT6356_AUDDEC_ANA_CON0		0x1646
+#define MT6356_AUDDEC_ANA_CON1		0x1648
+#define MT6356_AUDDEC_ANA_CON2		0x164a
+#define MT6356_AUDDEC_ANA_CON9		0x1658
+#define MT6356_AUDDEC_ANA_CON10		0x165a
+#define MT6356_AUDDEC_ANA_CON11		0x165c
+#define MT6356_AUDDEC_ANA_CON12		0x165e
+#define MT6356_AUDDEC_ANA_CON13		0x1660
+#define MT6356_AUDDEC_ANA_CON14		0x1662
+#define MT6356_AUDDEC_ANA_CON15		0x1664
+#define MT6356_ZCD_CON0			0x1686
+#define MT6356_ZCD_CON2			0x168a
+
+#define MT6356_AUD_CKPDN		0x0066
+#define MT6356_MTKAIF_GPIO		0x0249
+#define MT6356_MIC_GAIN			GENMASK(10, 8)
+#define MT6356_HP_GAIN_MASK		(GENMASK(11, 7) | GENMASK(4, 0))
+#define MT6356_HP_GAIN_MIN		(0x1f << 7 | 0x1f)
+#define MT6356_HP_GAIN_MAX		(0x12 << 7 | 0x12)
+#define MT6356_HP_MAIN_L		GENMASK(10, 8)
+#define MT6356_HP_MAIN_R		GENMASK(13, 11)
+#define MT6356_HP_AUX_GAIN		GENMASK(15, 12)
+#define MT6356_HP_LDO			0x1055
+#define MT6356_MIC_LDO			0x2500
+
+struct mt6356_priv {
+	struct regmap *regmap;
+	bool powered;
+	unsigned int hp_steps;
+	unsigned int hp_gain;
+};
+
+struct mt6356_step {
+	u16 reg;
+	u16 mask;
+	u16 val;
+	u16 delay_us;
+};
+
+/* Stop at the first power-up error, but always try to power everything down. */
+static int mt6356_apply(struct mt6356_priv *priv, const struct mt6356_step *steps,
+			size_t count, bool power_up)
+{
+	int err = 0, ret;
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		const struct mt6356_step *s = &steps[i];
+
+		if (s->mask == 0xffff)
+			ret = regmap_write(priv->regmap, s->reg, s->val);
+		else
+			ret = regmap_update_bits(priv->regmap, s->reg, s->mask, s->val);
+		if (ret && power_up)
+			return ret;
+		if (ret && !err)
+			err = ret;
+		if (s->delay_us)
+			usleep_range(s->delay_us, s->delay_us + 100);
+	}
+
+	return err;
+}
+
+static const struct mt6356_step mt6356_power_on[] = {
+	{ MT6356_DCXO_CW14, BIT(13), BIT(13) },
+	{ MT6356_AUDDEC_ANA_CON13, BIT(4), 0 },
+	{ MT6356_TOP_CLKSQ, BIT(0), BIT(0) },
+	{ MT6356_AUD_TOP_CKPDN_CON0, MT6356_AUD_CKPDN, 0, 250 },
+};
+
+static const struct mt6356_step mt6356_power_off[] = {
+	{ MT6356_AFE_UL_DL_CON0, BIT(0), 0 },
+	{ MT6356_AUDIO_TOP_CON0, 0x00ff, 0x00ff },
+	{ MT6356_AUD_TOP_CKPDN_CON0, MT6356_AUD_CKPDN, MT6356_AUD_CKPDN },
+	{ MT6356_TOP_CLKSQ, BIT(0), 0 },
+	{ MT6356_AUDDEC_ANA_CON13, BIT(4), BIT(4) },
+	{ MT6356_DCXO_CW14, BIT(13), 0 },
+};
+
+static int mt6356_power_event(struct snd_soc_dapm_widget *w,
+			      struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	if (event == SND_SOC_DAPM_PRE_PMU) {
+		ret = mt6356_apply(priv, mt6356_power_on, ARRAY_SIZE(mt6356_power_on), true);
+		if (ret)
+			mt6356_apply(priv, mt6356_power_off, ARRAY_SIZE(mt6356_power_off), false);
+		else
+			priv->powered = true;
+		return ret;
+	}
+
+	priv->powered = false;
+	return mt6356_apply(priv, mt6356_power_off, ARRAY_SIZE(mt6356_power_off), false);
+}
+
+static const struct mt6356_step mt6356_adc_on[] = {
+	{ MT6356_GPIO_MODE3, 0x0fff, MT6356_MTKAIF_GPIO },
+	/* Start the 13 MHz ADC clock and enable the LDO before remote sense. */
+	{ MT6356_AUDDEC_ANA_CON13, BIT(5), BIT(5) },
+	{ MT6356_AUDENC_ANA_CON3, 0xffff, 0 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, MT6356_MIC_LDO },
+	/* 1.9 V MICBIAS0 and AC-coupled AIN0 via the left PGA. */
+	{ MT6356_AUDENC_ANA_CON9, 0xffff, 0x0021 },
+	{ MT6356_AUDENC_ANA_CON0, 0xf0ff, 0x0041 },
+	{ MT6356_AUDENC_ANA_CON0, 0xf000, 0x5000 },
+	/* MTKAIF protocol 1. Leave the downlink clock and FIFO as they are. */
+	{ MT6356_AUDIO_TOP_CON0, 0xdfbf, 0x8000 },
+	{ MT6356_AFE_TOP_CON0, 0xffff, 0 },
+	{ MT6356_AFE_UL_DL_CON0, BIT(0), BIT(0) },
+	{ MT6356_AFE_ADDA_MTKAIF_CFG0, 0xffff, 0 },
+	{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3100 },
+	{ MT6356_AFE_UL_SRC_CON0_H, 0xffff, 0 },
+	{ MT6356_AFE_UL_SRC_CON0_L, 0xffff, 1 },
+};
+
+static const struct mt6356_step mt6356_adc_off[] = {
+	{ MT6356_AFE_UL_SRC_CON0_L, BIT(0), 0 },
+	{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3000 },
+	{ MT6356_AUDIO_TOP_CON0, BIT(5), BIT(5) },
+	{ MT6356_AUDENC_ANA_CON0, 0xf000, 0 },
+	{ MT6356_AUDENC_ANA_CON0, 0x00ff, 0 },
+	{ MT6356_AUDENC_ANA_CON9, 0xffff, 0 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0 },
+	{ MT6356_AUDDEC_ANA_CON13, BIT(5), 0 },
+	/* The audio data pins double as boot straps. Return them to inputs. */
+	{ MT6356_GPIO_DIR0, 0xf000, 0 },
+	{ MT6356_GPIO_MODE3, 0x0fff, 0 },
+};
+
+static int mt6356_adc_event(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	if (event == SND_SOC_DAPM_POST_PMD)
+		return mt6356_apply(priv, mt6356_adc_off, ARRAY_SIZE(mt6356_adc_off), false);
+	if (!priv->powered)
+		return -EIO;
+
+	ret = mt6356_apply(priv, mt6356_adc_on, ARRAY_SIZE(mt6356_adc_on), true);
+	if (ret)
+		mt6356_apply(priv, mt6356_adc_off, ARRAY_SIZE(mt6356_adc_off), false);
+
+	return ret;
+}
+
+static const struct mt6356_step mt6356_dac_on[] = {
+	{ MT6356_GPIO_MODE2, 0x0fff, MT6356_MTKAIF_GPIO },
+	/* Discharge the headphone common-mode feedback node. */
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
+	{ MT6356_AUDDEC_ANA_CON10, 0xffff, 0x00a8 },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0 },
+	{ MT6356_AUDDEC_ANA_CON10, 0xffff, 0x00a0 },
+	{ MT6356_AUDIO_TOP_CON0, 0x00c4, 0, 250 },
+	{ MT6356_AFE_AUD_PAD_TOP, 0x00ff, 0x0031 },
+	/* Reset, clock and release the downlink sigma-delta modulator. */
+	{ MT6356_AFUNC_AUD_CON2, 0xffff, 0x0006 },
+	{ MT6356_AFUNC_AUD_CON0, 0xffff, 0xcba1 },
+	{ MT6356_AFUNC_AUD_CON2, 0xffff, 0x0003 },
+	{ MT6356_AFUNC_AUD_CON2, 0xffff, 0x000b },
+	{ MT6356_AFE_UL_DL_CON0, BIT(0), BIT(0) },
+	{ MT6356_AFE_DL_SRC2_CON0_L, 0xffff, 1 },
+	{ MT6356_AFE_TOP_CON0, 0xffff, 0 },
+	/* Hold both outputs low at -40 dB with short-circuit protection on. */
+	{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0x8000 },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0 },
+	{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0xc000 },
+	{ MT6356_ZCD_CON2, 0xffff, MT6356_HP_GAIN_MIN },
+	/* Start the negative charge pump before the capless regulators. */
+	{ MT6356_AUDNCP_CLKDIV_CON1, 0xffff, 1 },
+	{ MT6356_AUDNCP_CLKDIV_CON2, 0xffff, 0x002c },
+	{ MT6356_AUDNCP_CLKDIV_CON0, 0xffff, 1 },
+	{ MT6356_AUDNCP_CLKDIV_CON4, 0xffff, 3 },
+	{ MT6356_AUDNCP_CLKDIV_CON3, 0xffff, 0, 250 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_HP_LDO, MT6356_HP_LDO },
+	{ MT6356_AUDDEC_ANA_CON15, BIT(0), BIT(0), 100 },
+	{ MT6356_ZCD_CON0, 0xffff, 0 },
+	{ MT6356_AUDDEC_ANA_CON12, 0xffff, 0x0055 },
+	{ MT6356_AUDDEC_ANA_CON11, 0xffff, 0x4900 },
+	/* Bias the auxiliary loop, then transfer feedback to the main driver. */
+	{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0xc033 },
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x000c },
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x003c },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0c00 },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x00c0 },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x00f0 },
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x00fc },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0e00 },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x00ff },
+};
+
+static const struct mt6356_step mt6356_hp_connect[] = {
+	/* Remove the auxiliary stage before switching the output to the DAC. */
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x3fc3 },
+	{ MT6356_AUDDEC_ANA_CON1, 0xffff, 0x3f03, 100 },
+	{ MT6356_AUDDEC_ANA_CON13, BIT(0), BIT(0) },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x00ff },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0xf201, 100 },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x02ff },
+	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x0aff },
+	{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0x4033 },
+};
+
+static const struct mt6356_step mt6356_hp_disconnect[] = {
+	{ MT6356_AUDDEC_ANA_CON2, BIT(15), BIT(15) },
+	{ MT6356_AUDDEC_ANA_CON0, 0x0f00, 0 },
+	{ MT6356_AUDDEC_ANA_CON9, BIT(0), 0 },
+	{ MT6356_AUDDEC_ANA_CON0, 0x000f, 0 },
+	{ MT6356_AUDDEC_ANA_CON13, BIT(0), 0 },
+	{ MT6356_AUDDEC_ANA_CON1, 0x00c0, 0x00c0 },
+	{ MT6356_AUDDEC_ANA_CON1, 0x000c, 0x000c },
+};
+
+static const struct mt6356_step mt6356_dac_off[] = {
+	{ MT6356_AUDDEC_ANA_CON1, 0x0003, 0 },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0e00 },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0c00 },
+	{ MT6356_AUDDEC_ANA_CON1, 0x00c0, 0 },
+	{ MT6356_AUDDEC_ANA_CON0, 0x0030, 0 },
+	{ MT6356_AUDDEC_ANA_CON0, 0x00c0, 0 },
+	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
+	{ MT6356_AUDDEC_ANA_CON1, 0x0030, 0 },
+	{ MT6356_AUDDEC_ANA_CON1, 0x000c, 0 },
+	{ MT6356_AUDDEC_ANA_CON10, 0x00ff, 0x00a8 },
+	{ MT6356_AUDDEC_ANA_CON12, BIT(8), BIT(8) },
+	{ MT6356_AUDDEC_ANA_CON15, BIT(0), 0 },
+	{ MT6356_AUDDEC_ANA_CON14, MT6356_HP_LDO, 0 },
+	{ MT6356_AUDNCP_CLKDIV_CON3, BIT(0), BIT(0) },
+	{ MT6356_AUDDEC_ANA_CON2, BIT(15), 0 },
+	{ MT6356_AFE_DL_SRC2_CON0_L, 0xffff, 0 },
+	{ MT6356_AFUNC_AUD_CON2, 0xffff, 0 },
+	{ MT6356_AFUNC_AUD_CON0, 0xffff, 0xcba0 },
+	{ MT6356_AUDIO_TOP_CON0, BIT(6), BIT(6) },
+	{ MT6356_AFE_AUD_PAD_TOP, 0x00ff, 0, 250 },
+	{ MT6356_GPIO_DIR0, 0x0f00, 0 },
+	{ MT6356_GPIO_MODE2, 0x0fff, 0 },
+};
+
+/*
+ * Bring up both output stages in eight steps before reducing the auxiliary
+ * feedback gain in sixteen steps. Then open the auxiliary feedback loop
+ * and set the output gain. Only unwind steps we actually attempted.
+ */
+static int mt6356_hp_ramp(struct mt6356_priv *priv, bool up)
+{
+	unsigned int i, val, delay;
+	int ret, err = 0;
+
+	while (up ? priv->hp_steps < 26 : priv->hp_steps > 0) {
+		delay = 600;
+		i = up ? priv->hp_steps++ : --priv->hp_steps;
+		if (i < 8) {
+			val = FIELD_PREP(MT6356_HP_MAIN_L, i) |
+			      FIELD_PREP(MT6356_HP_MAIN_R, i);
+			ret = regmap_update_bits(priv->regmap, MT6356_AUDDEC_ANA_CON1,
+						 MT6356_HP_MAIN_L | MT6356_HP_MAIN_R, val);
+		} else if (i < 24) {
+			val = FIELD_PREP(MT6356_HP_AUX_GAIN, i - 8);
+			ret = regmap_update_bits(priv->regmap, MT6356_AUDDEC_ANA_CON9,
+						 MT6356_HP_AUX_GAIN, val);
+		} else if (i == 24) {
+			ret = regmap_update_bits(priv->regmap, MT6356_AUDDEC_ANA_CON1,
+						 0x0030, up ? 0 : 0x0030);
+		} else {
+			/* Codes 0x13 through 0x1e are reserved. */
+			if (!priv->hp_gain)
+				continue;
+			delay = 200;
+			val = up ? MT6356_HP_GAIN_MAX : MT6356_HP_GAIN_MIN;
+			ret = regmap_update_bits(priv->regmap, MT6356_ZCD_CON2,
+						 MT6356_HP_GAIN_MASK, val);
+		}
+		if (ret && up)
+			return ret;
+		if (ret && !err)
+			err = ret;
+		usleep_range(delay, delay + 100);
+	}
+
+	return err;
+}
+
+static int mt6356_dac_event(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	int ret = 0, err;
+
+	if (event == SND_SOC_DAPM_PRE_PMU) {
+		if (!priv->powered)
+			return -EIO;
+		ret = mt6356_apply(priv, mt6356_dac_on, ARRAY_SIZE(mt6356_dac_on), true);
+		if (!ret)
+			ret = mt6356_hp_ramp(priv, true);
+		if (!ret)
+			ret = mt6356_apply(priv, mt6356_hp_connect,
+					   ARRAY_SIZE(mt6356_hp_connect), true);
+		if (!ret)
+			return 0;
+	}
+
+	if (priv->hp_steps) {
+		err = mt6356_apply(priv, mt6356_hp_disconnect,
+				   ARRAY_SIZE(mt6356_hp_disconnect), false);
+		ret = ret ?: err;
+		err = mt6356_hp_ramp(priv, false);
+		ret = ret ?: err;
+	}
+
+	err = mt6356_apply(priv, mt6356_dac_off, ARRAY_SIZE(mt6356_dac_off), false);
+	return ret ?: err;
+}
+
+static const DECLARE_TLV_DB_SCALE(mt6356_mic_gain, 0, 600, 0);
+
+static const char * const mt6356_hp_gain_text[] = { "-40 dB", "-10 dB" };
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_hp_gain_text);
+
+static int mt6356_hp_gain_get(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+
+	snd_soc_dapm_mutex_lock(component->card);
+	ucontrol->value.enumerated.item[0] = priv->hp_gain;
+	snd_soc_dapm_mutex_unlock(component->card);
+
+	return 0;
+}
+
+static int mt6356_hp_gain_put(struct snd_kcontrol *kcontrol,
+			      struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	unsigned int gain = ucontrol->value.enumerated.item[0];
+	int ret = 0;
+
+	if (gain >= ARRAY_SIZE(mt6356_hp_gain_text))
+		return -EINVAL;
+
+	/* Only switch the 30 dB step with the outputs pulled down. */
+	snd_soc_dapm_mutex_lock(component->card);
+	if (gain != priv->hp_gain) {
+		if (priv->hp_steps) {
+			ret = -EBUSY;
+		} else {
+			priv->hp_gain = gain;
+			ret = 1;
+		}
+	}
+	snd_soc_dapm_mutex_unlock(component->card);
+
+	return ret;
+}
+
+static const struct snd_kcontrol_new mt6356_controls[] = {
+	SOC_ENUM_EXT("Headphone Playback Gain", mt6356_hp_gain,
+		     mt6356_hp_gain_get, mt6356_hp_gain_put),
+	SOC_SINGLE_TLV("Mic Capture Volume", MT6356_AUDENC_ANA_CON0,
+		       8, 5, 0, mt6356_mic_gain),
+};
+
+static const struct snd_kcontrol_new mt6356_hp_switch =
+	SOC_DAPM_SINGLE_VIRT("Switch", 1);
+
+static const struct snd_soc_dapm_widget mt6356_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("MT6356 Bias", SND_SOC_NOPM, 0, 0, mt6356_power_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_DAC_E("Headphone DAC", "MT6356 Playback", SND_SOC_NOPM,
+			   0, 0, mt6356_dac_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_SWITCH("Headphone Playback", SND_SOC_NOPM, 0, 0, &mt6356_hp_switch),
+	SND_SOC_DAPM_OUTPUT("HPL"),
+	SND_SOC_DAPM_OUTPUT("HPR"),
+	SND_SOC_DAPM_INPUT("AIN0"),
+	SND_SOC_DAPM_ADC_E("Mic ADC", "MT6356 Capture", SND_SOC_NOPM,
+			   0, 0, mt6356_adc_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+};
+
+static const struct snd_soc_dapm_route mt6356_routes[] = {
+	{ "Headphone DAC", NULL, "MT6356 Bias" },
+	{ "Headphone Playback", "Switch", "Headphone DAC" },
+	{ "HPL", NULL, "Headphone Playback" },
+	{ "HPR", NULL, "Headphone Playback" },
+	{ "Mic ADC", NULL, "MT6356 Bias" },
+	{ "Mic ADC", NULL, "AIN0" },
+};
+
+static const struct mt6356_step mt6356_init[] = {
+	{ MT6356_DCXO_CW14, BIT(13), BIT(13) },
+	{ MT6356_AUDIO_TOP_CON0, 0x20ff, 0x20ff },
+	/* Set the MISO pads to 6 mA and park both sets of pads as inputs. */
+	{ MT6356_DRV_CON3, 0xffff, 0xcccc },
+	{ MT6356_GPIO_DIR0, 0xff00, 0 },
+	{ MT6356_GPIO_MODE2, 0x0fff, 0 },
+	{ MT6356_GPIO_MODE3, 0x0fff, 0 },
+	{ MT6356_AUDENC_ANA_CON0, MT6356_MIC_GAIN, FIELD_PREP_CONST(MT6356_MIC_GAIN, 3) },
+};
+
+static int mt6356_component_probe(struct snd_soc_component *component)
+{
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	int ret, err;
+
+	snd_soc_component_init_regmap(component, priv->regmap);
+	ret = mt6356_apply(priv, mt6356_init, ARRAY_SIZE(mt6356_init), true);
+	err = mt6356_apply(priv, mt6356_power_off, ARRAY_SIZE(mt6356_power_off), false);
+	return ret ?: err;
+}
+
+static const struct snd_soc_component_driver mt6356_component = {
+	.probe = mt6356_component_probe,
+	.controls = mt6356_controls,
+	.num_controls = ARRAY_SIZE(mt6356_controls),
+	.dapm_widgets = mt6356_widgets,
+	.num_dapm_widgets = ARRAY_SIZE(mt6356_widgets),
+	.dapm_routes = mt6356_routes,
+	.num_dapm_routes = ARRAY_SIZE(mt6356_routes),
+};
+
+static struct snd_soc_dai_driver mt6356_dai = {
+	.name = "mt6356-snd-codec-aif1",
+	.playback = {
+		.stream_name = "MT6356 Playback",
+		.channels_min = 2,
+		.channels_max = 2,
+		.rates = SNDRV_PCM_RATE_48000,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	},
+	.capture = {
+		.stream_name = "MT6356 Capture",
+		.channels_min = 1,
+		.channels_max = 1,
+		.rates = SNDRV_PCM_RATE_48000,
+		.formats = SNDRV_PCM_FMTBIT_S16_LE,
+	},
+};
+
+static int mt6356_probe(struct platform_device *pdev)
+{
+	struct mt6397_chip *chip = dev_get_drvdata(pdev->dev.parent);
+	struct mt6356_priv *priv;
+
+	priv = devm_kzalloc_obj(&pdev->dev, *priv);
+	if (!priv)
+		return -ENOMEM;
+
+	priv->regmap = chip->regmap;
+	platform_set_drvdata(pdev, priv);
+
+	return devm_snd_soc_register_component(&pdev->dev, &mt6356_component,
+					       &mt6356_dai, 1);
+}
+
+static const struct of_device_id mt6356_of_match[] = {
+	{ .compatible = "mediatek,mt6356-sound" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6356_of_match);
+
+static struct platform_driver mt6356_driver = {
+	.driver = {
+		.name = "mt6356-sound",
+		.of_match_table = mt6356_of_match,
+	},
+	.probe = mt6356_probe,
+};
+module_platform_driver(mt6356_driver);
+
+MODULE_DESCRIPTION("MediaTek MT6356 audio codec");
+MODULE_LICENSE("GPL");

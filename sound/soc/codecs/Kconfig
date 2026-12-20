@@ -172,6 +172,7 @@ config SND_SOC_ALL_CODECS
 	imply SND_SOC_MC13783
 	imply SND_SOC_ML26124
 	imply SND_SOC_MT6351
+	imply SND_SOC_MT6356
 	imply SND_SOC_MT6357
 	imply SND_SOC_MT6358
 	imply SND_SOC_MT6359
@@ -2953,6 +2954,17 @@ config SND_SOC_ML26124
 
 config SND_SOC_MT6351
 	tristate "MediaTek MT6351 Codec"
+
+config SND_SOC_MT6356
+	tristate "MediaTek MT6356 Codec"
+	depends on MFD_MT6397 || COMPILE_TEST
+	select REGMAP
+	help
+	  Enable stereo headphone playback and microphone capture through
+	  the audio codec in the MediaTek MT6356 PMIC. Audio samples travel
+	  over the MediaTek audio interface (MTKAIF).
+
+	  If built as a module, it will be called snd-soc-mt6356.
 
 config SND_SOC_MT6357
 	tristate "MediaTek MT6357 Codec"
