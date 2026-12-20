@@ -333,26 +333,47 @@ static int mtk_rtc_register_power_off(struct platform_device *pdev,
 	return 0;
 }
 
+static int mtk_rtc_set_alarm_irq(struct mt6397_rtc *rtc, bool enabled)
+{
+	int ret;
+
+	lockdep_assert_held(&rtc->lock);
+
+	ret = regmap_update_bits(rtc->regmap, rtc->addr_base + RTC_IRQ_EN,
+				 RTC_IRQ_EN_ONESHOT_AL, enabled ? RTC_IRQ_EN_ONESHOT_AL : 0);
+	if (ret)
+		return ret;
+
+	return mtk_rtc_write_trigger(rtc);
+}
+
+static int mtk_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled)
+{
+	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
+
+	guard(mutex)(&rtc->lock);
+	return mtk_rtc_set_alarm_irq(rtc, enabled);
+}
+
 static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
 {
 	struct mt6397_rtc *rtc = data;
-	u32 irqsta, irqen;
+	u32 irqsta;
 	int ret;
 
+	mutex_lock(&rtc->lock);
 	ret = regmap_read(rtc->regmap, rtc->addr_base + RTC_IRQ_STA, &irqsta);
-	if ((ret >= 0) && (irqsta & RTC_IRQ_STA_AL)) {
-		rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
-		irqen = irqsta & ~RTC_IRQ_EN_AL;
-		mutex_lock(&rtc->lock);
-		if (regmap_write(rtc->regmap, rtc->addr_base + RTC_IRQ_EN,
-				 irqen) == 0)
-			mtk_rtc_write_trigger(rtc);
+	if (ret || !(irqsta & RTC_IRQ_STA_AL)) {
 		mutex_unlock(&rtc->lock);
-
-		return IRQ_HANDLED;
+		return IRQ_NONE;
 	}
+	ret = mtk_rtc_set_alarm_irq(rtc, false);
+	mutex_unlock(&rtc->lock);
+	if (ret)
+		dev_err(rtc->rtc_dev->dev.parent, "failed to disable alarm: %d\n", ret);
 
-	return IRQ_NONE;
+	rtc_update_irq(rtc->rtc_dev, 1, RTC_IRQF | RTC_AF);
+	return IRQ_HANDLED;
 }
 
 static int __mtk_rtc_read_time(struct mt6397_rtc *rtc,
@@ -509,25 +530,10 @@ static int mtk_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 				   RTC_AL_MASK_DOW);
 		if (ret < 0)
 			goto exit;
-		ret = regmap_update_bits(rtc->regmap,
-					 rtc->addr_base + RTC_IRQ_EN,
-					 RTC_IRQ_EN_ONESHOT_AL,
-					 RTC_IRQ_EN_ONESHOT_AL);
-		if (ret < 0)
-			goto exit;
-	} else {
-		ret = regmap_update_bits(rtc->regmap,
-					 rtc->addr_base + RTC_IRQ_EN,
-					 RTC_IRQ_EN_ONESHOT_AL, 0);
-		if (ret < 0)
-			goto exit;
 	}
 
-	/* All alarm time register write to hardware after calling
-	 * mtk_rtc_write_trigger. This can avoid race condition if alarm
-	 * occur happen during writing alarm time register.
-	 */
-	ret = mtk_rtc_write_trigger(rtc);
+	/* Commit the alarm time and interrupt enable together. */
+	ret = mtk_rtc_set_alarm_irq(rtc, alm->enabled);
 exit:
 	mutex_unlock(&rtc->lock);
 	return ret;
@@ -538,6 +544,7 @@ static const struct rtc_class_ops mtk_rtc_ops = {
 	.set_time   = mtk_rtc_set_time,
 	.read_alarm = mtk_rtc_read_alarm,
 	.set_alarm  = mtk_rtc_set_alarm,
+	.alarm_irq_enable = mtk_rtc_alarm_irq_enable,
 };
 
 /*
