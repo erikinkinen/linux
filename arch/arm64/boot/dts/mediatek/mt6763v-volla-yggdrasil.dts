@@ -183,6 +183,10 @@
 	status = "okay";
 };
 
+&ccif {
+	status = "okay";
+};
+
 &consys {
 	vcn18-supply = <&mt6356_vcn18>;
 	vcn28-supply = <&mt6356_vcn28>;
