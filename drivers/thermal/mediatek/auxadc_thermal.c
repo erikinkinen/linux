@@ -1438,6 +1438,23 @@ static void mtk_thermal_release_periodic_ts(struct mtk_thermal *mt,
 	writel((tmp & (~0x10e)), mt->thermal_base + TEMP_MSRCTL1);
 }
 
+static void mtk_thermal_init_fixed_banks(struct mtk_thermal *mt)
+{
+	int ctrl_id, i;
+
+	for (i = 0; i < mt->conf->num_sensors; i++)
+		writel(mt->conf->sensor_mux_values[i],
+		       mt->thermal_base + mt->conf->adcpnp[i]);
+
+	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
+		mtk_thermal_init_bank(mt, 0, mt->apmixed_phys_base,
+				      mt->auxadc_phys_base, ctrl_id);
+
+	if (mt->auxadc_base)
+		writel(BIT(mt->conf->auxadc_channel),
+		       mt->auxadc_base + AUXADC_CON1_SET_V);
+}
+
 static int mtk_thermal_probe(struct platform_device *pdev)
 {
 	int ret, i, ctrl_id;
@@ -1545,17 +1562,7 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 			mt->banks[i].mt = mt;
 		}
 
-		for (i = 0; i < mt->conf->num_sensors; i++)
-			writel(mt->conf->sensor_mux_values[i],
-			       mt->thermal_base + mt->conf->adcpnp[i]);
-
-		for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
-			mtk_thermal_init_bank(mt, 0, apmixed_phys_base,
-					      auxadc_phys_base, ctrl_id);
-
-		if (auxadc_base)
-			writel(BIT(mt->conf->auxadc_channel),
-			       auxadc_base + AUXADC_CON1_SET_V);
+		mtk_thermal_init_fixed_banks(mt);
 	}
 
 	for (i = 0; i < mt->conf->num_banks; i++) {
@@ -1578,7 +1585,7 @@ static int mtk_thermal_probe(struct platform_device *pdev)
 static int mtk_thermal_resume(struct device *dev)
 {
 	struct mtk_thermal *mt = dev_get_drvdata(dev);
-	int ctrl_id, i, ret;
+	int ret;
 
 	if (mt->conf->version != MTK_THERMAL_V1_5)
 		return 0;
@@ -1589,17 +1596,7 @@ static int mtk_thermal_resume(struct device *dev)
 
 	mtk_thermal_turn_on_buffer(mt, mt->apmixed_base);
 
-	for (i = 0; i < mt->conf->num_sensors; i++)
-		writel(mt->conf->sensor_mux_values[i],
-		       mt->thermal_base + mt->conf->adcpnp[i]);
-
-	for (ctrl_id = 0; ctrl_id < mt->conf->num_controller; ctrl_id++)
-		mtk_thermal_init_bank(mt, 0, mt->apmixed_phys_base,
-				      mt->auxadc_phys_base, ctrl_id);
-
-	if (mt->auxadc_base)
-		writel(BIT(mt->conf->auxadc_channel),
-		       mt->auxadc_base + AUXADC_CON1_SET_V);
+	mtk_thermal_init_fixed_banks(mt);
 
 	return 0;
 }
