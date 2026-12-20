@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
@@ -627,6 +628,7 @@ static const struct mtk_thermal_data mt2701_thermal_data = {
 
 static const struct mtk_thermal_data mt6768_thermal_data = {
 	.auxadc_channel = MT6768_TEMP_AUXADC_CHANNEL,
+	.cali_val = 1528,
 	.num_banks = MT6768_NUM_ZONES,
 	.num_sensors = MT6768_NUM_SENSORS,
 	.vts_index = mt6768_vts_index,
@@ -848,35 +850,46 @@ static int raw_to_mcelsius_v1(struct mtk_thermal *mt, int sensno, s32 raw)
 	return mt->degc_cali * 500 - tmp;
 }
 
+static int mtk_thermal_gain(struct mtk_thermal *mt)
+{
+	int trim = (mt->adc_ge - 512) * 10000;
+
+	/* MT6768 rounds negative gain trims down, MT6763 towards zero. */
+	if (mt->conf == &mt6768_thermal_data)
+		return 10000 + (trim >> 12);
+
+	return 10000 + trim / 4096;
+}
+
+static int mtk_thermal_slope(struct mtk_thermal *mt)
+{
+	return mt->conf->cali_val + (mt->o_slope_sign ? -mt->o_slope : mt->o_slope) * 10;
+}
+
+static int mtk_thermal_room(struct mtk_thermal *mt, int sensor)
+{
+	int offset = mt->adc_oe - 512;
+	int room = (mt->vts[sensor] + 3350 - offset) * 10000 / 4096;
+
+	return room * 10000 / mtk_thermal_gain(mt);
+}
+
 static int raw_to_mcelsius_v1_5(struct mtk_thermal *mt, int sensno, s32 raw)
 {
-	s32 format_1;
-	s32 format_2;
-	s32 g_oe;
-	s32 g_gain;
-	s32 g_x_roomt;
-	s32 tmp;
+	int offset = mt->adc_oe - 512;
+	s64 temperature;
 
-	if (raw == 0)
-		return 0;
+	raw &= GENMASK(11, 0);
+	if (!raw)
+		return THERMAL_TEMP_INVALID;
 
-	raw &= 0xfff;
-	g_gain = 10000 + (((mt->adc_ge - 512) * 10000) >> 12);
-	g_oe = mt->adc_oe - 512;
-	format_1 = mt->vts[sensno] + 3350 - g_oe;
-	format_2 = (mt->degc_cali * 10) >> 1;
-	g_x_roomt = (((format_1 * 10000) >> 12) * 10000) / g_gain;
+	temperature = ((s64)(raw - offset) * 10000) >> 12;
+	temperature = div_s64(temperature * 10000, mtk_thermal_gain(mt));
+	temperature -= mtk_thermal_room(mt, sensno);
+	temperature = div_s64(temperature * 15, 18);
+	temperature = div_s64(temperature * 1000, mtk_thermal_slope(mt));
 
-	tmp = (((((raw - g_oe) * 10000) >> 12) * 10000) / g_gain) - g_x_roomt;
-	tmp = tmp * 15 / 18;
-
-	if (mt->o_slope_sign == 0)
-		tmp = (tmp * 1000) / (1528 + mt->o_slope * 10);
-	else
-		tmp = (tmp * 1000) / (1528 - mt->o_slope * 10);
-
-	tmp = tmp - (tmp << 1);
-	return (format_2 + tmp) * 100;
+	return (mt->degc_cali * 5 - temperature) * 100;
 }
 
 static int raw_to_mcelsius_v2(struct mtk_thermal *mt, int sensno, s32 raw)
@@ -1200,10 +1213,13 @@ static int mtk_thermal_extract_efuse_v1(struct mtk_thermal *mt, u32 *buf)
 	return 0;
 }
 
-static int mtk_thermal_extract_efuse_v1_5(struct mtk_thermal *mt, u32 *buf)
+static int mtk_thermal_extract_efuse_v1_5(struct mtk_thermal *mt,
+					  const u32 *buf, size_t len)
 {
 	int i;
 
+	if (mt->conf->num_sensors > 5 && len < 15 * sizeof(*buf))
+		return -EMSGSIZE;
 	if (!(buf[0] & CALIB_BUF0_VALID_V1))
 		return -EINVAL;
 
@@ -1330,7 +1346,12 @@ static int mtk_thermal_get_calibration_data(struct device *dev,
 		ret = mtk_thermal_extract_efuse_v1(mt, buf);
 		break;
 	case MTK_THERMAL_V1_5:
-		ret = mtk_thermal_extract_efuse_v1_5(mt, buf);
+		ret = mtk_thermal_extract_efuse_v1_5(mt, buf, len);
+		if (ret == -EMSGSIZE) {
+			dev_warn(dev, "invalid calibration data\n");
+			ret = -EINVAL;
+			goto out;
+		}
 		break;
 	case MTK_THERMAL_V2:
 		ret = mtk_thermal_extract_efuse_v2(mt, buf);
