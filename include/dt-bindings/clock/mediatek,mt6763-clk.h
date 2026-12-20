@@ -115,7 +115,8 @@
 #define CLK_TOP_CLK32K				105
 #define CLK_TOP_CLK26M				106
 #define CLK_TOP_CLK13M				107
-#define CLK_TOP_NR_CLK				108
+#define CLK_TOP_MD1				108
+#define CLK_TOP_NR_CLK				109
 
 /* APMIXED */
 #define CLK_APMIXED_ARMPLL_LL			1
