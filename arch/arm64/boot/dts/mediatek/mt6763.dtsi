@@ -448,6 +448,18 @@
 			status = "disabled";
 		};
 
+		ccif: mailbox@10209000 {
+			compatible = "mediatek,mt6763-ccif";
+			reg = <0 0x10209000 0 0x100>;
+			interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_CCIF_AP_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_CCIF_MD_CG>;
+			clock-names = "ap", "md";
+			#mbox-cells = <1>;
+			status = "disabled";
+		};
+
 		infracfg_nao: syscon@1020e000 {
 			compatible = "mediatek,mt6763-infracfg-nao", "syscon";
 			reg = <0 0x1020e000 0 0x1000>;
