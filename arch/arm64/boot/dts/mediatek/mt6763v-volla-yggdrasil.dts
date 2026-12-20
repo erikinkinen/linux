@@ -484,7 +484,43 @@
 	status = "okay";
 };
 
+&camsys {
+	status = "okay";
+};
+
 &gce {
+	status = "okay";
+};
+
+&imgsys {
+	status = "okay";
+};
+
+&larb1 {
+	status = "okay";
+};
+
+&larb2 {
+	status = "okay";
+};
+
+&larb3 {
+	status = "okay";
+};
+
+&power_domain_cam {
+	status = "okay";
+};
+
+&power_domain_isp {
+	status = "okay";
+};
+
+&power_domain_ven {
+	status = "okay";
+};
+
+&vencsys {
 	status = "okay";
 };
 
