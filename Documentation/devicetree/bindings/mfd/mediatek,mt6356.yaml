@@ -32,6 +32,9 @@ properties:
       compatible:
         const: mediatek,mt6356-auxadc
 
+  audio-codec:
+    $ref: /schemas/sound/mediatek,mt6356-sound.yaml#
+
   fuel-gauge:
     $ref: /schemas/power/supply/mediatek,mt6356-fg.yaml#
 
