@@ -252,4 +252,3 @@ module_platform_driver(clk_mt6768_apmixed_drv);
 
 MODULE_DESCRIPTION("MediaTek MT6768 apmixedsys clocks driver");
 MODULE_LICENSE("GPL");
-

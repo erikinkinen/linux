@@ -333,4 +333,3 @@ module_platform_driver(clk_mt6768_infracfg_ao_drv);
 
 MODULE_DESCRIPTION("MediaTek MT6768 infracfg always-on clocks driver");
 MODULE_LICENSE("GPL");
-

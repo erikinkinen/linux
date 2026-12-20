@@ -104,4 +104,3 @@ module_platform_driver(clk_mt6768_mipi0a_drv);
 
 MODULE_DESCRIPTION("MediaTek MT6768 MIPI RX clocks driver");
 MODULE_LICENSE("GPL");
-
