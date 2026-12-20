@@ -151,7 +151,9 @@ static const struct mtk_gate infra_gates[] = {
 	GATE_INFRA4(CLK_INFRA_MODEM_TEMP_SHARE, "infra_mdtemp", "clk26m", 8),
 	GATE_INFRA4(CLK_INFRA_SPI2, "infra_spi2", "spi_sel", 9),
 	GATE_INFRA4(CLK_INFRA_SPI3, "infra_spi3", "spi_sel", 10),
-	GATE_INFRA4(CLK_INFRA_SSPM, "infra_hf_fsspm", "sspm_sel", 15),
+	/* The always-on power management processor runs independently of Linux. */
+	GATE_MTK_FLAGS(CLK_INFRA_SSPM, "infra_hf_fsspm", "sspm_sel",
+		       &infra4_cg_regs, 15, &mtk_clk_gate_ops_setclr, CLK_IS_CRITICAL),
 	GATE_INFRA4(CLK_INFRA_I2C5, "infra_i2c5", "i2c_sel", 18),
 	GATE_INFRA4(CLK_INFRA_I2C5_ARBITER, "infra_i2c5a", "i2c_sel", 19),
 	GATE_INFRA4(CLK_INFRA_I2C5_IMM, "infra_i2c5_imm", "i2c_sel", 20),
