@@ -171,6 +171,18 @@
 	};
 };
 
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+	status = "okay";
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pins>;
+	status = "okay";
+};
+
 &i2c5 {
 	status = "okay";
 	mediatek,use-push-pull;
@@ -305,6 +317,24 @@
 		pins-bus {
 			pinmux = <MT6763_GPIO82__FUNC_SDA0>,
 				 <MT6763_GPIO83__FUNC_SCL0>;
+		};
+	};
+
+	i2c1_pins: i2c1-pins {
+		pins-bus {
+			pinmux = <MT6763_GPIO81__FUNC_SDA1>,
+				 <MT6763_GPIO84__FUNC_SCL1>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+
+	i2c3_pins: i2c3-pins {
+		pins-bus {
+			pinmux = <MT6763_GPIO51__FUNC_SDA3>,
+				 <MT6763_GPIO50__FUNC_SCL3>;
+			bias-pull-up;
+			input-enable;
 		};
 	};
 };
