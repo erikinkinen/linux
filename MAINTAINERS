@@ -30842,6 +30842,7 @@ F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-infracfg.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mdpsys.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-mminfra.yaml
 F:	Documentation/devicetree/bindings/clock/mediatek,mt6878-vlpck.yaml
+F:	Documentation/devicetree/bindings/cpufreq/mediatek,mt6763-sspm-cpufreq.yaml
 F:	Documentation/devicetree/bindings/display/bridge/ite,it6113.yaml
 F:	Documentation/devicetree/bindings/display/mediatek/mediatek,mt6878-disp-c3d.yaml
 F:	Documentation/devicetree/bindings/display/panel/aoly,zcsl126pm45d3490a00.yaml

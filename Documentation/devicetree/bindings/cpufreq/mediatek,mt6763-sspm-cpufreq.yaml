@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/cpufreq/mediatek,mt6763-sspm-cpufreq.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 SSPM CPU frequency control
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The system side power manager (SSPM) runs a hybrid DVFS service.
+  The two CPU clusters and their coherent interconnect share the MT6356
+  processor and SRAM supplies. The host provides frequency tables and
+  cluster requests in SRAM. Firmware sequences the PLLs and regulators.
+  This interface requires the four-word DVFS service in mailbox 0 and
+  the internal CPU buck.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-sspm-cpufreq
+
+  reg:
+    items:
+      - description: CPU DVFS shared SRAM
+      - description: Mailbox 0 slots 3 through 6
+      - description: Mailbox 0 interrupt set and acknowledge registers
+
+  reg-names:
+    items:
+      - const: sram
+      - const: mbox0-data
+      - const: mbox0-control
+
+  nvmem-cells:
+    maxItems: 1
+    description: Processor segment selecting the validated frequency table
+
+  nvmem-cell-names:
+    const: segment
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - nvmem-cells
+  - nvmem-cell-names
+
+additionalProperties: false
+
+examples:
+  - |
+    cpufreq@11bc00 {
+        compatible = "mediatek,mt6763-sspm-cpufreq";
+        reg = <0x0011bc00 0x1400>, <0x1045000c 0x10>, <0x10451000 0x8>;
+        reg-names = "sram", "mbox0-data", "mbox0-control";
+        nvmem-cells = <&cpu_segment>;
+        nvmem-cell-names = "segment";
+    };
