@@ -43,6 +43,22 @@ properties:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
 
+  rtc:
+    type: object
+    $ref: /schemas/rtc/rtc.yaml#
+    unevaluatedProperties: false
+    properties:
+      compatible:
+        const: mediatek,mt6356-rtc
+
+      system-power-controller:
+        type: boolean
+        description:
+          The RTC prepares the PMIC for shutdown and releases power hold.
+
+    required:
+      - compatible
+
 required:
   - compatible
   - interrupts
