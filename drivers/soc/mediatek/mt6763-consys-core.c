@@ -20,6 +20,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/sizes.h>
+#include <linux/soc/mediatek/mt6763-consys.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #include "mt6763-consys.h"
@@ -47,6 +48,8 @@
 #define EMI_MPU_SA(n)			(0x100 + (n) * 4)
 #define EMI_MPU_EA(n)			(0x200 + (n) * 4)
 #define EMI_MPU_APC(n, group)		(0x300 + (n) * 4 + (group) * 0x100)
+#define WLAN_MPU_REGION			23
+#define WLAN_APC0			0x00b6da2d
 #define CONSYS_MPU_REGION		24
 
 struct mt6763_consys {
@@ -56,6 +59,7 @@ struct mt6763_consys {
 	struct regmap *infra;
 	struct mt6763_btif *btif;
 	struct platform_device *bt;
+	struct platform_device *wlan;
 	phys_addr_t emi;
 	bool remapped;
 	bool running;
@@ -101,28 +105,26 @@ static int mt6763_consys_get_memory(struct device *dev, struct device_node *mcu)
 }
 
 /*
- * The MT6763 firmware reserves slot 24 for the last 1.5 MiB of the
- * connectivity window. Only the AP and CONN have access. Firmware
- * reports 64 KiB indices relative to DRAM, but takes physical indices
- * in the SET request. Bit 31 requests locking in the final SMC.
+ * Firmware reports 64 KiB indices relative to DRAM, but takes physical
+ * indices in the SET request. Bit 31 requests locking in the final SMC.
  * Firmware need not echo the request bit in the access permissions.
  */
-static int mt6763_consys_protect_emi(struct mt6763_consys *conn)
+static int mt6763_consys_protect_emi(u32 region, phys_addr_t start, size_t size, u32 apc)
 {
-	const u32 first = (conn->emi + SZ_512K) >> 16;
-	const u32 last = (conn->emi + SZ_2M - 1) >> 16;
+	const u32 first = start >> 16;
+	const u32 last = (start + size - 1) >> 16;
 	const u32 base = SZ_1G >> 16;
 	struct arm_smccc_res res;
 	u32 sa, ea, apc0, apc1;
 	int group;
 
 	for (int attempt = 0; attempt < 2; attempt++) {
-		sa = mt6763_emi_read(EMI_MPU_SA(CONSYS_MPU_REGION));
-		ea = mt6763_emi_read(EMI_MPU_EA(CONSYS_MPU_REGION));
-		apc0 = mt6763_emi_read(EMI_MPU_APC(CONSYS_MPU_REGION, 0));
-		apc1 = mt6763_emi_read(EMI_MPU_APC(CONSYS_MPU_REGION, 1));
+		sa = mt6763_emi_read(EMI_MPU_SA(region));
+		ea = mt6763_emi_read(EMI_MPU_EA(region));
+		apc0 = mt6763_emi_read(EMI_MPU_APC(region, 0));
+		apc1 = mt6763_emi_read(EMI_MPU_APC(region, 1));
 		if (sa == first - base && ea == last - base &&
-		    (apc0 & ~EMI_MPU_LOCK) == CONSYS_APC0 && apc1 == CONSYS_APC1)
+		    (apc0 & ~EMI_MPU_LOCK) == (apc & ~EMI_MPU_LOCK) && apc1 == CONSYS_APC1)
 			return 0;
 
 		/* Never replace a live slot or retry a partial programming. */
@@ -130,10 +132,10 @@ static int mt6763_consys_protect_emi(struct mt6763_consys *conn)
 			return -EACCES;
 
 		for (group = 1; group >= 0; group--) {
-			u32 perms = group ? CONSYS_APC1 : EMI_MPU_LOCK | CONSYS_APC0;
+			u32 perms = group ? CONSYS_APC1 : apc;
 
 			arm_smccc_smc(MT6763_SIP_EMIMPU_SET,
-				      first | (CONSYS_MPU_REGION << 24),
+				      first | (region << 24),
 				      last | (group << 24), perms, 0, 0, 0, 0, &res);
 			if (res.a0)
 				return -EIO;
@@ -141,6 +143,60 @@ static int mt6763_consys_protect_emi(struct mt6763_consys *conn)
 	}
 
 	return -EACCES;
+}
+
+static int mt6763_wlan_enable(struct device *dev)
+{
+	struct mt6763_consys *conn = dev_get_drvdata(dev);
+	int ret;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return ret;
+
+	/* The WLAN firmware owns the first 512 KiB. Deny access from the AP. */
+	ret = mt6763_consys_protect_emi(WLAN_MPU_REGION, conn->emi, SZ_512K, WLAN_APC0);
+	if (!ret)
+		ret = regulator_enable(conn->vcn33_wifi);
+	if (ret)
+		pm_runtime_put_sync_suspend(dev);
+	else
+		usleep_range(150, 200);
+
+	return ret;
+}
+
+static void mt6763_wlan_disable(struct device *dev)
+{
+	struct mt6763_consys *conn = dev_get_drvdata(dev);
+
+	regulator_disable(conn->vcn33_wifi);
+	pm_runtime_put_sync_suspend(dev);
+}
+
+static struct platform_device *mt6763_register_wlan(struct platform_device *pdev)
+{
+	static const struct mt6763_wlan_power power = {
+		.enable = mt6763_wlan_enable,
+		.disable = mt6763_wlan_disable,
+	};
+	struct resource res[2], *mem;
+	int irq;
+
+	mem = platform_get_resource_byname(pdev, IORESOURCE_MEM, "wlan");
+	if (!mem)
+		return NULL;
+
+	irq = platform_get_irq(pdev, 2);
+	if (irq < 0)
+		return ERR_PTR(irq);
+
+	res[0] = (struct resource)DEFINE_RES_MEM(mem->start, resource_size(mem));
+	res[0].parent = mem;
+	res[1] = (struct resource)DEFINE_RES_IRQ(irq);
+	return platform_device_register_resndata(&pdev->dev, "mt6763-wlan",
+						 PLATFORM_DEVID_AUTO, res, ARRAY_SIZE(res),
+						 &power, sizeof(power));
 }
 
 static int mt6763_consys_map_emi(struct mt6763_consys *conn)
@@ -193,7 +249,18 @@ static int mt6763_consys_boot_rom(struct device *dev)
 	int ret;
 	u32 acr;
 
-	ret = mt6763_consys_protect_emi(conn);
+	/*
+	 * MD1 checks both connectivity reservations before it can start.
+	 * Set up the WLAN window with the MCU in reset even when rfkill
+	 * keeps the WLAN interface down throughout boot.
+	 */
+	ret = mt6763_consys_protect_emi(WLAN_MPU_REGION, conn->emi, SZ_512K, WLAN_APC0);
+	if (ret)
+		return dev_err_probe(dev, ret, "WLAN EMI protection failed\n");
+
+	/* Only the AP and CONN share the remaining 1.5 MiB. */
+	ret = mt6763_consys_protect_emi(CONSYS_MPU_REGION, conn->emi + SZ_512K,
+					SZ_2M - SZ_512K, EMI_MPU_LOCK | CONSYS_APC0);
 	if (ret)
 		return dev_err_probe(dev, ret, "connectivity EMI protection failed\n");
 
@@ -412,6 +479,7 @@ static void mt6763_consys_remove(struct platform_device *pdev)
 {
 	struct mt6763_consys *conn = platform_get_drvdata(pdev);
 
+	platform_device_unregister(conn->wlan);
 	platform_device_unregister(conn->bt);
 	mt6763_consys_shutdown(pdev);
 }
@@ -499,6 +567,13 @@ static int mt6763_consys_probe(struct platform_device *pdev)
 	conn->bt = mt6763_btif_register_bt(dev, conn->btif);
 	if (IS_ERR(conn->bt)) {
 		ret = PTR_ERR(conn->bt);
+		goto disable_pm;
+	}
+
+	conn->wlan = mt6763_register_wlan(pdev);
+	if (IS_ERR(conn->wlan)) {
+		ret = PTR_ERR(conn->wlan);
+		platform_device_unregister(conn->bt);
 		goto disable_pm;
 	}
 

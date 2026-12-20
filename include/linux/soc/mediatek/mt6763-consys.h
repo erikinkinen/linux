@@ -4,7 +4,13 @@
 
 #include <linux/types.h>
 
+struct device;
 struct mt6763_btif;
+
+struct mt6763_wlan_power {
+	int (*enable)(struct device *parent);
+	void (*disable)(struct device *parent);
+};
 
 /* All operations and the receive callback run in sleepable context. */
 struct mt6763_bt_transport {
