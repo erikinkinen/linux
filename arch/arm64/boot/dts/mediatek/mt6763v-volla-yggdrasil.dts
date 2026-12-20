@@ -74,6 +74,12 @@
 			compatible = "mediatek,mt6763-smp";
 			mediatek,apmixedsys = <&apmixed>;
 		};
+
+		modem {
+			compatible = "mediatek,mt6763-ccci-lk";
+			memory-region = <&md1_fw>, <&md1_shared>, <&md1_ccb>;
+			memory-region-names = "firmware", "shared", "ccb";
+		};
 	};
 
 	rng {
@@ -124,17 +130,17 @@
 			no-map;
 		};
 
-		modem@7c000000 {
+		md1_ccb: modem@7c000000 {
 			reg = <0 0x7c000000 0 0x1600000>;
 			no-map;
 		};
 
-		modem-shared@80000000 {
+		md1_shared: modem-shared@80000000 {
 			reg = <0 0x80000000 0 0x100000>;
 			no-map;
 		};
 
-		modem-fw@b0000000 {
+		md1_fw: modem-fw@b0000000 {
 			reg = <0 0xb0000000 0 0x10000000>;
 			no-map;
 		};
