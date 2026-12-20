@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Erik Inkinen <erik.inkinen@erikinkinen.fi> */
 
 #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+#include <dt-bindings/gce/mediatek,mt6763-gce.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/memory/mediatek,mt6763-memory-port.h>
@@ -446,12 +447,26 @@
 			status = "disabled";
 		};
 
+		gce: mailbox@10238000 {
+			compatible = "mediatek,mt6763-gce", "mediatek,mt8173-gce";
+			reg = <0 0x10238000 0 0x1000>;
+			interrupts = <GIC_SPI 154 IRQ_TYPE_LEVEL_LOW>;
+			#mbox-cells = <2>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_GCE_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_GCE_26M_CG>;
+			clock-names = "gce", "gce-timer";
+
+			status = "disabled";
+		};
+
 		mutex: mutex@14016000 {
 			compatible = "mediatek,mt6763-disp-mutex";
 			reg = <0 0x14016000 0 0x1000>;
 			interrupts = <GIC_SPI 206 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_26M>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-events = <CMDQ_EVENT_MUTEX0_STREAM_EOF>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x6000 0x1000>;
 
 			status = "disabled";
 		};
@@ -511,6 +526,7 @@
 			clocks = <&mmsys CLK_MMSYS_DISP_OVL0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
 			iommus = <&iommu MT6763_M4U_PORT_DISP_OVL0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x8000 0x1000>;
 
 			status = "disabled";
 		};
@@ -522,6 +538,7 @@
 			clocks = <&mmsys CLK_MMSYS_DISP_OVL0_2L>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
 			iommus = <&iommu MT6763_M4U_PORT_DISP_OVL0_2L>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x9000 0x1000>;
 
 			status = "disabled";
 		};
@@ -533,6 +550,7 @@
 			clocks = <&mmsys CLK_MMSYS_DISP_RDMA0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
 			iommus = <&iommu MT6763_M4U_PORT_DISP_RDMA0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xb000 0x1000>;
 
 			status = "disabled";
 		};
@@ -543,6 +561,7 @@
 			interrupts = <GIC_SPI 223 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_DISP_GAMMA0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x1000 0x1000>;
 
 			status = "disabled";
 		};
@@ -554,6 +573,7 @@
 			interrupts = <GIC_SPI 220 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_DISP_COLOR0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xe000 0x1000>;
 
 			status = "disabled";
 		};
@@ -565,6 +585,7 @@
 			interrupts = <GIC_SPI 221 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_DISP_CCORR0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0xf000 0x1000>;
 
 			status = "disabled";
 		};
@@ -576,6 +597,7 @@
 			interrupts = <GIC_SPI 222 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_DISP_AAL0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0 0x1000>;
 
 			status = "disabled";
 		};
@@ -587,6 +609,7 @@
 			interrupts = <GIC_SPI 224 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&mmsys CLK_MMSYS_DISP_DITHER0>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x2000 0x1000>;
 
 			status = "disabled";
 		};
@@ -604,6 +627,7 @@
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1401XXXX 0x4000 0x1000>;
 
 			status = "disabled";
 
@@ -696,6 +720,7 @@
 			#clock-cells = <1>;
 			#reset-cells = <1>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0 0x1000>;
 
 			status = "disabled";
 		};
