@@ -24,6 +24,7 @@
 #include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #include "mt6763-consys.h"
+#include "mt6763-emi.h"
 
 #define CONSYS_CHIP_ID			0x008
 #define MT6763_CONSYS_ID		0x0690
@@ -39,15 +40,10 @@
 #define INFRA_EMI_ENABLE		BIT(13)
 #define INFRA_EMI_MASK			(INFRA_EMI_ADDR | INFRA_EMI_ENABLE)
 #define CONSYS_CTRL_SIZE		(SZ_64K + SZ_32K)
-#define EMI_MPU_LOCK			BIT(31)
 #define CONSYS_APC0			0x00b6da28
 #define CONSYS_APC1			0x00b6db6d
 #define INFRA_CONN_EMI_REMAP		0x380
-#define MT6763_SIP_EMIMPU_READ		MTK_SIP_SMC_CMD(0x208)
 #define MT6763_SIP_EMIMPU_SET		MTK_SIP_SMC_CMD(0x209)
-#define EMI_MPU_SA(n)			(0x100 + (n) * 4)
-#define EMI_MPU_EA(n)			(0x200 + (n) * 4)
-#define EMI_MPU_APC(n, group)		(0x300 + (n) * 4 + (group) * 0x100)
 #define WLAN_MPU_REGION			23
 #define WLAN_APC0			0x00b6da2d
 #define CONSYS_MPU_REGION		24
@@ -71,15 +67,6 @@ struct mt6763_consys {
 	struct regulator *vcn33_wifi;
 	struct regulator *vcn28;
 };
-
-static u32 mt6763_emi_read(u32 offset)
-{
-	struct arm_smccc_res res;
-
-	arm_smccc_smc(MT6763_SIP_EMIMPU_READ, offset, 0, 0, 0, 0, 0, 0, &res);
-
-	return res.a0;
-}
 
 static int mt6763_consys_get_memory(struct device *dev, struct device_node *mcu)
 {

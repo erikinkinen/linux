@@ -30990,6 +30990,7 @@ F:	drivers/power/supply/mt6356-fg.c
 F:	drivers/regulator/mt6356-regulator.c
 F:	drivers/regulator/mt6369-vusb.c
 F:	drivers/soc/mediatek/mt6763-consys*
+F:	drivers/soc/mediatek/mt6763-emi.h
 F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.c
