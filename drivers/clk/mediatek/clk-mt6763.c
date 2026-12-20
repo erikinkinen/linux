@@ -817,6 +817,9 @@ static const struct mtk_pll_data plls[] = {
 #define AP_PLL_CON8		0x20
 #define MIPID_26M_EN		GENMASK(17, 16)
 
+#define CLK_MODE		0x00
+#define MD1_CLK_MODE		GENMASK(9, 8)
+
 /* Both bits of each gate must change in a single register update. */
 struct mt6763_gate {
 	struct clk_hw hw;
@@ -945,12 +948,19 @@ static int clk_mt6763_top_probe(struct platform_device *pdev)
 {
 	struct device_node *node = pdev->dev.of_node;
 	struct clk_hw_onecell_data *clk_data;
+	struct clk_hw *md1;
 	int ret;
+
+	md1 = mt6763_register_gate(&pdev->dev, "md1_clk_mode", NULL,
+				   CLK_MODE, MD1_CLK_MODE, 0);
+	if (IS_ERR(md1))
+		return PTR_ERR(md1);
 
 	clk_data = mtk_alloc_clk_data(CLK_TOP_NR_CLK);
 	if (!clk_data)
 		return -ENOMEM;
 
+	clk_data->hws[CLK_TOP_MD1] = md1;
 	ret = mtk_clk_register_fixed_clks(fixed_clks,
 					  ARRAY_SIZE(fixed_clks), clk_data);
 	if (ret)
