@@ -2412,10 +2412,10 @@ static const struct pmic_wrapper_type pwrap_mt6768 = {
 	.type = PWRAP_MT6768,
 	.arb_en_all = 0xfb27f,
 	.int_en_all = 0xfffffffe,
-	.int1_en_all =  0x000017ff,
+	.int1_en_all = 0x000017ff,
 	.spi_w = PWRAP_MAN_CMD_SPI_WRITE,
 	.wdt_src = PWRAP_WDT_SRC_MASK_ALL,
-	.caps = PWRAP_CAP_INT1_EN | PWRAP_CAP_ARB_MT8186,
+	.caps = PWRAP_CAP_INT1_EN | PWRAP_CAP_ARB_MT8186 | PWRAP_CAP_WDT_SRC1,
 	.init_reg_clock = pwrap_common_init_reg_clock,
 	.init_soc_specific = NULL,
 };
@@ -2692,6 +2692,7 @@ static int pwrap_probe(struct platform_device *pdev)
 	if (!pwrap_readl(wrp, PWRAP_INIT_DONE2)) {
 		/* These masters currently support firmware-initialized links only. */
 		if (wrp->master->type == PWRAP_MT6763 ||
+		    wrp->master->type == PWRAP_MT6768 ||
 		    wrp->master->type == PWRAP_MT6789 ||
 		    wrp->master->type == PWRAP_MT6877)
 			return dev_err_probe(wrp->dev, -ENODEV,
@@ -2729,7 +2730,10 @@ static int pwrap_probe(struct platform_device *pdev)
 	}
 
 	/* Initialize watchdog, may not be done by the bootloader */
-	if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
+	if (wrp->master->type == PWRAP_MT6768)
+		/* MT6768 uses a six-bit watchdog control at this offset. */
+		pwrap_writel(wrp, 0x3f, PWRAP_WDT_UNIT);
+	else if (!HAS_CAP(wrp->master->caps, PWRAP_CAP_ARB))
 		pwrap_writel(wrp, 0xf, PWRAP_WDT_UNIT);
 
 	/*
