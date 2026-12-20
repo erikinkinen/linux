@@ -440,7 +440,7 @@
 			compatible = "mediatek,mt6763-m4u";
 			reg = <0 0x10205000 0 0x1000>;
 			interrupts = <GIC_SPI 158 IRQ_TYPE_LEVEL_LOW>;
-			mediatek,larbs = <&larb0>;
+			mediatek,larbs = <&larb0>, <&larb1>, <&larb2>, <&larb3>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
 			#iommu-cells = <1>;
 
@@ -498,6 +498,85 @@
 				 <&mmsys CLK_MMSYS_GALS_COMM1>;
 			clock-names = "apb", "smi", "gals0", "gals1";
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+
+			status = "disabled";
+		};
+
+		imgsys: clock-controller@15020000 {
+			compatible = "mediatek,mt6763-imgsys", "syscon";
+			reg = <0 0x15020000 0 0x1000>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_ISP>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		larb1: memory-controller@15021000 {
+			compatible = "mediatek,mt6763-smi-larb";
+			reg = <0 0x15021000 0 0x1000>;
+			mediatek,smi = <&smi_common>;
+			mediatek,larb-id = <1>;
+			clocks = <&mmsys CLK_MMSYS_GALS_IMG2MM>,
+				 <&imgsys CLK_IMG_LARB5>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6763_POWER_DOMAIN_ISP>;
+
+			status = "disabled";
+		};
+
+		vencsys: clock-controller@17000000 {
+			compatible = "mediatek,mt6763-vencsys", "syscon";
+			reg = <0 0x17000000 0 0x1000>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_VEN>;
+			#clock-cells = <1>;
+			#mux-state-cells = <1>;
+			status = "disabled";
+		};
+
+		larb3: memory-controller@17010000 {
+			compatible = "mediatek,mt6763-smi-larb";
+			reg = <0 0x17010000 0 0x1000>;
+			mediatek,smi = <&smi_common>;
+			mediatek,larb-id = <3>;
+			clocks = <&vencsys CLK_VENC_GCON_VENC>,
+				 <&vencsys CLK_VENC_GCON_LARB>,
+				 <&mmsys CLK_MMSYS_GALS_VENC2MM>;
+			clock-names = "apb", "smi", "gals";
+			power-domains = <&spm MT6763_POWER_DOMAIN_VEN>;
+
+			status = "disabled";
+		};
+
+		venc_jpg: jpeg-encoder@17030000 {
+			compatible = "mediatek,mt6763-jpgenc";
+			reg = <0 0x17030000 0 0x1000>;
+			interrupts = <GIC_SPI 232 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&vencsys CLK_VENC_GCON_JPGENC>;
+			clock-names = "jpgenc";
+			mux-states = <&vencsys 2>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_VEN>;
+			iommus = <&iommu MT6763_M4U_PORT_JPGENC_RDMA>,
+				 <&iommu MT6763_M4U_PORT_JPGENC_BSDMA>;
+
+			status = "disabled";
+		};
+
+		camsys: clock-controller@1a000000 {
+			compatible = "mediatek,mt6763-camsys", "syscon";
+			reg = <0 0x1a000000 0 0x1000>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		larb2: memory-controller@1a001000 {
+			compatible = "mediatek,mt6763-smi-larb";
+			reg = <0 0x1a001000 0 0x1000>;
+			mediatek,smi = <&smi_common>;
+			mediatek,larb-id = <2>;
+			clocks = <&mmsys CLK_MMSYS_GALS_CAM2MM>,
+				 <&camsys CLK_CAMSYS_LARB2_CGPDN>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
 
 			status = "disabled";
 		};
