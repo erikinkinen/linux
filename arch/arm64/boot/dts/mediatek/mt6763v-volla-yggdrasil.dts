@@ -580,6 +580,10 @@
 	status = "okay";
 };
 
+&venc_jpg {
+	status = "okay";
+};
+
 &vencsys {
 	status = "okay";
 };
