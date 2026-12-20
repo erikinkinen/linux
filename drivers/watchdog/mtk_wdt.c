@@ -68,6 +68,12 @@
 #define WDT_SWSYS_RST_KEY_MASK	GENMASK(31, 24)
 #define WDT_SWSYS_RST_KEY	0x88000000
 
+#define WDT_REQ_MODE		0x30
+#define WDT_REQ_MODE_KEY	0x33000000
+#define WDT_REQ_IRQ		0x34
+#define WDT_REQ_IRQ_KEY		0x44000000
+#define WDT_REQ_THERMAL		BIT(18)
+
 #define WDT_SWSYSRST_EN		0xfc
 
 #define DRV_NAME		"mtk-wdt"
@@ -102,6 +108,7 @@ struct mtk_wdt_data {
 	const struct mtk_wdt_reset *reset_map;
 	const int toprgu_sw_rst_num;
 	const bool has_swsysrst_en;
+	bool has_thermal_reset;
 };
 
 static const struct mtk_wdt_data mt2712_data = {
@@ -129,6 +136,12 @@ static const u8 mt6768_toprgu_sw_rst_tb[] = {
 	[MT6768_TOPRGU_C2K_RST]		= 15,
 	[MT6768_TOPRGU_AUDIO_RST]	= 17,
 	[MT6768_TOPRGU_CAMSYS_RST]	= 18,
+};
+
+static const struct mtk_wdt_data mt6763_data = {
+	.has_thermal_reset = true,
+	.toprgu_sw_rst_tb = mt6768_toprgu_sw_rst_tb,
+	.toprgu_sw_rst_num = ARRAY_SIZE(mt6768_toprgu_sw_rst_tb),
 };
 
 static const struct mtk_wdt_data mt6768_data = {
@@ -586,6 +599,18 @@ static const struct watchdog_ops mtk_wdt_ops = {
 	.restart	= mtk_wdt_restart,
 };
 
+/* Route the thermal controller's stage 3 request directly to system reset. */
+static void mtk_wdt_enable_thermal_reset(void __iomem *base)
+{
+	u32 val;
+
+	val = readl(base + WDT_REQ_IRQ);
+	writel((val & ~WDT_REQ_THERMAL) | WDT_REQ_IRQ_KEY, base + WDT_REQ_IRQ);
+
+	val = readl(base + WDT_REQ_MODE);
+	writel(val | WDT_REQ_THERMAL | WDT_REQ_MODE_KEY, base + WDT_REQ_MODE);
+}
+
 static int mtk_wdt_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -649,6 +674,9 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 			return err;
 	}
 
+	if (wdt_data && wdt_data->has_thermal_reset)
+		mtk_wdt_enable_thermal_reset(mtk_wdt->wdt_base);
+
 	mtk_wdt_init(&mtk_wdt->wdt_dev);
 
 	watchdog_stop_on_reboot(&mtk_wdt->wdt_dev);
@@ -693,6 +721,7 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 	{ .compatible = "mediatek,mt2712-wdt", .data = &mt2712_data },
 	{ .compatible = "mediatek,mt6589-wdt", .data = &mt6589_data },
 	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
+	{ .compatible = "mediatek,mt6763-wdt", .data = &mt6763_data },
 	{ .compatible = "mediatek,mt6768-wdt", .data = &mt6768_data },
 	{ .compatible = "mediatek,mt6789-wdt", .data = &mt6789_data },
 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
