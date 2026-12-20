@@ -33,6 +33,24 @@ properties:
   '#clock-cells':
     const: 1
 
+  '#mux-state-cells':
+    const: 1
+    description: |
+      Select the shared video memory interface. State 0 routes the video
+      encoder, 1 the decoder and 2 the JPEG encoder.
+
+if:
+  properties:
+    compatible:
+      contains:
+        const: mediatek,mt6763-vencsys
+then:
+  required:
+    - '#mux-state-cells'
+else:
+  properties:
+    '#mux-state-cells': false
+
 required:
   - compatible
   - reg
@@ -48,4 +66,5 @@ examples:
         reg = <0x17000000 0x1000>;
         power-domains = <&spm 1>;
         #clock-cells = <1>;
+        #mux-state-cells = <1>;
     };
