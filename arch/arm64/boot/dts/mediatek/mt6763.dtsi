@@ -570,6 +570,25 @@
 			status = "disabled";
 		};
 
+		venc: video-encoder@17020000 {
+			compatible = "mediatek,mt6763-venc";
+			reg = <0 0x17020000 0 0x1000>;
+			interrupts = <GIC_SPI 230 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&vencsys CLK_VENC_GCON_VENC>;
+			mux-states = <&vencsys 0>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_VEN>;
+			iommus = <&iommu MT6763_M4U_PORT_VENC_RCPU_VDEC_MC>,
+				 <&iommu MT6763_M4U_PORT_VENC_REC>,
+				 <&iommu MT6763_M4U_PORT_VENC_BSDMA_VDEC_PP>,
+				 <&iommu MT6763_M4U_PORT_VENC_SV_COMV_VDEC_PRED_WR>,
+				 <&iommu MT6763_M4U_PORT_VENC_RD_COMV_VDEC_PRED_RD>,
+				 <&iommu MT6763_M4U_PORT_VENC_CUR_LUMA_VDEC_VLD>,
+				 <&iommu MT6763_M4U_PORT_VENC_CUR_CHROMA_VDEC_PPWRAP>,
+				 <&iommu MT6763_M4U_PORT_VENC_REF_LUMA_VDEC_AVC_MV>,
+				 <&iommu MT6763_M4U_PORT_VENC_REF_CHROMA>;
+			status = "disabled";
+		};
+
 		venc_jpg: jpeg-encoder@17030000 {
 			compatible = "mediatek,mt6763-jpgenc";
 			reg = <0 0x17030000 0 0x1000>;
@@ -581,6 +600,25 @@
 			iommus = <&iommu MT6763_M4U_PORT_JPGENC_RDMA>,
 				 <&iommu MT6763_M4U_PORT_JPGENC_BSDMA>;
 
+			status = "disabled";
+		};
+
+		vdec: video-decoder@17040000 {
+			compatible = "mediatek,mt6763-vdec";
+			reg = <0 0x17040000 0 0x10000>;
+			interrupts = <GIC_SPI 233 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&vencsys CLK_VENC_GCON_VDEC>;
+			mux-states = <&vencsys 1>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_VEN>;
+			iommus = <&iommu MT6763_M4U_PORT_VENC_RCPU_VDEC_MC>,
+				 <&iommu MT6763_M4U_PORT_VENC_REC>,
+				 <&iommu MT6763_M4U_PORT_VENC_BSDMA_VDEC_PP>,
+				 <&iommu MT6763_M4U_PORT_VENC_SV_COMV_VDEC_PRED_WR>,
+				 <&iommu MT6763_M4U_PORT_VENC_RD_COMV_VDEC_PRED_RD>,
+				 <&iommu MT6763_M4U_PORT_VENC_CUR_LUMA_VDEC_VLD>,
+				 <&iommu MT6763_M4U_PORT_VENC_CUR_CHROMA_VDEC_PPWRAP>,
+				 <&iommu MT6763_M4U_PORT_VENC_REF_LUMA_VDEC_AVC_MV>,
+				 <&iommu MT6763_M4U_PORT_VENC_REF_CHROMA>;
 			status = "disabled";
 		};
 
