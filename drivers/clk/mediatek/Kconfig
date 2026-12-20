@@ -165,6 +165,7 @@ config COMMON_CLK_MT6763
 	bool "Clock driver for Mediatek MT6763"
 	depends on (ARCH_MEDIATEK && ARM64) || COMPILE_TEST
 	select COMMON_CLK_MEDIATEK
+	select MULTIPLEXER
 	default ARCH_MEDIATEK && ARM64
 	help
 	  Enable the base clock providers for MediaTek MT6763 platforms.

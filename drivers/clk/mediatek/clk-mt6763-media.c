@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* MediaTek MT6763 graphics and multimedia clock gates */
 
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/mux/driver.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 
 #include <dt-bindings/clock/mediatek,mt6763-clk.h>
 
@@ -82,6 +86,103 @@ static const struct mtk_clk_desc venc_desc = {
 	.need_runtime_pm = true,
 };
 
+#define MT6763_VCODEC_DEC_MODE	0x10
+#define MT6763_VCODEC_SEL	0x20
+#define MT6763_VCODEC_DEBLOCK	0x24
+
+/*
+ * H.264 encode, video decode and JPEG share the same memory interface.
+ * The JPEG engine completes transfers with zero data unless routed to
+ * its port. Disconnect the previous port before changing users.
+ */
+struct mt6763_vcodec_mux {
+	struct regmap *map;
+};
+
+static int mt6763_vcodec_set(struct mux_control *mux, int state)
+{
+	struct mt6763_vcodec_mux *priv = mux_chip_priv(mux->chip);
+	u32 sel = state == MUX_IDLE_DISCONNECT ? 0 : BIT(state);
+	u32 val;
+	int ret;
+
+	/* Enable the deblocking path before granting the encoder its ports. */
+	if (!state) {
+		ret = regmap_read(priv->map, MT6763_VCODEC_DEBLOCK, &val);
+		if (ret)
+			return ret;
+		if (!val) {
+			ret = regmap_write(priv->map, MT6763_VCODEC_DEBLOCK, 1);
+			if (ret)
+				return ret;
+			ret = regmap_read_poll_timeout(priv->map, MT6763_VCODEC_DEBLOCK,
+						       val, val == 1, 1, 1000);
+			if (ret)
+				return ret;
+		}
+	}
+
+	ret = regmap_write(priv->map, MT6763_VCODEC_SEL, sel);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(priv->map, MT6763_VCODEC_SEL, val,
+				       val == sel, 1, 1000);
+	if (ret || !sel)
+		return ret;
+
+	return regmap_write(priv->map, MT6763_VCODEC_DEC_MODE, state == 1);
+}
+
+static const struct mux_control_ops mt6763_vcodec_ops = {
+	.set = mt6763_vcodec_set,
+};
+
+static int mt6763_vcodec_mux_register(struct device *dev)
+{
+	struct mux_chip *chip;
+	struct mt6763_vcodec_mux *priv;
+	int ret;
+
+	chip = devm_mux_chip_alloc(dev, 1, sizeof(*priv));
+	if (IS_ERR(chip))
+		return PTR_ERR(chip);
+
+	priv = mux_chip_priv(chip);
+	priv->map = syscon_node_to_regmap(dev->of_node);
+	if (IS_ERR(priv->map))
+		return PTR_ERR(priv->map);
+
+	chip->ops = &mt6763_vcodec_ops;
+	chip->mux[0].states = 3;
+	chip->mux[0].idle_state = MUX_IDLE_DISCONNECT;
+
+	/* Registration sets the initial idle state in the VEN domain. */
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret < 0)
+		return ret;
+
+	ret = devm_mux_chip_register(dev, chip);
+	pm_runtime_put(dev);
+
+	return ret;
+}
+
+static int clk_mt6763_media_probe(struct platform_device *pdev)
+{
+	int ret;
+
+	ret = mtk_clk_simple_probe(pdev);
+	if (ret || device_get_match_data(&pdev->dev) != &venc_desc)
+		return ret;
+
+	ret = mt6763_vcodec_mux_register(&pdev->dev);
+	if (ret)
+		mtk_clk_simple_remove(pdev);
+
+	return ret;
+}
+
 static const struct of_device_id clk_mt6763_media_match[] = {
 	{ .compatible = "mediatek,mt6763-camsys", .data = &cam_desc },
 	{ .compatible = "mediatek,mt6763-imgsys", .data = &img_desc },
@@ -92,7 +193,7 @@ static const struct of_device_id clk_mt6763_media_match[] = {
 MODULE_DEVICE_TABLE(of, clk_mt6763_media_match);
 
 static struct platform_driver clk_mt6763_media_driver = {
-	.probe = mtk_clk_simple_probe,
+	.probe = clk_mt6763_media_probe,
 	.remove = mtk_clk_simple_remove,
 	.driver = {
 		.name = "clk-mt6763-media",
