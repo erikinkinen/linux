@@ -148,6 +148,29 @@
 			alloc-ranges = <0 0x40000000 0 0x80000000>;
 		};
 	};
+
+	sound {
+		compatible = "mediatek,mt6763-mt6356-sound";
+		model = "Yggdrasil";
+		mediatek,platform = <&afe>;
+		mediatek,audio-codec = <&mt6356_codec>;
+		audio-routing = "Headphones", "HPL",
+				"Headphones", "HPR",
+				"AIN0", "Internal Mic";
+	};
+};
+
+&afe {
+	pinctrl-names = "default";
+	pinctrl-0 = <&mtkaif_pins>;
+};
+
+&audiosys {
+	status = "okay";
+};
+
+&power_domain_audio {
+	status = "okay";
 };
 
 &mmc0 {
@@ -187,6 +210,19 @@
 };
 
 &pio {
+	mtkaif_pins: mtkaif-pins {
+		pins {
+			pinmux = <MT6763_GPIO136__FUNC_AUD_CLK_MOSI>,
+				 <MT6763_GPIO137__FUNC_AUD_SYNC_MOSI>,
+				 <MT6763_GPIO138__FUNC_AUD_DAT_MOSI0>,
+				 <MT6763_GPIO139__FUNC_AUD_DAT_MOSI1>,
+				 <MT6763_GPIO140__FUNC_AUD_CLK_MISO>,
+				 <MT6763_GPIO141__FUNC_AUD_SYNC_MISO>,
+				 <MT6763_GPIO142__FUNC_AUD_DAT_MISO0>,
+				 <MT6763_GPIO143__FUNC_AUD_DAT_MISO1>;
+		};
+	};
+
 	mmc0_pins: mmc0-pins {
 		/* Stock strap=2 selects Aux1; preserve inherited pulls/drive. */
 		pins-mux {
@@ -716,6 +752,11 @@
 		mt6356_auxadc: adc {
 			compatible = "mediatek,mt6356-auxadc";
 			#io-channel-cells = <1>;
+		};
+
+		mt6356_codec: audio-codec {
+			compatible = "mediatek,mt6356-sound";
+			#sound-dai-cells = <0>;
 		};
 
 		fuel-gauge {
