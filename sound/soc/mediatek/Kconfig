@@ -71,6 +71,19 @@ config SND_SOC_MT2701_WM8960
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config SND_SOC_MT6763
+	tristate "ASoC support for MediaTek MT6763"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF && COMMON_CLK && PM
+	select MFD_SYSCON
+	select SND_SOC_MEDIATEK
+	help
+	  Enable the audio front end on MT6763. It transfers PCM audio
+	  between system memory and the integrated codec interface and
+	  supports digital capture of the playback stream.
+
+	  If built as a module, it will be called mt6763-afe.
+
 config SND_SOC_MT6768
 	tristate "ASoC support for Mediatek MT6768 chip"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
