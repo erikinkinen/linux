@@ -993,6 +993,9 @@ free_data:
 
 static u16 mt6763_infra_rst_ofs[] = {
 	INFRA_RST0_SET_OFFSET,
+	INFRA_RST1_SET_OFFSET,
+	INFRA_RST2_SET_OFFSET,
+	INFRA_RST3_SET_OFFSET,
 };
 
 static const struct mtk_clk_rst_desc mt6763_infra_rst_desc = {
