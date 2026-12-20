@@ -671,6 +671,11 @@
 	status = "okay";
 };
 
+&power_domain_md1 {
+	domain-supply = <&mt6356_vmodem>;
+	status = "okay";
+};
+
 &power_domain_mfg {
 	status = "okay";
 };
@@ -838,7 +843,7 @@
 				regulator-always-on;
 			};
 
-			buck-vmodem {
+			mt6356_vmodem: buck-vmodem {
 				regulator-name = "vmodem";
 			};
 
