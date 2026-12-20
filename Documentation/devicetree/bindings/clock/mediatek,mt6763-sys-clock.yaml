@@ -32,6 +32,9 @@ properties:
   '#clock-cells':
     const: 1
 
+  '#reset-cells':
+    const: 1
+
 required:
   - compatible
   - reg
@@ -47,6 +50,7 @@ allOf:
     then:
       properties:
         interrupts: false
+        '#reset-cells': false
 
 additionalProperties: false
 

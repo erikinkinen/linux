@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef _DT_BINDINGS_RESET_MEDIATEK_MT6763_H
+#define _DT_BINDINGS_RESET_MEDIATEK_MT6763_H
+
+#define MT6763_INFRA_RST0_THERM_CTRL_SWRST	0
+
+#endif
