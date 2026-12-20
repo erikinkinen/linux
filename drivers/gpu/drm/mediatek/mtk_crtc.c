@@ -111,12 +111,23 @@ static inline struct mtk_crtc_state *to_mtk_crtc_state(struct drm_crtc_state *s)
 static void mtk_crtc_finish_page_flip(struct mtk_crtc *mtk_crtc)
 {
 	struct drm_crtc *crtc = &mtk_crtc->base;
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
 	unsigned long flags;
 
 	if (mtk_crtc->event) {
 		spin_lock_irqsave(&crtc->dev->event_lock, flags);
-		drm_crtc_send_vblank_event(crtc, mtk_crtc->event);
-		drm_crtc_vblank_put(crtc);
+		/*
+		 * In video mode the stream EOF packet can complete before the
+		 * corresponding vblank IRQ. Let DRM deliver the event and drop
+		 * its vblank reference if the counter has not advanced yet.
+		 */
+		if (!priv->data->cmd_mode &&
+		    drm_crtc_vblank_count(crtc) == mtk_crtc->event->sequence) {
+			drm_crtc_arm_vblank_event(crtc, mtk_crtc->event);
+		} else {
+			drm_crtc_send_vblank_event(crtc, mtk_crtc->event);
+			drm_crtc_vblank_put(crtc);
+		}
 		mtk_crtc->event = NULL;
 		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 	}
@@ -1140,6 +1151,7 @@ static void mtk_crtc_atomic_begin(struct drm_crtc *crtc,
 
 		spin_lock_irqsave(&crtc->dev->event_lock, flags);
 		mtk_crtc->event = mtk_crtc_state->base.event;
+		mtk_crtc->event->sequence = drm_crtc_vblank_count(crtc);
 		spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 
 		mtk_crtc_state->base.event = NULL;
