@@ -6,11 +6,16 @@
 #include <dt-bindings/clock/mediatek,mt6768-topckgen.h>
 
 #include <linux/clk.h>
+#include <linux/mfd/syscon.h>
 #include <linux/platform_device.h>
+#include <linux/regmap.h>
 
 #include "clk-mtk.h"
 #include "clk-mux.h"
 #include "clk-gate.h"
+
+#define CLK_SCP_CFG_0	0x200
+#define CLK_SCP_CFG_1	0x204
 
 #define CLK_CFG_UPDATE	0x04
 #define CLK_CFG_0	0x40
@@ -543,8 +548,29 @@ static const struct of_device_id of_match_topckgen_mt6768[] = {
 };
 MODULE_DEVICE_TABLE(of, of_match_topckgen_mt6768);
 
+static int clk_mt6768_topckgen_probe(struct platform_device *pdev)
+{
+	struct regmap *map;
+	int ret;
+
+	map = syscon_node_to_regmap(pdev->dev.of_node);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	/* Let SPM switch the clock sources for suspend. Leave CFG_0 bit 4 alone. */
+	ret = regmap_set_bits(map, CLK_SCP_CFG_0, GENMASK(9, 0) & ~BIT(4));
+	if (ret)
+		return ret;
+
+	ret = regmap_set_bits(map, CLK_SCP_CFG_1, BIT(0));
+	if (ret)
+		return ret;
+
+	return mtk_clk_simple_probe(pdev);
+}
+
 static struct platform_driver clk_mt6768_topckgen_drv = {
-	.probe = mtk_clk_simple_probe,
+	.probe = clk_mt6768_topckgen_probe,
 	.remove = mtk_clk_simple_remove,
 	.driver = {
 		.name = "clk-mt6768-topck",
