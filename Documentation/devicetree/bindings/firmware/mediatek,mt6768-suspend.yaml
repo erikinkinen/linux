@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/firmware/mediatek,mt6768-suspend.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6768 system suspend firmware interface
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  Some MT6768 firmware requires the system power manager (SPM) to
+  prepare the suspend scenario via SiP calls before PSCI CPU_SUSPEND
+  with power state 0x01010005. The SPM interrupt reports completion
+  of power management events to the application processor.
+
+properties:
+  compatible:
+    const: mediatek,mt6768-suspend-v1
+
+  interrupts:
+    maxItems: 1
+
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: System controller containing the SPM status registers.
+
+required:
+  - compatible
+  - interrupts
+  - mediatek,spm
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    firmware {
+        system-suspend {
+            compatible = "mediatek,mt6768-suspend-v1";
+            interrupt-parent = <&cirq>;
+            interrupts = <GIC_SPI 195 IRQ_TYPE_LEVEL_LOW>;
+            mediatek,spm = <&scpsys>;
+        };
+    };
