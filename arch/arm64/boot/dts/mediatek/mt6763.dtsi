@@ -688,6 +688,26 @@
 			};
 		};
 
+		mdp: mdp@14001000 {
+			compatible = "mediatek,mt6763-mdp";
+			reg = <0 0x14001000 0 0x1000>,
+			      <0 0x14005000 0 0x1000>;
+			reg-names = "rdma0", "wrot0";
+			clocks = <&mmsys CLK_MMSYS_MDP_RDMA0>,
+				 <&mmsys CLK_MMSYS_MDP_WROT0>,
+				 <&mmsys CLK_MMSYS_MDP_RSZ1>;
+			clock-names = "rdma0", "wrot0", "rsz1";
+			iommus = <&iommu MT6763_M4U_PORT_MDP_RDMA0>,
+				 <&iommu MT6763_M4U_PORT_MDP_WROT0>;
+			mboxes = <&gce 6 0>;
+			mediatek,gce-events = <CMDQ_EVENT_MDP_RDMA0_EOF>,
+					      <CMDQ_EVENT_MDP_WROT0_EOF>;
+			mediatek,mmsys = <&mmsys>;
+			mediatek,mutex = <&mutex>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+
 		ovl0: ovl@14008000 {
 			compatible = "mediatek,mt6763-disp-ovl";
 			reg = <0 0x14008000 0 0x1000>;
