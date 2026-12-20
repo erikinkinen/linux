@@ -24,31 +24,36 @@
 #define MT6356_RTC_PROT_UNLOCK1		0x586a
 #define MT6356_RTC_PROT_UNLOCK2		0x9136
 
-#define MT6358_RTC_PDN1_GPIO_USERS	GENMASK(12, 8)
-#define MT6358_RTC_CON_F32KOB		BIT(5)
-#define MT6358_RTC_BBPU_PWREN		BIT(0)
+#define MTK_RTC_PDN1_GPIO_USERS		GENMASK(12, 8)
+#define MTK_RTC_CON_F32KOB		BIT(5)
+#define MTK_RTC_BBPU_PWREN		BIT(0)
+#define MTK_RTC_BBPU_RELOAD		BIT(5)
+#define MTK_RTC_EOSC32_CK_PDN		BIT(2)
+#define MTK_XO_EN32K_MAN		BIT(0)
+#define MTK_PWRHOLD			BIT(0)
+
 #define MT6358_RTC_BBPU_CLR		BIT(1)
-#define MT6358_RTC_BBPU_RELOAD		BIT(5)
-#define MT6358_RTC_EOSC32_CK_PDN		BIT(2)
-#define MT6358_XO_EN32K_MAN		BIT(0)
 #define MT6358_SDN_DLY_ENB		BIT(10)
-#define MT6358_PWRHOLD			BIT(0)
 #define MT6358_TMA_KEY			0x9ca7
+
+static int mtk_rtc_wait_idle(struct mt6397_rtc *rtc)
+{
+	u32 data;
+
+	return regmap_read_poll_timeout(rtc->regmap, rtc->addr_base + RTC_BBPU,
+					data, !(data & RTC_BBPU_CBUSY),
+					MTK_RTC_POLL_DELAY_US, MTK_RTC_POLL_TIMEOUT);
+}
 
 static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
 {
 	int ret;
-	u32 data;
 
 	ret = regmap_write(rtc->regmap, rtc->addr_base + rtc->data->wrtgr, 1);
-	if (ret < 0)
+	if (ret)
 		return ret;
 
-	ret = regmap_read_poll_timeout(rtc->regmap,
-					rtc->addr_base + RTC_BBPU, data,
-					!(data & RTC_BBPU_CBUSY),
-					MTK_RTC_POLL_DELAY_US,
-					MTK_RTC_POLL_TIMEOUT);
+	ret = mtk_rtc_wait_idle(rtc);
 	if (ret < 0)
 		dev_err(rtc->rtc_dev->dev.parent,
 			"failed to write WRTGR: %d\n", ret);
@@ -74,6 +79,39 @@ static int mt6356_rtc_unlock(struct mt6397_rtc *rtc)
 	return 0;
 }
 
+static int mtk_rtc_reload(struct mt6397_rtc *rtc)
+{
+	unsigned int bbpu;
+	int ret;
+
+	ret = regmap_read(rtc->regmap, rtc->addr_base + RTC_BBPU, &bbpu);
+	if (ret)
+		return ret;
+	ret = regmap_write(rtc->regmap, rtc->addr_base + RTC_BBPU,
+			   bbpu | RTC_BBPU_KEY | MTK_RTC_BBPU_RELOAD);
+	if (ret)
+		return ret;
+
+	return mtk_rtc_write_trigger(rtc);
+}
+
+static int mtk_rtc_disable_unused_32k(struct mt6397_rtc *rtc,
+				      unsigned int pdn1, unsigned int con)
+{
+	unsigned int users;
+	int ret;
+
+	ret = regmap_read(rtc->regmap, pdn1, &users);
+	if (ret || (users & MTK_RTC_PDN1_GPIO_USERS))
+		return ret;
+
+	ret = regmap_set_bits(rtc->regmap, con, MTK_RTC_CON_F32KOB);
+	if (ret)
+		return ret;
+
+	return mtk_rtc_write_trigger(rtc);
+}
+
 static int mt6358_rtc_enable_sdn_delay(struct mt6397_rtc *rtc)
 {
 	int ret, lock_ret;
@@ -97,32 +135,21 @@ static int mt6358_rtc_power_off(struct mt6397_rtc *rtc)
 	lockdep_assert_held(&rtc->lock);
 
 	ret = regmap_write(rtc->regmap, MT6358_SCK_TOP_CKPDN_CON0_CLR,
-			   MT6358_RTC_EOSC32_CK_PDN);
+			   MTK_RTC_EOSC32_CK_PDN);
 	if (ret)
 		return ret;
 
 	/* Keep the existing oscillator calibration window, and use RTC mode. */
-	ret = regmap_update_bits(rtc->regmap, MT6358_DCXO_CW02,
-				 MT6358_XO_EN32K_MAN, 0);
+	ret = regmap_clear_bits(rtc->regmap, MT6358_DCXO_CW02, MTK_XO_EN32K_MAN);
 	if (ret)
 		return ret;
 
-	ret = regmap_read(rtc->regmap, MT6358_RTC_PDN1, &val);
+	ret = mtk_rtc_disable_unused_32k(rtc, MT6358_RTC_PDN1, MT6358_RTC_CON);
 	if (ret)
 		return ret;
-	if (!(val & MT6358_RTC_PDN1_GPIO_USERS)) {
-		ret = regmap_update_bits(rtc->regmap, MT6358_RTC_CON,
-					 MT6358_RTC_CON_F32KOB,
-					 MT6358_RTC_CON_F32KOB);
-		if (ret)
-			return ret;
-		ret = mtk_rtc_write_trigger(rtc);
-		if (ret)
-			return ret;
-	}
 
 	ret = regmap_write(rtc->regmap, MT6358_RTC_BBPU,
-			   RTC_BBPU_KEY | MT6358_RTC_BBPU_CLR | MT6358_RTC_BBPU_PWREN);
+			   RTC_BBPU_KEY | MT6358_RTC_BBPU_CLR | MTK_RTC_BBPU_PWREN);
 	if (ret)
 		return ret;
 	ret = regmap_write(rtc->regmap, MT6358_RTC_AL_MASK, RTC_AL_MASK_DOW);
@@ -142,18 +169,11 @@ static int mt6358_rtc_power_off(struct mt6397_rtc *rtc)
 	if (ret)
 		return ret;
 
-	ret = regmap_read(rtc->regmap, MT6358_RTC_BBPU, &val);
-	if (ret)
-		return ret;
-	ret = regmap_write(rtc->regmap, MT6358_RTC_BBPU,
-			   val | RTC_BBPU_KEY | MT6358_RTC_BBPU_RELOAD);
-	if (ret)
-		return ret;
-	ret = mtk_rtc_write_trigger(rtc);
+	ret = mtk_rtc_reload(rtc);
 	if (ret)
 		return ret;
 
-	return regmap_update_bits(rtc->regmap, MT6358_RG_PPCCTL0, MT6358_PWRHOLD, 0);
+	return regmap_clear_bits(rtc->regmap, MT6358_RG_PPCCTL0, MTK_PWRHOLD);
 }
 
 static int mt6358_rtc_power_off_prepare(struct sys_off_data *data)
