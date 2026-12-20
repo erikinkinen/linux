@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6763-mdp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 media data path
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The media data path reads images from memory and writes packed or rotated
+  pixels back to memory. MMSYS routes RDMA0 to WROT0. The display mutex
+  starts the engines together and the command queue waits for both engines
+  to finish before returning the buffers.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-mdp
+
+  reg:
+    items:
+      - description: Read DMA engine
+      - description: Rotation and write DMA engine
+
+  reg-names:
+    items:
+      - const: rdma0
+      - const: wrot0
+
+  clocks:
+    items:
+      - description: Read DMA engine
+      - description: Write DMA engine
+      - description: Shared RDMA and resizer line buffer
+
+  clock-names:
+    items:
+      - const: rdma0
+      - const: wrot0
+      - const: rsz1
+
+  iommus:
+    items:
+      - description: Read port on LARB0
+      - description: Write port on LARB0
+
+  mboxes:
+    maxItems: 1
+
+  mediatek,gce-events:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description: Global command engine events for frame completion.
+    items:
+      - description: RDMA0 frame done
+      - description: WROT0 write frame done
+
+  mediatek,mmsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Multimedia system controller for data path routing.
+
+  mediatek,mutex:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Display mutex controller for the single frame trigger.
+
+  power-domains:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - iommus
+  - mboxes
+  - mediatek,gce-events
+  - mediatek,mmsys
+  - mediatek,mutex
+  - power-domains
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/gce/mediatek,mt6763-gce.h>
+    #include <dt-bindings/memory/mediatek,mt6763-memory-port.h>
+    #include <dt-bindings/power/mediatek,mt6763-power.h>
+
+    mdp@14001000 {
+        compatible = "mediatek,mt6763-mdp";
+        reg = <0x14001000 0x1000>,
+              <0x14005000 0x1000>;
+        reg-names = "rdma0", "wrot0";
+        clocks = <&mmsys CLK_MMSYS_MDP_RDMA0>,
+                 <&mmsys CLK_MMSYS_MDP_WROT0>,
+                 <&mmsys CLK_MMSYS_MDP_RSZ1>;
+        clock-names = "rdma0", "wrot0", "rsz1";
+        iommus = <&iommu MT6763_M4U_PORT_MDP_RDMA0>,
+                 <&iommu MT6763_M4U_PORT_MDP_WROT0>;
+        mboxes = <&gce 6 0>;
+        mediatek,gce-events = <CMDQ_EVENT_MDP_RDMA0_EOF>,
+                              <CMDQ_EVENT_MDP_WROT0_EOF>;
+        mediatek,mmsys = <&mmsys>;
+        mediatek,mutex = <&mutex>;
+        power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
+    };
