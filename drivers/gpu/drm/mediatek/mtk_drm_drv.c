@@ -1148,6 +1148,23 @@ static int mtk_drm_of_ddp_path_build_one(struct device *dev, enum mtk_crtc_path 
 		return -EINVAL;
 	}
 
+	/*
+	 * DISP_PWM0 latches backlight updates on the DSI0 frame boundary.
+	 * It has no pixel endpoints, so include it in the MT6768 display
+	 * mutex after validating the graph, as in the fixed path.
+	 */
+	if (cpath == CRTC_MAIN && temp_path[idx - 1] == DDP_COMPONENT_DSI0 &&
+	    of_device_is_compatible(vdo, "mediatek,mt6768-mmsys")) {
+		struct device_node *pwm __free(device_node) =
+			of_get_compatible_child(vdo->parent, "mediatek,mt6768-disp-pwm");
+
+		if (of_device_is_available(pwm)) {
+			if (idx == ARRAY_SIZE(temp_path))
+				return -E2BIG;
+			temp_path[idx++] = DDP_COMPONENT_PWM0;
+		}
+	}
+
 	final_ddp_path = devm_kmemdup(dev, temp_path, idx * sizeof(temp_path[0]), GFP_KERNEL);
 	if (!final_ddp_path)
 		return -ENOMEM;
