@@ -21,6 +21,10 @@
 #define MD1_MPU_CCB		21
 #define MD1_MPU_SHARED		22
 
+/* Bank 4 reserves the last of eight 32 MiB slots for cacheable data. */
+#define MD1_BANK4_BASE		0x40000000
+#define MD1_CCB_OFFSET		(7 * SZ_32M)
+
 /* The LK tag directory and /chosen property are little endian, even in DT. */
 struct ccci_lk_v2 {
 	__le64 base;
@@ -56,12 +60,15 @@ enum ccci_entry {
 	CCB_INFO,
 	MPU_COUNT,
 	MPU_TABLE,
+	CCB_OFFSET,
+	PHY_CAPTURE,
 	ENTRY_COUNT
 };
 
 static const struct {
 	const char *name;
 	size_t size;
+	bool optional;
 } ccci_entries[ENTRY_COUNT] = {
 	[HEADER_COUNT] = { "hdr_count", 4 },
 	[HEADER_TABLE] = { "hdr_tbl_inf", 24 },
@@ -71,6 +78,9 @@ static const struct {
 	[CCB_INFO] = { "ccb_info", 16 },
 	[MPU_COUNT] = { "md_mpu_num", 4 },
 	[MPU_TABLE] = { "md_mpu_inf", 11 * sizeof(struct ccci_mpu) },
+	/* The misspelling is part of the LK ABI. */
+	[CCB_OFFSET] = { "md1_smem_cahce_offset", 4, true },
+	[PHY_CAPTURE] = { "md1_phy_cap", 4, true },
 };
 
 struct ccci_handoff {
@@ -78,6 +88,8 @@ struct ccci_handoff {
 	struct resource firmware;
 	struct resource shared;
 	struct resource ccb;
+	u32 shared_md_addr;
+	u32 ccb_md_addr;
 	u32 image_size;
 	u32 count;
 	u32 regions;
@@ -145,9 +157,34 @@ static int ccci_directory(const u8 *data, u32 size, u32 count, const u8 **entry)
 	}
 
 	for (int i = 0; i < ENTRY_COUNT; i++)
-		if (!entry[i])
+		if (!entry[i] && !ccci_entries[i].optional)
 			return -ENOENT;
 
+	return 0;
+}
+
+static int ccci_validate_bank4(struct ccci_handoff *md, const u8 **entry)
+{
+	u32 shared = md->shared.start & (SZ_32M - 1);
+	u32 ccb = md->ccb.start & (SZ_1M - 1);
+	u32 capture = 0;
+
+	/* 6293 fixes the cacheable offset even when LK omits the tag. */
+	if (entry[CCB_OFFSET] && get_unaligned_le32(entry[CCB_OFFSET]) != MD1_CCB_OFFSET)
+		return -EINVAL;
+
+	/* Runtime data and CCIF rings precede the optional PHY capture area. */
+	if (entry[PHY_CAPTURE])
+		capture = get_unaligned_le32(entry[PHY_CAPTURE]);
+	if (resource_size(&md->shared) < SZ_1M ||
+	    capture > resource_size(&md->shared) - SZ_1M ||
+	    resource_size(&md->shared) > MD1_CCB_OFFSET - shared ||
+	    resource_size(&md->ccb) < SZ_2M ||
+	    resource_size(&md->ccb) > SZ_32M - ccb)
+		return -EINVAL;
+
+	md->shared_md_addr = MD1_BANK4_BASE + shared;
+	md->ccb_md_addr = MD1_BANK4_BASE + MD1_CCB_OFFSET + ccb;
 	return 0;
 }
 
@@ -185,7 +222,7 @@ static int ccci_validate_image(struct ccci_handoff *md, const u8 **entry)
 		return -EINVAL;
 
 	md->image_size = image_size;
-	return 0;
+	return ccci_validate_bank4(md, entry);
 }
 
 static bool ccci_mpu_bounds(u32 region, u32 start, u32 end)
@@ -302,6 +339,8 @@ static int ccci_handoff_show(struct seq_file *s, void *unused)
 	seq_printf(s, "Firmware: %pr\n", &md->firmware);
 	seq_printf(s, "Shared: %pr\n", &md->shared);
 	seq_printf(s, "CCB: %pr\n", &md->ccb);
+	seq_printf(s, "MD1 shared base: %#x\n", md->shared_md_addr);
+	seq_printf(s, "MD1 CCB base: %#x\n", md->ccb_md_addr);
 	seq_printf(s, "Verified EMI regions at probe: %#x\n", md->regions);
 	return 0;
 }
