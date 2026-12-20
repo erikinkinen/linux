@@ -25,6 +25,7 @@ obj-$(CONFIG_ARM_U8500_CPUIDLE)         += cpuidle-ux500.o
 obj-$(CONFIG_ARM_AT91_CPUIDLE)          += cpuidle-at91.o
 obj-$(CONFIG_ARM_EXYNOS_CPUIDLE)        += cpuidle-exynos.o
 obj-$(CONFIG_ARM_CPUIDLE)		+= cpuidle-arm.o
+obj-$(CONFIG_ARM_MT6763_CPUIDLE)		+= cpuidle-mt6763.o
 obj-$(CONFIG_ARM_MT6789_CPUIDLE)		+= cpuidle-mt6789-driver.o
 cpuidle-mt6789-driver-y := cpuidle-mt6789.o cpuidle-mt6789-protocol.o
 obj-$(CONFIG_ARM_PSCI_CPUIDLE)		+= cpuidle-psci.o
