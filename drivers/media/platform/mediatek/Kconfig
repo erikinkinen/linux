@@ -19,3 +19,20 @@ config VIDEO_MEDIATEK_MDP_MT6763
 	  frames using the read DMA and rotation engines without firmware.
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-mdp-mt6763.
+
+config VIDEO_MEDIATEK_VDEC_MT6763
+	tristate "MediaTek MT6763 stateless H.264 decoder"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV
+	depends on MTK_IOMMU || COMPILE_TEST
+	select MEDIA_CONTROLLER
+	select MULTIPLEXER
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  Enable the MT6763 video decoder for frame-based H.264 requests.
+	  This decoder operates without a video coprocessor and shares a
+	  hardware selector with the JPEG and video encoders.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-vdec-mt6763.
