@@ -31050,6 +31050,7 @@ F:	include/linux/soc/mediatek/mt6763-sspm.h
 F:	sound/soc/codecs/mt6356.c
 F:	sound/soc/mediatek/mt6763/Makefile
 F:	sound/soc/mediatek/mt6763/mt6763-afe.c
+F:	sound/soc/mediatek/mt6763/mt6763-mt6356.c
 F:	sound/soc/mediatek/mt6768/
 
 VOLTAGE AND CURRENT REGULATOR FRAMEWORK

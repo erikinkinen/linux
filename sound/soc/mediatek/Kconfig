@@ -84,6 +84,18 @@ config SND_SOC_MT6763
 
 	  If built as a module, it will be called mt6763-afe.
 
+config SND_SOC_MT6763_MT6356
+	tristate "ASoC support for MT6763 with MT6356 codec"
+	depends on SND_SOC_MT6763
+	depends on MFD_MT6397 || COMPILE_TEST
+	select SND_SOC_MT6356
+	help
+	  Enable the sound card on MT6763 boards using the MT6356 PMIC
+	  codec for headphone playback and microphone capture. The card
+	  also offers a separate PCM for digital playback monitoring.
+
+	  If built as a module, it will be called mt6763-mt6356.
+
 config SND_SOC_MT6768
 	tristate "ASoC support for Mediatek MT6768 chip"
 	depends on ARCH_MEDIATEK || COMPILE_TEST

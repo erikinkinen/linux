@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// MediaTek MT6763 with MT6356 PMIC audio
+
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <sound/soc.h>
+
+static const struct snd_soc_dapm_widget mt6763_widgets[] = {
+	SND_SOC_DAPM_HP("Headphones", NULL),
+	SND_SOC_DAPM_MIC("Internal Mic", NULL),
+};
+
+static const char * const mt6763_pcm_names[] = { "DL1", "VUL", "AWB" };
+
+struct mt6763_card {
+	struct snd_soc_card card;
+	struct snd_soc_dai_link links[ARRAY_SIZE(mt6763_pcm_names)];
+	struct snd_soc_dai_link_component cpus[ARRAY_SIZE(mt6763_pcm_names)];
+	struct snd_soc_dai_link_component codec;
+};
+
+static int mt6763_mt6356_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct device_node *platform __free(device_node) =
+		of_parse_phandle(dev->of_node, "mediatek,platform", 0);
+	struct device_node *codec __free(device_node) =
+		of_parse_phandle(dev->of_node, "mediatek,audio-codec", 0);
+	struct mt6763_card *priv;
+	struct snd_soc_card *card;
+	int i, ret;
+
+	if (!platform || !codec)
+		return dev_err_probe(dev, -EINVAL, "missing platform or codec\n");
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	card = &priv->card;
+	card->dev = dev;
+	card->owner = THIS_MODULE;
+	card->dai_link = priv->links;
+	card->num_links = ARRAY_SIZE(priv->links);
+	card->dapm_widgets = mt6763_widgets;
+	card->num_dapm_widgets = ARRAY_SIZE(mt6763_widgets);
+
+	ret = snd_soc_of_parse_card_name(card, "model");
+	if (ret)
+		return ret;
+
+	if (of_property_present(dev->of_node, "audio-routing")) {
+		ret = snd_soc_of_parse_audio_routing(card, "audio-routing");
+		if (ret)
+			return ret;
+		card->fully_routed = true;
+	}
+
+	priv->codec.of_node = codec;
+	priv->codec.dai_name = "mt6356-snd-codec-aif1";
+	for (i = 0; i < card->num_links; i++) {
+		struct snd_soc_dai_link *link = &priv->links[i];
+
+		link->name = mt6763_pcm_names[i];
+		link->stream_name = link->name;
+		link->cpus = &priv->cpus[i];
+		link->num_cpus = 1;
+		link->cpus->of_node = platform;
+		link->cpus->dai_name = link->name;
+		link->playback_only = i == 0;
+		link->capture_only = i != 0;
+
+		/* Audio writeback taps DL1 inside the AFE, before the codec. */
+		link->codecs = i == 2 ? &snd_soc_dummy_dlc : &priv->codec;
+		link->num_codecs = 1;
+	}
+
+	return devm_snd_soc_register_card(dev, card);
+}
+
+static const struct of_device_id mt6763_mt6356_match[] = {
+	{ .compatible = "mediatek,mt6763-mt6356-sound" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6763_mt6356_match);
+
+static struct platform_driver mt6763_mt6356_driver = {
+	.probe = mt6763_mt6356_probe,
+	.driver = {
+		.name = "mt6763-mt6356",
+		.of_match_table = mt6763_mt6356_match,
+		.pm = &snd_soc_pm_ops,
+	},
+};
+module_platform_driver(mt6763_mt6356_driver);
+
+MODULE_DESCRIPTION("MediaTek MT6763 sound card with MT6356 codec");
+MODULE_LICENSE("GPL");
