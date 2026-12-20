@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Copyright (C) 2021 MediaTek Inc.
+ * Copyright (C) 2018, 2021 MediaTek Inc.
  * Copyright (c) 2024 Collabora Ltd.
  *                    AngeloGioacchino Del Regno <angelogioacchino.delregno@collabora.com>
  */
@@ -15,6 +15,28 @@
 #include <linux/platform_device.h>
 #include <linux/soc/mediatek/dvfsrc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+
+/* MT6768 SPM voltage and DRAM scaling registers */
+#define MT6768_BASIC_CONTROL		0x000
+#define MT6768_EMI_REQUEST		0x00c
+#define MT6768_EMI_REQUEST3		0x014
+#define MT6768_EMI_HRT			0x018
+#define MT6768_EMI_QOS0			0x024
+#define MT6768_EMI_QOS1			0x028
+#define MT6768_EMI_MD2SPM0		0x030
+#define MT6768_EMI_MD2SPM1		0x034
+#define MT6768_EMI_MD2SPM2		0x038
+#define MT6768_EMI_MD2SPM0_T		0x03c
+#define MT6768_EMI_MD2SPM1_T		0x040
+#define MT6768_EMI_MD2SPM2_T		0x044
+#define MT6768_VCORE_HRT		0x050
+#define MT6768_MD_SW_CONTROL		0x084
+#define MT6768_INT_EN			0x09c
+#define MT6768_TIMEOUT_NEXTREQ		0x0d8
+#define MT6768_LEVEL_LABEL_0_1		0x0e0
+#define MT6768_QOS_EN			0x180
+#define MT6768_FORCE			0x300
+#define MT6768_RSRV_1			0x604
 
 /* DVFSRC_BASIC_CONTROL */
 #define DVFSRC_V4_BASIC_CTRL_OPP_COUNT	GENMASK(26, 20)
@@ -99,6 +121,7 @@ struct dvfsrc_soc_data {
 	const struct dvfsrc_opp_desc *opps_desc;
 	unsigned int num_opp_desc;
 	bool start_on_sync_state;
+	int (*init_spm)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
 	u32 (*get_current_level)(struct mtk_dvfsrc *dvfsrc);
@@ -162,8 +185,7 @@ enum dvfsrc_regs {
 static const int dvfsrc_mt6768_regs[] = {
 	[DVFSRC_SW_REQ] = 0x4,
 	[DVFSRC_LEVEL] = 0xdc,
-	[DVFSRC_SW_BW] = 0x16c,
-	[DVFSRC_SW_PEAK_BW] = 0x160,
+	[DVFSRC_SW_BW] = 0x160,
 	[DVFSRC_VCORE] = 0x48,
 };
 
@@ -772,12 +794,19 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
 				     "Couldn't get and enable DVFSRC clock\n");
 
-	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
-		      0, 0, 0, 0, 0, 0, &ares);
-	if (ares.a0)
-		return dev_err_probe(&pdev->dev, -EINVAL, "DVFSRC init failed: %lu\n", ares.a0);
+	if (dvfsrc->dvd->init_spm) {
+		ret = dvfsrc->dvd->init_spm(dvfsrc);
+		if (ret)
+			return ret;
+	} else {
+		arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+			      0, 0, 0, 0, 0, 0, &ares);
+		if (ares.a0)
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "DVFSRC init failed: %lu\n", ares.a0);
 
-	dvfsrc->dram_type = ares.a1;
+		dvfsrc->dram_type = ares.a1;
+	}
 
 	dev_dbg(&pdev->dev, "DRAM Type: %lu\n", dvfsrc->dram_type);
 
@@ -791,7 +820,8 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
 
-	if (dvfsrc->dvd->start_on_sync_state)
+	/* Legacy SPM firmware is already running when its consumers probe. */
+	if (dvfsrc->dvd->init_spm || dvfsrc->dvd->start_on_sync_state)
 		return 0;
 
 	/* Everything is set up - make it run! */
@@ -839,7 +869,6 @@ static const u32 dvfsrc_bw_max_constr_v2[DVFSRC_BW_MAX] = {
 
 static const u32 dvfsrc_bw_max_constr_mt6768[DVFSRC_BW_MAX] = {
 	[DVFSRC_BW_AVG] = 0xff,
-	[DVFSRC_BW_PEAK] = 0xff,
 	[DVFSRC_BW_HRT] = 0,
 };
 
@@ -869,7 +898,144 @@ static const struct dvfsrc_opp_desc dvfsrc_opp_mt6768_desc[] = {
 	},
 };
 
+/* MT6768 SiP interface to the SPM common power management program. */
+#define MT6768_SPM_ARGS_FW_INDEX	0
+#define MT6768_SPM_FW_READY		1
+#define MT6768_SPM_FW_RUNNING		2
+#define MT6768_SPM_VCOREFS_INIT		0
+#define MT6768_SPM_VCOREFS_START	1
+#define MT6768_SPM_VCOREFS_PMIC_CMD	3
+#define MT6768_SPM_RUN_COMMON		BIT(10)
+#define MT6768_SPM_LPDDR3_1866		3
+
+static int mt6768_spm_firmware_status(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_SPM_FIRMWARE_STATUS,
+		      0, 0, 0, 0, 0, 0, 0, &res);
+
+	return res.a0;
+}
+
+static int mt6768_spm_vcorefs(u32 cmd, u32 arg1, u32 arg2)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS,
+		      cmd, arg1, arg2, 0, 0, 0, 0, &res);
+
+	return (int)res.a0 < 0 ? -EIO : 0;
+}
+
+/*
+ * For the nominal voltage bin, the two middle levels both use 700 mV.
+ * The PMIC wrapper reserves slot 1 and uses 6.25 mV steps from 500 mV.
+ */
+static int mt6768_spm_set_voltages(void)
+{
+	static const struct {
+		u8 slot;
+		u32 uv;
+	} vcore[] = {
+		{ 0, 800000 },
+		{ 2, 700000 },
+		{ 3, 700000 },
+		{ 4, 650000 },
+	};
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(vcore); i++) {
+		u32 val = DIV_ROUND_UP(vcore[i].uv - 500000, 6250);
+
+		ret = mt6768_spm_vcorefs(MT6768_SPM_VCOREFS_PMIC_CMD, vcore[i].slot, val);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static void mt6768_dvfsrc_configure(struct mtk_dvfsrc *dvfsrc)
+{
+	static const u32 labels[] = {
+		0x00010000, 0x00020101, 0x01020012, 0x02120112,
+		0x00230013, 0x01230113, 0x02230213, 0x03230323,
+	};
+	bool lp3 = dvfsrc->dram_type == MT6768_SPM_LPDDR3_1866;
+	void __iomem *regs = dvfsrc->regs;
+	unsigned int i;
+
+	writel(0x00240009, regs + MT6768_EMI_REQUEST);
+	writel(0x09000000, regs + MT6768_EMI_REQUEST3);
+	writel(lp3 ? 0x20 : 0x003e362c, regs + MT6768_EMI_HRT);
+	writel(lp3 ? 0x26 : 0x33, regs + MT6768_EMI_QOS0);
+	writel(lp3 ? 0x33 : 0x4c, regs + MT6768_EMI_QOS1);
+	writel(0x3f, regs + MT6768_EMI_MD2SPM0);
+	writel(0, regs + MT6768_EMI_MD2SPM1);
+	writel(0x80c0, regs + MT6768_EMI_MD2SPM2);
+	writel(0x07, regs + MT6768_EMI_MD2SPM0_T);
+	writel(0x38, regs + MT6768_EMI_MD2SPM1_T);
+	writel(0x80c0, regs + MT6768_EMI_MD2SPM2_T);
+	writel(lp3 ? 0x20 : 0x36, regs + MT6768_VCORE_HRT);
+	writel(0x20000000, regs + MT6768_MD_SW_CONTROL);
+	writel(0x14, regs + MT6768_TIMEOUT_NEXTREQ);
+	writel(0x03, regs + MT6768_INT_EN);
+
+	/* Each label register maps two combinations of DDR and VCORE levels. */
+	for (i = 0; i < ARRAY_SIZE(labels); i++)
+		writel(labels[i], regs + MT6768_LEVEL_LABEL_0_1 + i * sizeof(u32));
+
+	/* Hold a forced level until the QoS sources and controller are enabled. */
+	writel(BIT(30), regs + MT6768_FORCE);
+	writel(0x0c, regs + MT6768_RSRV_1);
+	writel(0x407f, regs + MT6768_QOS_EN);
+	writel(0x407b, regs + MT6768_BASIC_CONTROL);
+	writel(0x017b, regs + MT6768_BASIC_CONTROL);
+	writel(0, regs + MT6768_FORCE);
+}
+
+static int mt6768_dvfsrc_init(struct mtk_dvfsrc *dvfsrc)
+{
+	struct device *dev = dvfsrc->dev;
+	struct arm_smccc_res res;
+	u32 index;
+	int ret;
+
+	ret = of_property_read_u32(dev->of_node, "mediatek,spm-firmware-index", &index);
+	if (ret || index >= ARRAY_SIZE(dvfsrc_opp_mt6768_desc))
+		return dev_err_probe(dev, -EINVAL, "Missing or invalid SPM DRAM profile\n");
+
+	/* Never replace a common program already running under firmware control. */
+	if (mt6768_spm_firmware_status() == MT6768_SPM_FW_RUNNING)
+		return dev_err_probe(dev, -EBUSY, "SPM firmware already running\n");
+
+	arm_smccc_smc(MTK_SIP_KERNEL_SPM_ARGS, MT6768_SPM_ARGS_FW_INDEX,
+		      index, 0, 0, 0, 0, 0, &res);
+	if ((int)res.a0 < 0 || mt6768_spm_firmware_status() != MT6768_SPM_FW_READY)
+		return dev_err_probe(dev, -ENODEV, "SPM DRAM profile %u unavailable\n", index);
+
+	ret = mt6768_spm_set_voltages();
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to set SPM voltage table\n");
+
+	ret = mt6768_spm_vcorefs(MT6768_SPM_VCOREFS_INIT, 0, 0);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to prepare SPM firmware\n");
+
+	ret = mt6768_spm_vcorefs(MT6768_SPM_VCOREFS_START, MT6768_SPM_RUN_COMMON, 0);
+	if (ret || mt6768_spm_firmware_status() != MT6768_SPM_FW_RUNNING)
+		return dev_err_probe(dev, -EIO, "Failed to start SPM firmware\n");
+
+	dvfsrc->dram_type = index;
+	mt6768_dvfsrc_configure(dvfsrc);
+
+	return 0;
+}
+
 static const struct dvfsrc_soc_data mt6768_data = {
+	.init_spm = mt6768_dvfsrc_init,
 	.opps_desc = dvfsrc_opp_mt6768_desc,
 	.num_opp_desc = ARRAY_SIZE(dvfsrc_opp_mt6768_desc),
 	.regs = dvfsrc_mt6768_regs,
@@ -879,7 +1045,6 @@ static const struct dvfsrc_soc_data mt6768_data = {
 	.get_vcore_level = dvfsrc_get_vcore_level_mt6768,
 	.get_vscp_level = dvfsrc_get_vscp_level_v1,
 	.set_dram_bw = dvfsrc_set_dram_bw_v1,
-	.set_dram_peak_bw = dvfsrc_set_dram_peak_bw_v1,
 	.set_opp_level = dvfsrc_set_opp_level_mt6768,
 	.set_vcore_level = dvfsrc_set_vcore_level_mt6768,
 	.set_vscp_level = dvfsrc_set_vscp_level_v1,
