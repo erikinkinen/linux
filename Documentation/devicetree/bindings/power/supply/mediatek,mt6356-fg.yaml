@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/mediatek,mt6356-fg.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6356 battery fuel gauge
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The MT6356 contains a bidirectional current monitor and a coulomb
+  counter. A shunt connects the negative battery terminal to system
+  ground. The pack thermistor returns to battery ground and has an
+  external pull-up to VBIF. The PMIC AUXADC measures both the divider
+  output and its excitation voltage.
+
+allOf:
+  - $ref: power-supply.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6356-fg
+
+  monitored-battery:
+    description:
+      Battery providing the internal resistance and open circuit voltage
+      to capacity table for estimating the state of charge.
+
+  io-channels:
+    items:
+      - description: Battery terminal voltage
+      - description: Battery thermistor divider voltage
+      - description: Thermistor pull-up supply voltage
+
+  io-channel-names:
+    items:
+      - const: batadc
+      - const: bat-temp
+      - const: vbif
+
+  shunt-resistor-micro-ohms:
+    description: Nominal resistance of the current sense shunt.
+    minimum: 1000
+    maximum: 100000
+
+  mediatek,ground-resistance-micro-ohms:
+    description:
+      Additional series resistance between the battery negative terminal
+      and system ground, excluding the current sense shunt.
+    maximum: 100000
+
+  mediatek,ntc-pullup-ohms:
+    description: Resistance between the thermistor sense pin and VBIF.
+    minimum: 1
+    maximum: 1000000
+
+  mediatek,ntc-resistance-table:
+    description:
+      Temperature and resistance pairs for the battery pack thermistor,
+      in order of increasing temperature and decreasing resistance.
+    $ref: /schemas/types.yaml#/definitions/int32-matrix
+    minItems: 2
+    items:
+      items:
+        - description: Temperature in millidegrees Celsius
+          minimum: -50000
+          maximum: 150000
+        - description: Resistance in ohms
+          minimum: 1
+          maximum: 1000000
+
+required:
+  - compatible
+  - monitored-battery
+  - io-channels
+  - io-channel-names
+  - shunt-resistor-micro-ohms
+  - mediatek,ground-resistance-micro-ohms
+  - mediatek,ntc-pullup-ohms
+  - mediatek,ntc-resistance-table
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/iio/adc/mediatek,mt6356-auxadc.h>
+
+    fuel-gauge {
+        compatible = "mediatek,mt6356-fg";
+        monitored-battery = <&battery>;
+        io-channels = <&auxadc MT6356_AUXADC_BATADC>,
+                      <&auxadc MT6356_AUXADC_BAT_TEMP>,
+                      <&auxadc MT6356_AUXADC_VBIF>;
+        io-channel-names = "batadc", "bat-temp", "vbif";
+        shunt-resistor-micro-ohms = <10000>;
+        mediatek,ground-resistance-micro-ohms = <7500>;
+        mediatek,ntc-pullup-ohms = <24000>;
+        mediatek,ntc-resistance-table = <(-10000) 42506>,
+                                        <0 27219>,
+                                        <25000 10000>,
+                                        <40000 5834>,
+                                        <60000 3014>;
+    };
+...
