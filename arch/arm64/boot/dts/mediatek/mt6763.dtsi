@@ -447,6 +447,11 @@
 			status = "disabled";
 		};
 
+		infracfg_nao: syscon@1020e000 {
+			compatible = "mediatek,mt6763-infracfg-nao", "syscon";
+			reg = <0 0x1020e000 0 0x1000>;
+		};
+
 		gce: mailbox@10238000 {
 			compatible = "mediatek,mt6763-gce", "mediatek,mt8173-gce";
 			reg = <0 0x10238000 0 0x1000>;
@@ -508,13 +513,74 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 				#power-domain-cells = <1>;
-				access-controllers = <&infracfg_ao>;
+				access-controllers = <&infracfg_ao>, <&infracfg_nao>;
+				post-init-providers = <&infracfg_nao>;
 
 				power-domain@0 {
 					reg = <MT6763_POWER_DOMAIN_DISP>;
-					#power-domain-cells = <0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
 					clocks = <&topckgen CLK_TOP_MUX_MM>;
 					clock-names = "mm";
+
+					power_domain_ven: power-domain@1 {
+						reg = <MT6763_POWER_DOMAIN_VEN>;
+						#power-domain-cells = <0>;
+						clocks = <&topckgen CLK_TOP_MUX_MM>;
+						clock-names = "mm";
+						status = "disabled";
+					};
+
+					power_domain_isp: power-domain@2 {
+						reg = <MT6763_POWER_DOMAIN_ISP>;
+						#power-domain-cells = <0>;
+						clocks = <&topckgen CLK_TOP_MUX_MM>;
+						clock-names = "mm";
+						status = "disabled";
+					};
+
+					power_domain_cam: power-domain@3 {
+						reg = <MT6763_POWER_DOMAIN_CAM>;
+						#power-domain-cells = <0>;
+						clocks = <&topckgen CLK_TOP_MUX_CAM>;
+						clock-names = "cam";
+						status = "disabled";
+					};
+				};
+
+				power_domain_mfg_async: power-domain@4 {
+					reg = <MT6763_POWER_DOMAIN_MFG_ASYNC>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+					clocks = <&topckgen CLK_TOP_MUX_MFG>;
+					clock-names = "mfg";
+					status = "disabled";
+
+					power_domain_mfg: power-domain@5 {
+						reg = <MT6763_POWER_DOMAIN_MFG>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+						status = "disabled";
+
+						power_domain_mfg_core0: power-domain@6 {
+							reg = <MT6763_POWER_DOMAIN_MFG_CORE0>;
+							#address-cells = <1>;
+							#size-cells = <0>;
+							#power-domain-cells = <1>;
+							status = "disabled";
+
+							/* CORE1 isolates both cores. */
+							power_domain_mfg_core1: power-domain@7 {
+								reg =
+								    <MT6763_POWER_DOMAIN_MFG_CORE1>;
+								#power-domain-cells = <0>;
+								status = "disabled";
+							};
+						};
+					};
 				};
 			};
 		};
