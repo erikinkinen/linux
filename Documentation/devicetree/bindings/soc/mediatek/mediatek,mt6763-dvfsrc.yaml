@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6763-dvfsrc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 voltage and frequency scaling resource controller
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  DVFSRC combines core voltage and memory frequency requests with hardware
+  votes. The system power manager and SSPM firmware coordinate transitions
+  between the trained dual-channel LPDDR4X settings. The DDR PHY registers
+  describe the clock settings trained at boot.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-dvfsrc
+
+  reg:
+    items:
+      - description: Resource controller
+      - description: Channel A DDR PHY including the trained PLL settings
+
+  reg-names:
+    items:
+      - const: dvfsrc
+      - const: ddrphy
+
+  clocks:
+    items:
+      - description: Resource controller clock
+      - description: DRAM controller 26 MHz reference
+
+  clock-names:
+    items:
+      - const: dvfsrc
+      - const: dramc
+
+  mediatek,sspm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: SSPM mailbox 1 provider with the MT6763 v1 firmware ABI
+
+  nvmem-cells:
+    maxItems: 1
+    description: Fuse indicating that both top operating points need high VCORE
+
+  nvmem-cell-names:
+    const: dram-quirk
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - mediatek,sspm
+  - nvmem-cells
+  - nvmem-cell-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+
+    system-controller@10012000 {
+        compatible = "mediatek,mt6763-dvfsrc";
+        reg = <0x10012000 0x1000>, <0x10228000 0x2000>;
+        reg-names = "dvfsrc", "ddrphy";
+        clocks = <&infracfg_ao CLK_INFRACFG_AO_DVFSRC_CG>,
+                 <&infracfg_ao CLK_INFRACFG_AO_DRAMC_F26M_CG>;
+        clock-names = "dvfsrc", "dramc";
+        mediatek,sspm = <&sspm>;
+        nvmem-cells = <&dram_quirk>;
+        nvmem-cell-names = "dram-quirk";
+    };
