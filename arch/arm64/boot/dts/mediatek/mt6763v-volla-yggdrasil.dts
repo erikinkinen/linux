@@ -175,6 +175,11 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c1_pins>;
 	status = "okay";
+
+	imu@69 {
+		compatible = "bosch,bmi120", "bosch,bmi160";
+		reg = <0x69>;
+	};
 };
 
 &i2c3 {
