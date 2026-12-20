@@ -50,6 +50,10 @@ properties:
   '#power-domain-cells':
     const: 1
 
+  post-init-providers:
+    description: Infrastructure status registers used only during GPU shutdown.
+    maxItems: 1
+
   power-domains:
     description: Parent power domains for the child IDs listed below.
 
@@ -116,6 +120,7 @@ $defs:
       reg:
         description: |
           Power domain index. Valid values are defined in:
+              "include/dt-bindings/power/mediatek,mt6763-power.h" - for MT6763 type power domain.
               "include/dt-bindings/power/mediatek,mt6789-power.h" - for MT6789 type power domain.
               "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
               "include/dt-bindings/power/mediatek,mt6858-power.h" - for MT6858 type power domain.
@@ -172,6 +177,23 @@ required:
   - compatible
 
 allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6763-power-controller
+    then:
+      properties:
+        access-controllers:
+          minItems: 1
+          items:
+            - description: Always-on infrastructure protection registers
+            - description: Infrastructure bus status for the GPU interface
+      required:
+        - access-controllers
+    else:
+      properties:
+        post-init-providers: false
+
   - if:
       properties:
         compatible:
