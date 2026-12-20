@@ -1067,7 +1067,7 @@ static int scpsys_add_subdomain(struct scpsys *scpsys, struct device_node *paren
 	struct device_node *child;
 	int ret;
 
-	for_each_child_of_node(parent, child) {
+	for_each_available_child_of_node(parent, child) {
 		u32 id;
 
 		ret = of_property_read_u32(parent, "reg", &id);
