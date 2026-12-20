@@ -412,6 +412,19 @@ config BT_MTKSDIO
 	  Say Y here to compile support for MediaTek Bluetooth SDIO devices
 	  into the kernel or say M to compile it as module (btmtksdio).
 
+config BT_MT6763
+	tristate "MediaTek MT6763 Bluetooth support"
+	depends on MTK_MT6763_CONSYS
+	depends on USB || !BT_HCIBTUSB_MTK
+	select BT_MTK
+	help
+	  Enable the Bluetooth controller in the MT6763 connectivity
+	  subsystem. HCI packets share BTIF with firmware management.
+	  This driver requires matching connectivity firmware patches and
+	  a factory Bluetooth address supplied by userspace at startup.
+
+	  If built as a module, it will be called btmt6763.
+
 config BT_MTKUART
 	tristate "MediaTek HCI UART driver"
 	depends on BT_HCIUART
