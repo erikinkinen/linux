@@ -98,16 +98,11 @@ required:
   - power-domains
 
 allOf:
-  - if:  # HW has gals
+  - if:
       properties:
         compatible:
-          enum:
-            - mediatek,mt8183-smi-larb
-            - mediatek,mt8186-smi-larb
-            - mediatek,mt8188-smi-larb
-            - mediatek,mt8189-smi-larb
-            - mediatek,mt8195-smi-larb
-
+          contains:
+            const: mediatek,mt6768-smi-larb
     then:
       properties:
         clocks:
@@ -118,7 +113,9 @@ allOf:
           items:
             - const: apb
             - const: smi
-            - const: gals
+            - const: jpgenc
+        mediatek,larb-id:
+          maximum: 4
 
     else:
       if:  # HW has gals
@@ -189,6 +186,7 @@ allOf:
               - mediatek,mt2701-smi-larb
               - mediatek,mt2712-smi-larb
               - mediatek,mt6779-smi-larb
+              - mediatek,mt6768-smi-larb
               - mediatek,mt6789-smi-larb
               - mediatek,mt6878-smi-larb
               - mediatek,mt8186-smi-larb
