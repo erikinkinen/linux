@@ -203,6 +203,7 @@ struct mtk_jpegdec_comp_dev {
  * @alloc_ctx:		videobuf2 memory allocator's context
  * @vdev:		video device node for jpeg mem2mem mode
  * @reg_base:		JPEG registers mapping
+ * @mux:		optional video memory interface route
  * @job_timeout_work:	IRQ timeout structure
  * @variant:		driver variant to be used
  * @reg_encbase:	jpg encode register base addr
@@ -223,6 +224,7 @@ struct mtk_jpeg_dev {
 	void			*alloc_ctx;
 	struct video_device	*vdev;
 	void __iomem		*reg_base;
+	struct mux_state	*mux;
 	struct delayed_work job_timeout_work;
 	const struct mtk_jpeg_variant *variant;
 

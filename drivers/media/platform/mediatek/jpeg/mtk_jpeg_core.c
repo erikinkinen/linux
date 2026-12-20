@@ -12,6 +12,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mux/consumer.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -1094,22 +1095,6 @@ static int mtk_jpeg_queue_init(void *priv, struct vb2_queue *src_vq,
 	return ret;
 }
 
-static void mtk_jpeg_clk_on(struct mtk_jpeg_dev *jpeg)
-{
-	int ret;
-
-	ret = clk_bulk_prepare_enable(jpeg->variant->num_clks,
-				      jpeg->variant->clks);
-	if (ret)
-		dev_err(jpeg->dev, "Failed to open jpeg clk: %d\n", ret);
-}
-
-static void mtk_jpeg_clk_off(struct mtk_jpeg_dev *jpeg)
-{
-	clk_bulk_disable_unprepare(jpeg->variant->num_clks,
-				   jpeg->variant->clks);
-}
-
 static void mtk_jpeg_set_default_params(struct mtk_jpeg_ctx *ctx)
 {
 	struct mtk_jpeg_q_data *q = &ctx->out_q;
@@ -1273,6 +1258,13 @@ static int mtk_jpeg_single_core_init(struct platform_device *pdev,
 		return ret;
 	}
 
+	if (of_device_is_compatible(jpeg->dev->of_node, "mediatek,mt6763-jpgenc")) {
+		jpeg->mux = devm_mux_state_get(jpeg->dev, NULL);
+		if (IS_ERR(jpeg->mux))
+			return dev_err_probe(jpeg->dev, PTR_ERR(jpeg->mux),
+					     "Failed to get video port mux\n");
+	}
+
 	ret = devm_clk_bulk_get(jpeg->dev,
 				jpeg->variant->num_clks,
 				jpeg->variant->clks);
@@ -1413,7 +1405,10 @@ static __maybe_unused int mtk_jpeg_pm_suspend(struct device *dev)
 {
 	struct mtk_jpeg_dev *jpeg = dev_get_drvdata(dev);
 
-	mtk_jpeg_clk_off(jpeg);
+	if (jpeg->mux && mux_state_deselect(jpeg->mux))
+		dev_warn(dev, "Failed to disconnect video port\n");
+
+	clk_bulk_disable_unprepare(jpeg->variant->num_clks, jpeg->variant->clks);
 
 	return 0;
 }
@@ -1421,10 +1416,17 @@ static __maybe_unused int mtk_jpeg_pm_suspend(struct device *dev)
 static __maybe_unused int mtk_jpeg_pm_resume(struct device *dev)
 {
 	struct mtk_jpeg_dev *jpeg = dev_get_drvdata(dev);
+	int ret;
 
-	mtk_jpeg_clk_on(jpeg);
+	ret = clk_bulk_prepare_enable(jpeg->variant->num_clks, jpeg->variant->clks);
+	if (ret || !jpeg->mux)
+		return ret;
 
-	return 0;
+	ret = mux_state_select(jpeg->mux);
+	if (ret)
+		clk_bulk_disable_unprepare(jpeg->variant->num_clks, jpeg->variant->clks);
+
+	return ret;
 }
 
 static __maybe_unused int mtk_jpeg_suspend(struct device *dev)
@@ -1976,6 +1978,10 @@ static const struct of_device_id mtk_jpeg_match[] = {
 	{
 		.compatible = "mediatek,mt2701-jpgdec",
 		.data = &mt8173_jpeg_drvdata,
+	},
+	{
+		.compatible = "mediatek,mt6763-jpgenc",
+		.data = &mtk_jpeg_drvdata,
 	},
 	{
 		.compatible = "mediatek,mtk-jpgenc",
