@@ -52,3 +52,19 @@ config VIDEO_MEDIATEK_VENC_MT6763
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-venc-mt6763.
+
+config VIDEO_MEDIATEK_CAM_MT6763
+	tristate "MediaTek MT6763 camera capture"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on VIDEO_DEV && OF && PM
+	depends on MTK_IOMMU || COMPILE_TEST
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  Capture Bayer images over a four-lane CSI-2 interface on MT6763
+	  using SENINF and CAMSV0. No image processing firmware is required.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-cam-mt6763.
