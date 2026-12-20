@@ -550,6 +550,16 @@ config VIDEO_OV13B10
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV13B10 camera.
 
+config VIDEO_OV16885
+	tristate "OmniVision OV16885 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  Enable the OmniVision OV16885 16-megapixel MIPI CSI-2 image
+	  sensor. The driver supports four-lane RAW10 operation.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov16885.
+
 config VIDEO_OV2640
 	tristate "OmniVision OV2640 sensor support"
 	help
