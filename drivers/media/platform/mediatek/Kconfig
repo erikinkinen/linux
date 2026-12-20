@@ -7,3 +7,15 @@ source "drivers/media/platform/mediatek/mdp/Kconfig"
 source "drivers/media/platform/mediatek/vcodec/Kconfig"
 source "drivers/media/platform/mediatek/vpu/Kconfig"
 source "drivers/media/platform/mediatek/mdp3/Kconfig"
+
+config VIDEO_MEDIATEK_MDP_MT6763
+	tristate "MediaTek MT6763 image converter"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on VIDEO_DEV && MTK_CMDQ && MTK_MMSYS
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	help
+	  Enable the MT6763 media data path for converting packed YUV 4:2:2
+	  frames using the read DMA and rotation engines without firmware.
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-mdp-mt6763.
