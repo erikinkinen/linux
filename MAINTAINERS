@@ -30963,6 +30963,7 @@ F:	drivers/input/touchscreen/chipone_icnl9911c.c
 F:	drivers/input/touchscreen/omnivision-tcm.c
 F:	drivers/interconnect/mediatek/mt6768.c
 F:	drivers/interconnect/mediatek/mt6789.c
+F:	drivers/mailbox/mtk-ccif.c
 F:	drivers/media/platform/mediatek/mt6763-h264.c
 F:	drivers/media/platform/mediatek/mt6763-vdec.*
 F:	drivers/media/platform/mediatek/mtk-cam-mt6763.c

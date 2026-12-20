@@ -319,6 +319,18 @@ config MTK_ADSP_MBOX
           between processors with ADSP. It will place the message to share
 	  buffer and will access the ipc control.
 
+config MTK_CCIF_MBOX
+	tristate "MediaTek modem CCIF mailbox controller"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  Enable the application processor side of the Cross Core Interface
+	  on MT6763. The application processor and the cellular modem use
+	  these doorbells to signal updates to shared memory.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-ccif.
+
 config MTK_CMDQ_MBOX
 	tristate "MediaTek CMDQ Mailbox Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
