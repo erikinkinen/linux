@@ -118,6 +118,15 @@ config MTK_SOCINFO
 	  information about the SoC to the userspace including the
 	  manufacturer name, marketing name and soc name.
 
+config MTK_MT6763_CCCI
+	tristate "MediaTek MT6763 modem firmware handoff"
+	depends on ARM64 && HAVE_ARM_SMCCC && OF_RESERVED_MEM
+	help
+	  Validate the LK v2 tag directory, firmware and shared memory
+	  layout and compare the modem's EMI permissions with the secure
+	  monitor. This leaves the modem powered down and exports a
+	  summary of the verified handoff in debugfs.
+
 config MTK_MT6763_CONSYS
 	tristate "MediaTek MT6763 connectivity subsystem"
 	depends on ARM64 && HAVE_ARM_SMCCC && PM_GENERIC_DOMAINS_OF

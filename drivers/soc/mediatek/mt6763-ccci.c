@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* MediaTek MT6763 Little Kernel handoff for the 6293 modem */
+
+#include <linux/debugfs.h>
+#include <linux/io.h>
+#include <linux/ioport.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
+#include <linux/seq_file.h>
+#include <linux/sizes.h>
+#include <linux/slab.h>
+#include <linux/unaligned.h>
+
+#include "mt6763-emi.h"
+
+#define MD1_IMAGE		BIT(0)
+#define MD1_MPU_MASK		(GENMASK(16, 9) | GENMASK(22, 20))
+#define MD1_MPU_FIRMWARE	20
+#define MD1_MPU_CCB		21
+#define MD1_MPU_SHARED		22
+
+/* The LK tag directory and /chosen property are little endian, even in DT. */
+struct ccci_lk_v2 {
+	__le64 base;
+	__le32 size;
+	__le32 error;
+	__le32 version;
+	__le32 count;
+	__le32 loaded;
+	__le32 md_error[4];
+} __packed;
+
+struct ccci_tag {
+	char name[64];
+	__le32 offset;
+	__le32 size;
+	__le32 next;
+} __packed;
+
+struct ccci_mpu {
+	__le32 start;
+	__le32 end;
+	__le32 region;
+	__le32 apc[2];
+	__le32 related;
+} __packed;
+
+enum ccci_entry {
+	HEADER_COUNT,
+	HEADER_TABLE,
+	CHECK_HEADER,
+	IMAGE_SIZE,
+	SHARED_LAYOUT,
+	CCB_INFO,
+	MPU_COUNT,
+	MPU_TABLE,
+	ENTRY_COUNT
+};
+
+static const struct {
+	const char *name;
+	size_t size;
+} ccci_entries[ENTRY_COUNT] = {
+	[HEADER_COUNT] = { "hdr_count", 4 },
+	[HEADER_TABLE] = { "hdr_tbl_inf", 24 },
+	[CHECK_HEADER] = { "md1_chk", 512 },
+	[IMAGE_SIZE] = { "md1img", 4 },
+	[SHARED_LAYOUT] = { "smem_layout", 40 },
+	[CCB_INFO] = { "ccb_info", 16 },
+	[MPU_COUNT] = { "md_mpu_num", 4 },
+	[MPU_TABLE] = { "md_mpu_inf", 11 * sizeof(struct ccci_mpu) },
+};
+
+struct ccci_handoff {
+	struct dentry *debugfs;
+	struct resource firmware;
+	struct resource shared;
+	struct resource ccb;
+	u32 image_size;
+	u32 count;
+	u32 regions;
+};
+
+static int ccci_get_region(struct device_node *np, const char *name,
+			   struct resource *res)
+{
+	int index = of_property_match_string(np, "memory-region-names", name);
+	int ret;
+
+	if (index < 0)
+		return index;
+
+	struct device_node *mem __free(device_node) =
+		of_parse_phandle(np, "memory-region", index);
+
+	if (!mem || !of_property_read_bool(mem, "no-map") ||
+	    of_property_read_bool(mem, "reusable"))
+		return -EINVAL;
+
+	ret = of_reserved_mem_region_to_resource(np, index, res);
+	if (ret)
+		return ret;
+
+	if (res->start < SZ_1G || res->end > U32_MAX || res->end < res->start ||
+	    !IS_ALIGNED(res->start, SZ_64K) || !IS_ALIGNED(resource_size(res), SZ_64K))
+		return -EINVAL;
+
+	return 0;
+}
+
+/* This LK version stores each payload between its header and the next tag. */
+static int ccci_directory(const u8 *data, u32 size, u32 count, const u8 **entry)
+{
+	u32 pos = 0;
+
+	for (u32 i = 0; i < count; i++) {
+		const struct ccci_tag *tag;
+		u32 start, len, next;
+
+		if (size - pos < sizeof(*tag))
+			return -EINVAL;
+
+		tag = (const struct ccci_tag *)(data + pos);
+		start = le32_to_cpu(tag->offset);
+		len = le32_to_cpu(tag->size);
+		next = le32_to_cpu(tag->next);
+		if (!memchr(tag->name, '\0', sizeof(tag->name)) ||
+		    start < pos + sizeof(*tag) || start > next ||
+		    next > size || len > next - start)
+			return -EINVAL;
+
+		for (int j = 0; j < ENTRY_COUNT; j++) {
+			if (strcmp(tag->name, ccci_entries[j].name))
+				continue;
+
+			if (entry[j] || len != ccci_entries[j].size)
+				return -EINVAL;
+
+			entry[j] = data + start;
+			break;
+		}
+		pos = next;
+	}
+
+	for (int i = 0; i < ENTRY_COUNT; i++)
+		if (!entry[i])
+			return -ENOENT;
+
+	return 0;
+}
+
+static int ccci_validate_image(struct ccci_handoff *md, const u8 **entry)
+{
+	const u8 *hdr = entry[HEADER_TABLE];
+	const u8 *check = entry[CHECK_HEADER];
+	const u8 *smem = entry[SHARED_LAYOUT];
+	const u8 *ccb = entry[CCB_INFO];
+	u32 mem_size = get_unaligned_le32(hdr + 8);
+	u32 image_size = get_unaligned_le32(entry[IMAGE_SIZE]);
+
+	/* Require a single MD1 image with no per-image loader error. */
+	if (get_unaligned_le32(entry[HEADER_COUNT]) != 1 || hdr[12] || hdr[13] ||
+	    get_unaligned_le64(hdr) != md->firmware.start ||
+	    mem_size > resource_size(&md->firmware) ||
+	    !image_size || image_size > mem_size)
+		return -EINVAL;
+
+	/* The 6293 firmware carries a 512-byte version 6 check header. */
+	if (memcmp(check, "CHECK_HEADER", 12) || get_unaligned_le32(check + 12) != 6 ||
+	    memcmp(check + 24, "MT6763_", 7) || check[168] != 1 ||
+	    get_unaligned_le32(check + 172) != mem_size ||
+	    get_unaligned_le32(check + 176) != image_size ||
+	    get_unaligned_le32(check + 508) != 512)
+		return -EINVAL;
+
+	/* On this single-modem layout AP-MD1 occupies all of shared memory. */
+	if (get_unaligned_le64(smem) != md->shared.start ||
+	    get_unaligned_le32(smem + 8) ||
+	    get_unaligned_le32(smem + 12) != resource_size(&md->shared) ||
+	    get_unaligned_le32(smem + 32) != resource_size(&md->shared) ||
+	    get_unaligned_le64(ccb) != md->ccb.start ||
+	    get_unaligned_le32(ccb + 8) != resource_size(&md->ccb))
+		return -EINVAL;
+
+	md->image_size = image_size;
+	return 0;
+}
+
+static bool ccci_mpu_bounds(u32 region, u32 start, u32 end)
+{
+	/* Hardware reports inclusive 64 KiB indices relative to DRAM. */
+	return mt6763_emi_read(EMI_MPU_SA(region)) == (start - SZ_1G) >> 16 &&
+	       mt6763_emi_read(EMI_MPU_EA(region)) == (end - SZ_1G) >> 16;
+}
+
+static int ccci_validate_mpu(struct ccci_handoff *md, const u8 **entry)
+{
+	const struct ccci_mpu *mpu = (const struct ccci_mpu *)entry[MPU_TABLE];
+	u32 count = get_unaligned_le32(entry[MPU_COUNT]);
+	u32 seen = 0;
+
+	if (count != hweight32(MD1_MPU_MASK))
+		return -EINVAL;
+
+	for (u32 i = 0; i < count; i++) {
+		const struct resource *owner = &md->firmware;
+		u32 id = le32_to_cpu(mpu[i].region);
+		u32 start = le32_to_cpu(mpu[i].start);
+		u32 end = le32_to_cpu(mpu[i].end);
+		u32 apc0, apc1;
+
+		if (id >= 32 || !(MD1_MPU_MASK & BIT(id)) || (seen & BIT(id)))
+			return -EINVAL;
+		seen |= BIT(id);
+
+		if (id == MD1_MPU_CCB)
+			owner = &md->ccb;
+		else if (id == MD1_MPU_SHARED)
+			owner = &md->shared;
+
+		if (start > end || start < owner->start || end > owner->end ||
+		    !IS_ALIGNED(start, SZ_64K) || !IS_ALIGNED((u64)end + 1, SZ_64K))
+			return -EINVAL;
+		if (id >= MD1_MPU_FIRMWARE && (start != owner->start || end != owner->end))
+			return -EINVAL;
+
+		if (!ccci_mpu_bounds(id, start, end))
+			return -EACCES;
+
+		/* Bit 31 requests locking and is not an access permission. */
+		apc0 = mt6763_emi_read(EMI_MPU_APC(id, 0));
+		apc1 = mt6763_emi_read(EMI_MPU_APC(id, 1));
+		if (((apc0 ^ le32_to_cpu(mpu[i].apc[0])) & ~EMI_MPU_LOCK) ||
+		    apc1 != le32_to_cpu(mpu[i].apc[1]))
+			return -EACCES;
+	}
+
+	md->regions = seen;
+	return 0;
+}
+
+static int ccci_read_handoff(struct ccci_handoff *md)
+{
+	struct device_node *chosen __free(device_node) = of_find_node_by_path("/chosen");
+	const u8 *entry[ENTRY_COUNT] = {};
+	const struct ccci_lk_v2 *lk;
+	void __iomem *table;
+	u32 size, count;
+	int len, ret;
+
+	lk = of_get_property(chosen, "ccci,modem_info_v2", &len);
+	if (!lk)
+		return -ENODATA;
+	if ((len != sizeof(*lk) && len != ALIGN(sizeof(*lk), 8)) ||
+	    le32_to_cpu(lk->version) != 2 || le64_to_cpu(lk->base) != md->shared.start)
+		return -EINVAL;
+	if (lk->error || lk->md_error[0] || !(le32_to_cpu(lk->loaded) & MD1_IMAGE))
+		return -ENODATA;
+
+	size = le32_to_cpu(lk->size);
+	count = le32_to_cpu(lk->count);
+	if (size > SZ_64K || !count || count > size / sizeof(struct ccci_tag))
+		return -EINVAL;
+
+	/* Check the AP's shared window before reading any tags from it. */
+	if (!ccci_mpu_bounds(MD1_MPU_SHARED, md->shared.start, md->shared.end) ||
+	    (mt6763_emi_read(EMI_MPU_APC(MD1_MPU_SHARED, 0)) & GENMASK(2, 0)))
+		return -EACCES;
+
+	u8 *data __free(kfree) = kmalloc(size, GFP_KERNEL);
+
+	if (!data)
+		return -ENOMEM;
+
+	table = ioremap_wc(md->shared.start, size);
+	if (!table)
+		return -ENOMEM;
+
+	memcpy_fromio(data, table, size);
+	iounmap(table);
+
+	ret = ccci_directory(data, size, count, entry);
+	if (ret)
+		return ret;
+
+	ret = ccci_validate_image(md, entry);
+	if (ret)
+		return ret;
+
+	md->count = count;
+	return ccci_validate_mpu(md, entry);
+}
+
+static int ccci_handoff_show(struct seq_file *s, void *unused)
+{
+	const struct ccci_handoff *md = s->private;
+
+	seq_printf(s, "LK v2 tags: %u\n", md->count);
+	seq_printf(s, "MD1 image size: %u\n", md->image_size);
+	seq_printf(s, "Firmware: %pr\n", &md->firmware);
+	seq_printf(s, "Shared: %pr\n", &md->shared);
+	seq_printf(s, "CCB: %pr\n", &md->ccb);
+	seq_printf(s, "Verified EMI regions at probe: %#x\n", md->regions);
+	return 0;
+}
+
+DEFINE_SHOW_ATTRIBUTE(ccci_handoff);
+
+static int mt6763_ccci_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct ccci_handoff *md;
+	int ret;
+
+	md = devm_kzalloc_obj(dev, *md);
+	if (!md)
+		return -ENOMEM;
+
+	ret = ccci_get_region(dev->of_node, "firmware", &md->firmware);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid firmware reservation\n");
+
+	ret = ccci_get_region(dev->of_node, "shared", &md->shared);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid shared memory reservation\n");
+
+	ret = ccci_get_region(dev->of_node, "ccb", &md->ccb);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid CCB reservation\n");
+
+	if (resource_overlaps(&md->firmware, &md->shared) ||
+	    resource_overlaps(&md->firmware, &md->ccb) ||
+	    resource_overlaps(&md->shared, &md->ccb))
+		return -EINVAL;
+
+	ret = ccci_read_handoff(md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot validate LK modem handoff\n");
+
+	platform_set_drvdata(pdev, md);
+	md->debugfs = debugfs_create_file("mt6763-ccci", 0400, NULL, md,
+					  &ccci_handoff_fops);
+	dev_info(dev, "validated %u LK tags and %u EMI regions for MD1\n",
+		 md->count, hweight32(md->regions));
+	return 0;
+}
+
+static void mt6763_ccci_remove(struct platform_device *pdev)
+{
+	struct ccci_handoff *md = platform_get_drvdata(pdev);
+
+	debugfs_remove(md->debugfs);
+}
+
+static const struct of_device_id mt6763_ccci_match[] = {
+	{ .compatible = "mediatek,mt6763-ccci-lk" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6763_ccci_match);
+
+static struct platform_driver mt6763_ccci_driver = {
+	.probe = mt6763_ccci_probe,
+	.remove = mt6763_ccci_remove,
+	.driver = {
+		.name = "mt6763-ccci",
+		.of_match_table = mt6763_ccci_match,
+	},
+};
+module_platform_driver(mt6763_ccci_driver);
+
+MODULE_DESCRIPTION("MediaTek MT6763 modem firmware handoff");
+MODULE_LICENSE("GPL");
