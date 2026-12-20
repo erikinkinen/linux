@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_MTK_MT6763_SMP) += mtk-mt6763-smp.o
 obj-$(CONFIG_MTK_MT6768_SMP) += mtk-mt6768-smp.o
+obj-$(CONFIG_MTK_MT6768_SLEEP) += mtk-mt6768-suspend.o
 obj-$(CONFIG_MTK_CMDQ) += mtk-cmdq-helper.o
 obj-$(CONFIG_MTK_DEVAPC) += mtk-devapc.o
 obj-$(CONFIG_MTK_DVFSRC) += mtk-dvfsrc.o

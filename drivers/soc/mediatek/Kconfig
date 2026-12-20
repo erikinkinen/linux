@@ -23,6 +23,17 @@ config MTK_MT6768_SMP
 	  callbacks perform the firmware handshake after the core is stopped.
 	  Enable this only for firmware exposing that additional SiP interface.
 
+config MTK_MT6768_SLEEP
+	bool "MediaTek MT6768 system suspend firmware support"
+	depends on MTK_MT6768_SMP && ARM_PSCI_FW && SUSPEND
+	depends on MTK_DVFSRC=y
+	select MFD_SYSCON
+	help
+	  Use the SPM suspend service and the platform PSCI power state on
+	  devices with the MT6768 suspend firmware interface. The common
+	  power management program must have been started by DVFSRC.
+	  Use this on boards where standard PSCI SYSTEM_SUSPEND cannot wake.
+
 config MTK_CMDQ
 	tristate "MediaTek CMDQ Support"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
