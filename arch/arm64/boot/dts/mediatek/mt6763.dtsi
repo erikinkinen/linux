@@ -327,7 +327,7 @@
 			};
 		};
 
-		gpu-thermal {
+		gpu_thermal: gpu-thermal {
 			polling-delay-passive = <250>;
 			polling-delay = <1000>;
 			thermal-sensors = <&thermal 3>;
@@ -461,6 +461,30 @@
 				 <&infracfg_ao CLK_INFRACFG_AO_GCE_26M_CG>;
 			clock-names = "gce", "gce-timer";
 
+			status = "disabled";
+		};
+
+		mfgcfg: clock-controller@13000000 {
+			compatible = "mediatek,mt6763-mfgcfg", "syscon";
+			reg = <0 0x13000000 0 0x1000>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_MFG_ASYNC>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		gpu: gpu@13040000 {
+			compatible = "mediatek,mt6763-mali", "mediatek,mt8186-mali",
+				     "arm,mali-bifrost";
+			reg = <0 0x13040000 0 0x4000>;
+			interrupts = <GIC_SPI 260 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 259 IRQ_TYPE_LEVEL_LOW>,
+				     <GIC_SPI 258 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&mfgcfg CLK_MFGCFG_BG3D>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_MFG_CORE0>,
+					<&spm MT6763_POWER_DOMAIN_MFG_CORE1>;
+			power-domain-names = "core0", "core1";
+			#cooling-cells = <2>;
 			status = "disabled";
 		};
 
