@@ -30878,6 +30878,7 @@ F:	Documentation/devicetree/bindings/pinctrl/mediatek,mt6789-pinctrl.yaml
 F:	Documentation/devicetree/bindings/power/supply/mediatek,mt6356-fg.yaml
 F:	Documentation/devicetree/bindings/regulator/mediatek,mt6369-vusb.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-btif.yaml
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-consys.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-dvfsrc.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-sspm.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6768-chipid.yaml

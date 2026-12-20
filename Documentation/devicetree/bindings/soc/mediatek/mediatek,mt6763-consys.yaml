@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6763-consys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 connectivity subsystem
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The integrated Wi-Fi, Bluetooth, GNSS and FM subsystem shares a control
+  processor and an analog front end. The processor has its own switchable
+  power domain. The enclosing subsystem must supply the analog rails,
+  reference clock and processor reset before this domain is powered up.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-consys
+
+  reg:
+    items:
+      - description: Connectivity processor configuration
+      - description: Radio analog front end
+
+  reg-names:
+    items:
+      - const: mcu
+      - const: afe
+
+  interrupts:
+    items:
+      - description: Bluetooth interface wake request
+      - description: Connectivity watchdog
+
+  clocks:
+    maxItems: 1
+    description: Shared 26 MHz crystal oscillator
+
+  clock-names:
+    const: xo
+
+  resets:
+    maxItems: 1
+    description: Connectivity processor reset in TOPRGU
+
+  reset-names:
+    const: mcu
+
+  mediatek,btif:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Host BTIF controller for the shared management transport
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Always-on infrastructure syscon for the DRAM window remap
+
+  vcn18-supply:
+    description: 1.8 V connectivity supply
+
+  vcn28-supply:
+    description: 2.8 V supply used for eFuse reads and FM
+
+  vcn33-bt-supply:
+    description: Bluetooth branch of the 3.3 V connectivity supply
+
+  vcn33-wifi-supply:
+    description: Wi-Fi branch of the 3.3 V supply used for radio calibration
+
+  mcu:
+    type: object
+    additionalProperties: false
+    properties:
+      power-domains:
+        maxItems: 1
+
+      power-domain-names:
+        const: conn
+
+      memory-region:
+        maxItems: 1
+        description:
+          Dedicated 2 MiB no-map DRAM region aligned to 2 MiB for
+          communication with the connectivity firmware.
+
+    required:
+      - power-domains
+      - power-domain-names
+      - memory-region
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - clocks
+  - clock-names
+  - resets
+  - reset-names
+  - mediatek,btif
+  - mediatek,infracfg
+  - vcn18-supply
+  - vcn28-supply
+  - vcn33-bt-supply
+  - vcn33-wifi-supply
+  - mcu
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/power/mediatek,mt6763-power.h>
+    #include <dt-bindings/reset/mediatek,mt6768-wdt.h>
+
+    connectivity@18070000 {
+        compatible = "mediatek,mt6763-consys";
+        reg = <0x18070000 0x200>, <0x180b2000 0x100>;
+        reg-names = "mcu", "afe";
+        interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_LOW>,
+                     <GIC_SPI 271 IRQ_TYPE_EDGE_FALLING>;
+        clocks = <&clk26m>;
+        clock-names = "xo";
+        resets = <&watchdog MT6768_TOPRGU_CONN_MCU_RST>;
+        reset-names = "mcu";
+        mediatek,btif = <&btif>;
+        mediatek,infracfg = <&infracfg_ao>;
+        vcn18-supply = <&mt6356_vcn18>;
+        vcn28-supply = <&mt6356_vcn28>;
+        vcn33-bt-supply = <&mt6356_vcn33_bt>;
+        vcn33-wifi-supply = <&mt6356_vcn33_wifi>;
+
+        mcu {
+            power-domains = <&spm MT6763_POWER_DOMAIN_CONN>;
+            power-domain-names = "conn";
+            memory-region = <&consys_mem>;
+        };
+    };
