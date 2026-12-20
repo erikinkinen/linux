@@ -10,6 +10,8 @@ static enum scpsys_bus_prot_block scpsys_bus_prot_blocks_mt6763[] = {
 	BUS_PROT_BLOCK_INFRA_NAO,
 };
 
+#define MT6763_SPM_MD_SRAM_ISO_CON	0x0394
+#define MT6763_SPM_MD_EXTRA_PWR_CON	0x0398
 #define MT6763_SPM_MBIST_EFUSE_REPAIR_ACK_STA	0x03d0
 #define MT6763_PD_OFF	(MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_PRIMARY_OFF_FIRST)
 
@@ -139,6 +141,21 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6763[] = {
 					0x02a0, 0x02a4, 0x0228),
 		},
 		.caps = MT6763_PD_OFF | MTK_SCPD_ACTIVE_WAKEUP,
+	},
+	[MT6763_POWER_DOMAIN_MD1] = {
+		.name = "md1",
+		.sta_mask = PWR_STATUS_MD1,
+		.ctl_offs = 0x0320,
+		.pwr_sta_offs = 0x0180,
+		.pwr_sta2nd_offs = 0x0184,
+		.sram_pdn_bits = BIT(8),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA, BIT(3) | BIT(4) | BIT(7),
+					0x02a0, 0x02a4, 0x0228),
+			BUS_PROT_WR_IGN(INFRA, BIT(6), 0x02a8, 0x02ac, 0x0258),
+		},
+		.caps = MTK_SCPD_KEEP_DEFAULT_OFF | MTK_SCPD_DOMAIN_SUPPLY |
+			MTK_SCPD_MT6763_MD1 | MTK_SCPD_ACTIVE_WAKEUP,
 	},
 };
 

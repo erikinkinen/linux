@@ -78,6 +78,7 @@ struct scpsys_domain {
 	int num_subsys_clks;
 	struct clk_bulk_data *subsys_clks;
 	struct regulator *supply;
+	bool md1_needs_cleanup;
 };
 
 struct scpsys {
@@ -812,6 +813,136 @@ static int scpsys_modem_sec_power_on(bool on)
 	return 0;
 }
 
+/*
+ * MT6763 MD1 has two power switches and a separate SRAM isolation latch.
+ * Keep reset asserted until the SRAM, isolation and clock are ready.
+ */
+static int scpsys_mt6763_md1_on(struct scpsys_domain *pd)
+{
+	struct regmap *base = pd->scpsys->base;
+	u32 reg = pd->data->ctl_offs;
+	int ret;
+
+	ret = regmap_clear_bits(base, reg, PWR_RST_B_BIT);
+	if (ret)
+		return ret;
+	ret = scpsys_switch_primary_first(pd, true);
+	if (ret)
+		return ret;
+
+	ret = regmap_clear_bits(base, reg, pd->data->sram_pdn_bits);
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(base, MT6763_SPM_MD_SRAM_ISO_CON, BIT(0));
+	if (ret)
+		return ret;
+	ret = regmap_clear_bits(base, reg, PWR_ISO_BIT);
+	if (ret)
+		return ret;
+	ret = regmap_clear_bits(base, reg, PWR_CLK_DIS_BIT);
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(base, reg, PWR_RST_B_BIT);
+	if (ret)
+		return ret;
+
+	return regmap_clear_bits(base, MT6763_SPM_MD_EXTRA_PWR_CON, BIT(0));
+}
+
+static int scpsys_mt6763_md1_off(struct scpsys_domain *pd)
+{
+	struct regmap *base = pd->scpsys->base;
+	u32 reg = pd->data->ctl_offs;
+	int ret;
+
+	ret = regmap_set_bits(base, MT6763_SPM_MD_EXTRA_PWR_CON, BIT(0));
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(base, reg, PWR_CLK_DIS_BIT);
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(base, reg, PWR_ISO_BIT);
+	if (ret)
+		return ret;
+	ret = regmap_clear_bits(base, MT6763_SPM_MD_SRAM_ISO_CON, BIT(0));
+	if (ret)
+		return ret;
+	ret = regmap_set_bits(base, reg, pd->data->sram_pdn_bits);
+	if (ret)
+		return ret;
+	ret = regmap_clear_bits(base, reg, PWR_RST_B_BIT);
+	if (ret)
+		return ret;
+
+	return scpsys_switch_primary_first(pd, false);
+}
+
+static int scpsys_mt6763_md1_power_off(struct generic_pm_domain *genpd)
+{
+	struct scpsys_domain *pd = to_scpsys_domain(genpd);
+	int ret;
+
+	ret = scpsys_bus_protect_enable(pd, 0);
+	if (ret)
+		return ret;
+
+	ret = scpsys_mt6763_md1_off(pd);
+	if (ret)
+		return ret;
+
+	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+	scpsys_regulator_disable(pd->supply);
+	pd->md1_needs_cleanup = false;
+
+	return 0;
+}
+
+static int scpsys_mt6763_md1_power_on(struct generic_pm_domain *genpd)
+{
+	struct scpsys_domain *pd = to_scpsys_domain(genpd);
+	int ret, err;
+
+	/* Retry a failed rollback before taking another clock or rail vote. */
+	if (pd->md1_needs_cleanup) {
+		ret = scpsys_mt6763_md1_power_off(genpd);
+		if (ret)
+			return ret;
+	}
+
+	ret = scpsys_regulator_enable(pd->supply);
+	if (ret)
+		return ret;
+
+	ret = clk_bulk_prepare_enable(pd->num_clks, pd->clks);
+	if (ret)
+		goto disable_supply;
+
+	/* Confirm both AXI ports are isolated even on the first transition. */
+	ret = scpsys_bus_protect_enable(pd, 0);
+	if (ret) {
+		clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
+		goto disable_supply;
+	}
+
+	ret = scpsys_mt6763_md1_on(pd);
+	if (!ret)
+		ret = scpsys_bus_protect_disable(pd, 0);
+	if (!ret)
+		return 0;
+
+	/* Keep the resources active if we cannot confirm both switches are off. */
+	err = scpsys_mt6763_md1_power_off(genpd);
+	if (err) {
+		pd->md1_needs_cleanup = true;
+		dev_err(pd->scpsys->dev, "MD1 power-on rollback failed: %d\n", err);
+	}
+	return ret;
+
+disable_supply:
+	scpsys_regulator_disable(pd->supply);
+	return ret;
+}
+
 static int scpsys_power_on(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
@@ -1111,7 +1242,14 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	else
 		pd->genpd.name = node->name;
 
-	if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_DIRECT_CTL) {
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6763_MD1)) {
+		if (pd->num_clks != 1 || pd->num_subsys_clks) {
+			ret = -EINVAL;
+			goto err_put_subsys_clocks;
+		}
+		pd->genpd.power_off = scpsys_mt6763_md1_power_off;
+		pd->genpd.power_on = scpsys_mt6763_md1_power_on;
+	} else if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_DIRECT_CTL) {
 		pd->genpd.power_off = scpsys_power_off;
 		pd->genpd.power_on = scpsys_power_on;
 	} else {

@@ -22,6 +22,7 @@
 #define MTK_SCPD_SEQUENTIAL_PWR_ACK	BIT(15)
 #define MTK_SCPD_SEQUENTIAL_SRAM	BIT(16)
 #define MTK_SCPD_PRIMARY_OFF_FIRST	BIT(17)
+#define MTK_SCPD_MT6763_MD1		BIT(18)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
 					 (_scpd)->data->caps & (_x) :	\
 					 (_scpd)->hwv_data->caps & (_x))
