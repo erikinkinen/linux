@@ -570,6 +570,8 @@ static const struct mtk_smi_larb_gen mtk_smi_larb_mt2712 = {
 };
 
 static const struct mtk_smi_larb_gen mtk_smi_larb_mt6768 = {
+	.num_larbs = ARRAY_SIZE(mtk_smi_larb_mt6768_ostd),
+	.optional_clk_name = "jpgenc",
 	.config_port                = mtk_smi_larb_config_port_gen2_general,
 	.ostd                       = mtk_smi_larb_mt6768_ostd,
 };
