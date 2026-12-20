@@ -744,6 +744,7 @@
 						};
 					};
 				};
+
 				power_domain_audio: power-domain@8 {
 					reg = <MT6763_POWER_DOMAIN_AUDIO>;
 					#power-domain-cells = <0>;
@@ -1151,6 +1152,41 @@
 			#size-cells = <0>;
 
 			status = "disabled";
+		};
+
+		audiosys: clock-controller@11220000 {
+			compatible = "mediatek,mt6763-audiosys", "syscon";
+			reg = <0 0x11220000 0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_AUDIO>;
+			status = "disabled";
+
+			afe: audio-controller {
+				compatible = "mediatek,mt6763-audio";
+				iram = <&audio_sram>;
+				interrupts = <GIC_SPI 153 IRQ_TYPE_LEVEL_LOW>;
+				clocks = <&infracfg_ao CLK_INFRACFG_AO_AUDIO_CG>,
+					 <&topckgen CLK_TOP_MUX_AUDIO>,
+					 <&topckgen CLK_TOP_MUX_AUD_INTBUS>,
+					 <&audiosys CLK_AUDIO_AFE>,
+					 <&audiosys CLK_AUDIO_DAC>,
+					 <&audiosys CLK_AUDIO_DAC_PREDIS>,
+					 <&audiosys CLK_AUDIO_ADC>,
+					 <&infracfg_ao CLK_INFRACFG_AO_AUDIO_26M_BCLK_CK>;
+				clock-names = "infra", "aud", "aud-intbus", "afe",
+					      "dac", "dac-predis", "adc", "mtkaif";
+				assigned-clocks = <&topckgen CLK_TOP_MUX_AUDIO>,
+						  <&topckgen CLK_TOP_MUX_AUD_INTBUS>;
+				assigned-clock-parents = <&clk26m>, <&topckgen CLK_TOP_SYSPLL1_D4>;
+			};
+		};
+
+		audio_sram: sram@11221000 {
+			compatible = "mmio-sram";
+			reg = <0 0x11221000 0 0x9000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0 0x11221000 0x9000>;
 		};
 
 		mmc0: mmc@11230000 {
