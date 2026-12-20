@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6763-btif.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 connectivity Bluetooth interface
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The Bluetooth interface carries the serial transport protocol between
+  the application processor and the connectivity processor. It uses
+  hardware flow control and a shared reference clock. The peer is on chip.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-btif
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    btif@1100c000 {
+        compatible = "mediatek,mt6763-btif";
+        reg = <0x1100c000 0x1000>;
+        interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_LOW>;
+        clocks = <&infracfg_ao CLK_INFRACFG_AO_BTIF_CG>;
+    };
