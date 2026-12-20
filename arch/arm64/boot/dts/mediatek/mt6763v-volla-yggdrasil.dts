@@ -548,6 +548,10 @@
 	status = "okay";
 };
 
+&mdp {
+	status = "okay";
+};
+
 &mfgcfg {
 	status = "okay";
 };
