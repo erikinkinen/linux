@@ -1031,6 +1031,7 @@ static const struct gce_plat gce_plat_mt8196 = {
 
 static const struct of_device_id cmdq_of_ids[] = {
 	{.compatible = "mediatek,mt6572-gce", .data = (void *)&gce_plat_mt6572},
+	{.compatible = "mediatek,mt6763-gce", .data = &gce_plat_mt6768},
 	{.compatible = "mediatek,mt6768-gce", .data = &gce_plat_mt6768},
 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
 	{.compatible = "mediatek,mt6878-gce", .data = &gce_plat_mt6878},
