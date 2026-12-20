@@ -26,6 +26,15 @@ properties:
   "#interrupt-cells":
     const: 2
 
+  adc:
+    $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
+    properties:
+      compatible:
+        const: mediatek,mt6356-auxadc
+
+  fuel-gauge:
+    $ref: /schemas/power/supply/mediatek,mt6356-fg.yaml#
+
   keys:
     $ref: /schemas/input/mediatek,pmic-keys.yaml#
 
