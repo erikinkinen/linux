@@ -453,6 +453,15 @@ static const u8 mt6763_mutex_mod[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_PWM0] = 18,
 };
 
+static const u8 mt6763_mutex_table_mod[MUTEX_MOD_IDX_MAX] = {
+	[MUTEX_MOD_IDX_MDP_RDMA0] = 2,
+	[MUTEX_MOD_IDX_MDP_RSZ0] = 4,
+	[MUTEX_MOD_IDX_MDP_RSZ1] = 5,
+	[MUTEX_MOD_IDX_MDP_TDSHP0] = 6,
+	[MUTEX_MOD_IDX_MDP_WROT0] = 7,
+	[MUTEX_MOD_IDX_MDP_WDMA] = 8,
+};
+
 static const u32 mt6763_mutex_mod_output[DDP_COMPONENT_ID_MAX] = {
 	[DDP_COMPONENT_DSI0] = BIT(19),
 	[DDP_COMPONENT_DPI0] = BIT(20),
@@ -897,6 +906,7 @@ static const struct mtk_mutex_data mt2712_mutex_driver_data = {
 
 static const struct mtk_mutex_data mt6763_mutex_driver_data = {
 	.mutex_mod = mt6763_mutex_mod,
+	.mutex_table_mod = mt6763_mutex_table_mod,
 	.mutex_mod_output = mt6763_mutex_mod_output,
 	.mutex_sof = mt8183_mutex_sof,
 	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
