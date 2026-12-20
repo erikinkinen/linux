@@ -16,6 +16,8 @@
 		     "mediatek,mt6763v", "mediatek,mt6763";
 
 	aliases {
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
 		serial0 = &uart0;
 	};
 
@@ -117,6 +119,25 @@
 	pinctrl-1 = <&mmc0_pins>;
 };
 
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&mmc1_pins>;
+	pinctrl-1 = <&mmc1_pins>;
+	bus-width = <4>;
+	max-frequency = <50000000>;
+	cap-sd-highspeed;
+	cd-gpios = <&pio 3 GPIO_ACTIVE_LOW>;
+	/* The tray detect contact closes before the card is seated. */
+	cd-debounce-delay-ms = <1000>;
+	disable-wp;
+	no-mmc;
+	no-sdio;
+	no-1-8-v;
+	vmmc-supply = <&mt6356_vmch>;
+	vqmmc-supply = <&mt6356_vmc>;
+	status = "okay";
+};
+
 &pio {
 	mmc0_pins: mmc0-pins {
 		/* Stock strap=2 selects Aux1; preserve inherited pulls/drive. */
@@ -133,6 +154,35 @@
 				 <MT6763_GPIO131__FUNC_MSDC0_DSL>,
 				 <MT6763_GPIO132__FUNC_MSDC0_DAT3>,
 				 <MT6763_GPIO133__FUNC_MSDC0_RSTB>;
+		};
+	};
+
+	mmc1_pins: mmc1-pins {
+		pins-cd {
+			pinmux = <MT6763_GPIO3__FUNC_GPIO3>;
+			bias-pull-up;
+			input-enable;
+			input-schmitt-enable;
+		};
+
+		pins-clk {
+			pinmux = <MT6763_GPIO29__FUNC_MSDC1_CLK>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+			drive-strength = <10>;
+			input-enable;
+			input-schmitt-enable;
+		};
+
+		pins-cmd-data {
+			pinmux = <MT6763_GPIO30__FUNC_MSDC1_DAT3>,
+				 <MT6763_GPIO31__FUNC_MSDC1_CMD>,
+				 <MT6763_GPIO32__FUNC_MSDC1_DAT0>,
+				 <MT6763_GPIO33__FUNC_MSDC1_DAT2>,
+				 <MT6763_GPIO34__FUNC_MSDC1_DAT1>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_10>;
+			drive-strength = <8>;
+			input-enable;
+			input-schmitt-enable;
 		};
 	};
 };
@@ -497,6 +547,20 @@
 				regulator-max-microvolt = <1800000>;
 				regulator-always-on;
 				regulator-boot-on;
+			};
+
+			mt6356_vmc: ldo-vmc {
+				regulator-name = "vmc";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-enable-ramp-delay = <36>;
+			};
+
+			mt6356_vmch: ldo-vmch {
+				regulator-name = "vmch";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-enable-ramp-delay = <36>;
 			};
 		};
 
