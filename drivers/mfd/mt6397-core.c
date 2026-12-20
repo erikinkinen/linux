@@ -169,7 +169,8 @@ static const struct mfd_cell mt6356_devs[] = {
 	},
 };
 
-static const struct mfd_cell mt6356_battery_devs[] = {
+static const struct mfd_cell mt6356_optional_devs[] = {
+	MFD_CELL_OF("mt6356-sound", NULL, NULL, 0, 0, "mediatek,mt6356-sound"),
 	MFD_CELL_OF("mt6359-auxadc", NULL, NULL, 0, 0, "mediatek,mt6356-auxadc"),
 	MFD_CELL_OF("mt6356-fg", NULL, NULL, 0, 0, "mediatek,mt6356-fg"),
 };
@@ -290,14 +291,14 @@ static const struct chip_data mt6397_core = {
 	.irq_init = mt6397_irq_init,
 };
 
-/* Older device trees leave battery monitoring under firmware control. */
-static int mt6356_add_battery_devs(struct mt6397_chip *pmic)
+/* Only instantiate optional functions described by the board. */
+static int mt6356_add_optional_devs(struct mt6397_chip *pmic)
 {
 	struct device *dev = pmic->dev;
 	int i, ret;
 
-	for (i = 0; i < ARRAY_SIZE(mt6356_battery_devs); i++) {
-		const struct mfd_cell *cell = &mt6356_battery_devs[i];
+	for (i = 0; i < ARRAY_SIZE(mt6356_optional_devs); i++) {
+		const struct mfd_cell *cell = &mt6356_optional_devs[i];
 		struct device_node *child __free(device_node) =
 			of_get_compatible_child(dev->of_node, cell->of_compatible);
 
@@ -363,7 +364,7 @@ static int mt6397_probe(struct platform_device *pdev)
 				   pmic_core->cells, pmic_core->cell_size,
 				   NULL, 0, pmic->irq_domain);
 	if (!ret && pmic_core == &mt6356_core)
-		ret = mt6356_add_battery_devs(pmic);
+		ret = mt6356_add_optional_devs(pmic);
 	if (ret)
 		dev_err(&pdev->dev, "failed to add child devices: %d\n", ret);
 
