@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6763-mt6356-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 sound card with MT6356 codec
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6763-mt6356-sound
+
+  model: true
+
+  audio-routing:
+    description:
+      Audio connections between the board and codec. Board endpoints
+      are Headphones and Internal Mic. Codec endpoints are HPL, HPR
+      and AIN0.
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: MT6763 audio front end.
+
+  mediatek,audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Audio codec in the MT6356 PMIC.
+
+required:
+  - compatible
+  - mediatek,platform
+  - mediatek,audio-codec
+
+additionalProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "mediatek,mt6763-mt6356-sound";
+        model = "Yggdrasil";
+        mediatek,platform = <&afe>;
+        mediatek,audio-codec = <&mt6356_codec>;
+        audio-routing = "Headphones", "HPL",
+                        "Headphones", "HPR",
+                        "AIN0", "Internal Mic";
+    };
