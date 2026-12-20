@@ -927,6 +927,15 @@ static const char * const mediatek_pm_domains[] = { "core0", "core1", "core2",
 
 static const char * const legacy_supplies[] = { "mali", "sram", NULL };
 
+/* The MT6763 GPU uses the shared VCORE rail and a power-gated clock. */
+static const struct panfrost_compatible mediatek_mt6763_data = {
+	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
+	.supply_names = default_supplies,
+	.num_pm_domains = 2,
+	.pm_domain_names = mediatek_pm_domains,
+	.pm_features = BIT(GPU_PM_RT),
+};
+
 static const struct panfrost_compatible mediatek_mt6789_data = {
 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
 	.supply_names = default_supplies,
@@ -1006,6 +1015,7 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "arm,mali-t880", .data = &default_data, },
 	{ .compatible = "arm,mali-bifrost", .data = &default_data, },
 	{ .compatible = "arm,mali-valhall-jm", .data = &default_data, },
+	{ .compatible = "mediatek,mt6763-mali", .data = &mediatek_mt6763_data },
 	{ .compatible = "mediatek,mt6789-mali", .data = &mediatek_mt6789_data },
 	{ .compatible = "mediatek,mt8183-mali", .data = &mediatek_mt8183_data },
 	{ .compatible = "mediatek,mt8183b-mali", .data = &mediatek_mt8183_b_data },
