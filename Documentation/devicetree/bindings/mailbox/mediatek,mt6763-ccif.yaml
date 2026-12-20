@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mailbox/mediatek,mt6763-ccif.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 modem Cross Core Interface (CCIF)
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description: |
+  The application processor and the modem use 24 bidirectional doorbells
+  to notify each other of changes in shared memory. The application
+  processor sees a single receive bitmap with two interrupt outputs.
+  The doorbell registers precede the shared SRAM at offset 0x100.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-ccif
+
+  reg:
+    description: Application processor doorbell registers, excluding SRAM
+    maxItems: 1
+
+  interrupts:
+    items:
+      - description: Channels 0 through 15
+      - description: Channels 16 through 23
+
+  clocks:
+    items:
+      - description: Application processor interface clock
+      - description: Modem interface clock
+
+  clock-names:
+    items:
+      - const: ap
+      - const: md
+
+  "#mbox-cells":
+    const: 1
+    description: Doorbell index from 0 to 23
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - "#mbox-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    mailbox@10209000 {
+        compatible = "mediatek,mt6763-ccif";
+        reg = <0x10209000 0x100>;
+        interrupts = <GIC_SPI 148 IRQ_TYPE_LEVEL_LOW>,
+                     <GIC_SPI 149 IRQ_TYPE_LEVEL_LOW>;
+        clocks = <&infracfg_ao CLK_INFRACFG_AO_CCIF_AP_CG>,
+                 <&infracfg_ao CLK_INFRACFG_AO_CCIF_MD_CG>;
+        clock-names = "ap", "md";
+        #mbox-cells = <1>;
+    };

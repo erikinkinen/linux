@@ -30868,6 +30868,7 @@ F:	Documentation/devicetree/bindings/firmware/mediatek,mt6789-lpm.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/chipone,icnl9911c.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/himax,hx83122a.yaml
 F:	Documentation/devicetree/bindings/input/touchscreen/ovti,tcm-i2c.yaml
+F:	Documentation/devicetree/bindings/mailbox/mediatek,mt6763-ccif.yaml
 F:	Documentation/devicetree/bindings/media/mediatek,mt6763-mdp.yaml
 F:	Documentation/devicetree/bindings/media/mediatek,mt6763-seninf.yaml
 F:	Documentation/devicetree/bindings/media/mediatek,mt6763-vcodec.yaml
