@@ -642,6 +642,22 @@
 	};
 };
 
+&cpufreq {
+	status = "okay";
+};
+
+&dvfsrc {
+	status = "okay";
+};
+
+&systimer {
+	status = "okay";
+};
+
+&mcdi {
+	status = "okay";
+};
+
 &sspm {
 	/* This board description targets the verified Android 9 firmware ABI. */
 	compatible = "mediatek,mt6763-sspm-suspend-v1", "mediatek,mt6763-sspm";
