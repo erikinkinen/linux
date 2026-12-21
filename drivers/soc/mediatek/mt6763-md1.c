@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* MediaTek MT6763 modem controller. The boot register is read-only here. */
+
+#include <linux/clk.h>
+#include <linux/completion.h>
+#include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/iopoll.h>
+#include <linux/mailbox_client.h>
+#include <linux/mfd/syscon.h>
+#include <linux/module.h>
+#include <linux/of_platform.h>
+#include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_qos.h>
+#include <linux/pm_runtime.h>
+#include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
+#include <linux/reset.h>
+#include <linux/seq_file.h>
+#include <linux/slab.h>
+#include <linux/soc/mediatek/mt6763-dvfsrc.h>
+#include <linux/suspend.h>
+
+#include "mt6763-ccci.h"
+#include "mt6763-ccci-ring.h"
+#include "mt6763-md1-pll.h"
+
+#define MD1_CCIF_GATES		(BIT(23) | BIT(26))
+#define MD1_CCIF1_GATES		GENMASK(13, 12)
+#define MD1_CLDMA_GATE		BIT(3)
+#define MD1_CCIF_BUSY		0x04
+#define MD1_CCIF_TX		0x0c
+#define MD1_CCIF_RX		0x10
+#define MD1_CCIF_ACK		0x14
+#define MD1_CLDMA_TX_ACTIVE	0x028
+#define MD1_CLDMA_RX_ACTIVE	0x414
+#define MD1_CLOCK_MODE		GENMASK(9, 8)
+#define MD1_DRAM_MIN_KHZ	1500000
+
+struct md1_channel {
+	struct mbox_client client;
+	struct mbox_chan *chan;
+	struct completion rx;
+	atomic_t count;
+};
+
+struct mt6763_md1 {
+	struct device *dev;
+	struct device *handoff;
+	struct device *dvfs;
+	struct device *pd;
+	struct regulator *vmodem;
+	struct regmap *spm;
+	struct md1_hw hw;
+	void __iomem *ao;
+	void __iomem *peripheral;
+	void __iomem *peer;
+	void __iomem *sram;
+	struct clk_bulk_data clks[3];
+	struct reset_control_bulk_data resets[3];
+	struct md1_channel channels[24];
+	struct mt6763_ccci_layout layout;
+	struct dentry *debugfs;
+	struct mutex lock; /* Serialize pre-boot and diagnostic requests. */
+	unsigned int requests;
+	unsigned int frames;
+	int result;
+	bool fault;
+};
+
+static bool md1_matches(struct regmap *map, u32 offset, u32 mask, u32 expected)
+{
+	u32 value;
+
+	return !regmap_read(map, offset, &value) && (value & mask) == expected;
+}
+
+static bool md1_powered_off(struct mt6763_md1 *md)
+{
+	return md1_matches(md->spm, 0x180, BIT(0), 0) &&
+	       md1_matches(md->spm, 0x184, BIT(0), 0);
+}
+
+/* LK can leave the reset bit set until the first power-down. */
+static bool md1_isolated(struct mt6763_md1 *md)
+{
+	struct regmap *infra = md->hw.infra;
+
+	return md1_powered_off(md) &&
+	       md1_matches(md->spm, 0x320, GENMASK(31, 1), 0x112) &&
+	       md1_matches(md->spm, 0x394, BIT(0), 0) &&
+	       md1_matches(md->spm, 0x398, BIT(0), BIT(0)) &&
+	       md1_matches(infra, 0x220, 0x98, 0x98) &&
+	       md1_matches(infra, 0x228, 0x98, 0x98) &&
+	       md1_matches(infra, 0x250, MD1_OUTBOUND, MD1_OUTBOUND) &&
+	       md1_matches(infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND) &&
+	       md1_matches(md->hw.top, 0, MD1_CLOCK_MODE, MD1_CLOCK_MODE);
+}
+
+static bool md1_domain_ready(struct mt6763_md1 *md)
+{
+	return md1_matches(md->spm, 0x180, BIT(0), BIT(0)) &&
+	       md1_matches(md->spm, 0x184, BIT(0), BIT(0)) &&
+	       md1_matches(md->spm, 0x320, 0x11f, 0x0d) &&
+	       md1_matches(md->spm, 0x394, BIT(0), BIT(0)) &&
+	       md1_matches(md->spm, 0x398, BIT(0), 0) &&
+	       md1_matches(md->hw.top, 0, MD1_CLOCK_MODE, 0) &&
+	       md1_matches(md->hw.infra, 0x220, 0x98, 0) &&
+	       md1_matches(md->hw.infra, 0x250, MD1_OUTBOUND, 0);
+}
+
+static bool md1_idle(struct mt6763_md1 *md)
+{
+	return pm_runtime_suspended(md->pd) && md1_isolated(md) &&
+	       md1_matches(md->hw.infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK, 0) &&
+	       md1_matches(md->hw.infra, MD1_AP_DUMMY, BIT(0), 0);
+}
+
+static bool md1_gated(struct mt6763_md1 *md)
+{
+	u32 mask = MD1_CCIF_GATES | MD1_CCIF1_GATES;
+
+	return md1_matches(md->hw.infra, 0x94, mask, mask) &&
+	       md1_matches(md->hw.infra, 0xac, MD1_CLDMA_GATE, MD1_CLDMA_GATE);
+}
+
+static bool md1_dma_idle(struct mt6763_md1 *md)
+{
+	return md1_matches(md->hw.infra, 0x94, MD1_CCIF1_GATES, 0) &&
+	       md1_matches(md->hw.infra, 0xac, MD1_CLDMA_GATE, 0) &&
+	       !readl(md->ao + MD1_CLDMA_RX_ACTIVE) &&
+	       !readl(md->peripheral + MD1_CLDMA_TX_ACTIVE);
+}
+
+static void md1_rx(struct mbox_client *client, void *data)
+{
+	struct md1_channel *ch = container_of(client, struct md1_channel, client);
+
+	atomic_inc(&ch->count);
+	complete(&ch->rx);
+}
+
+static void md1_close(struct mt6763_md1 *md)
+{
+	for (int i = ARRAY_SIZE(md->channels) - 1; i >= 0; i--) {
+		struct md1_channel *ch = &md->channels[i];
+
+		if (ch->chan) {
+			mbox_free_channel(ch->chan);
+			ch->chan = NULL;
+		}
+	}
+}
+
+static int md1_open(struct mt6763_md1 *md)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++) {
+		struct md1_channel *ch = &md->channels[i];
+		struct mbox_chan *chan;
+
+		ch->client.dev = md->dev;
+		ch->client.rx_callback = md1_rx;
+		init_completion(&ch->rx);
+		atomic_set(&ch->count, 0);
+		chan = mbox_request_channel(&ch->client, i);
+		if (IS_ERR(chan))
+			return PTR_ERR(chan);
+		ch->chan = chan;
+	}
+	return 0;
+}
+
+static bool md1_ccif_idle(struct mt6763_md1 *md)
+{
+	if (!md1_matches(md->hw.infra, 0x94, MD1_CCIF_GATES, 0))
+		return false;
+	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++)
+		if (mbox_client_peek_data(md->channels[i].chan))
+			return false;
+
+	return !readl(md->peer + MD1_CCIF_BUSY) && !readl(md->peer + MD1_CCIF_RX);
+}
+
+/* Emulate the peer only while both power status bits are clear. */
+static int md1_doorbell(struct mt6763_md1 *md, unsigned int id, bool receive)
+{
+	struct md1_channel *ch = &md->channels[id];
+	u32 value;
+	int ret;
+
+	if (!md1_idle(md) || !md1_ccif_idle(md))
+		return -EBUSY;
+
+	if (receive) {
+		int before = atomic_read(&ch->count);
+
+		reinit_completion(&ch->rx);
+		writel(BIT(id), md->peer + MD1_CCIF_BUSY);
+		writel(id, md->peer + MD1_CCIF_TX);
+		if (!wait_for_completion_timeout(&ch->rx, msecs_to_jiffies(80)))
+			return -ETIMEDOUT;
+		if (atomic_read(&ch->count) != before + 1)
+			return -EIO;
+		return readl_poll_timeout(md->peer + MD1_CCIF_BUSY, value, !value, 5, 10000);
+	}
+
+	ret = mbox_send_message_sync(ch->chan, NULL);
+	if (ret)
+		return ret;
+	ret = readl_poll_timeout(md->peer + MD1_CCIF_RX, value, value == BIT(id), 5, 10000);
+	if (!ret && mbox_send_message_sync(ch->chan, NULL) != -EBUSY)
+		ret = -EIO;
+	writel(BIT(id), md->peer + MD1_CCIF_ACK);
+	return ret;
+}
+
+static int md1_loop_frame(struct mt6763_md1 *md, struct ccci_fifo *fifo,
+			  unsigned int id, bool receive)
+{
+	u8 pattern[127], reply[sizeof(pattern)];
+	int ret;
+
+	if (!fifo->size)
+		return 0;
+
+	/* Force wrap after the frame header. */
+	writel(fifo->size - 8, fifo->ctrl);
+	writel(fifo->size - 8, fifo->ctrl + 4);
+	for (unsigned int i = 0; i < sizeof(pattern); i++)
+		pattern[i] = i + id;
+	ret = ccci_fifo_push(fifo, pattern, sizeof(pattern));
+	if (ret)
+		return ret;
+	/* Publish the new index before notifying the peer. */
+	wmb();
+	ret = md1_doorbell(md, id, receive);
+	if (ret)
+		return ret;
+	ret = ccci_fifo_pop(fifo, reply, sizeof(reply));
+	if (ret != sizeof(reply) || memcmp(pattern, reply, sizeof(reply)))
+		return -EBADMSG;
+	md->frames++;
+	return 0;
+}
+
+static int md1_loop_queues(struct mt6763_md1 *md, void __iomem *base, bool exception)
+{
+	struct ccci_ring rings[CCCI_RING_COUNT];
+	size_t span = exception ? CCCI_FAULT_END - CCCI_FAULT_OFFSET :
+				  CCCI_FAULT_OFFSET - CCCI_DATA_OFFSET;
+	int ret;
+
+	ret = ccci_rings_map(rings, exception, base, span);
+	if (ret)
+		return ret;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(rings); i++) {
+		ccci_ring_init(&rings[i]);
+		ret = md1_loop_frame(md, &rings[i].rx, i, true);
+		if (ret)
+			return ret;
+		ret = md1_loop_frame(md, &rings[i].tx, i, false);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/* Save and verify the queue area. Keep the LK directory and CCB untouched. */
+static int md1_loopback(struct mt6763_md1 *md)
+{
+	const size_t span = CCCI_FAULT_END - CCCI_DATA_OFFSET;
+
+	u8 *saved __free(kvfree) = kvmalloc(span, GFP_KERNEL);
+	u8 *check __free(kvfree) = kvmalloc(span, GFP_KERNEL);
+	void __iomem *base;
+	int ret;
+
+	if (!saved || !check)
+		return -ENOMEM;
+	if (md->layout.shared_size < CCCI_FAULT_END)
+		return -EINVAL;
+	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++) {
+		ret = md1_doorbell(md, i, true);
+		if (!ret)
+			ret = md1_doorbell(md, i, false);
+		if (ret)
+			return ret;
+	}
+
+	base = ioremap_wc(md->layout.shared + CCCI_DATA_OFFSET, span);
+	if (!base)
+		return -ENOMEM;
+	memcpy_fromio(saved, base, span);
+	/* Check for peer writes between independent snapshots. */
+	mb();
+	memcpy_fromio(check, base, span);
+	ret = -EBUSY;
+	if (!memcmp(saved, check, span) && md1_idle(md) && md1_dma_idle(md)) {
+		ret = md1_loop_queues(md, base, false);
+		if (!ret)
+			ret = md1_loop_queues(md, base + CCCI_FAULT_OFFSET - CCCI_DATA_OFFSET,
+					      true);
+		/* Finish the loop before restoring the original bytes. */
+		mb();
+		memcpy_toio(base, saved, span);
+		/* Flush the WC stores before verifying the restored bytes. */
+		mb();
+		memcpy_fromio(check, base, span);
+		if (memcmp(saved, check, span)) {
+			md->fault = true;
+			ret = -EUCLEAN;
+		}
+	}
+	iounmap(base);
+	return ret;
+}
+
+static int md1_check_supply(struct mt6763_md1 *md)
+{
+	int ret;
+
+	/* The PMIC driver reports the actual rail. Leave policy to firmware. */
+	ret = regulator_is_enabled(md->vmodem);
+	if (ret <= 0)
+		return ret ?: -EHOSTDOWN;
+
+	ret = regulator_get_voltage(md->vmodem);
+	if (ret < 0)
+		return ret;
+	return ret == 775000 ? 0 : -ERANGE;
+}
+
+static int md1_power_cycle(struct mt6763_md1 *md, bool pll)
+{
+	struct md1_hw *hw = &md->hw;
+	int ret, suspend, restore;
+	u32 mixed;
+
+	ret = regmap_read(hw->mixed, 0, &mixed);
+	if (ret)
+		return ret;
+	ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(md->pd);
+	if (ret < 0)
+		return ret;
+
+	ret = md1_domain_ready(md) ? 0 : -EIO;
+	if (!ret)
+		ret = md1_check_supply(md);
+	if (!ret)
+		ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
+	if (!ret)
+		ret = md1_preboot(hw, pll);
+	if (!ret && (!md1_matches(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK, MD1_SRC_ON) ||
+		     !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND)))
+		ret = -EIO;
+	if (!ret)
+		ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
+
+	/* Drop temporary clock requests only after both power acks clear. */
+	suspend = pm_runtime_put_sync_suspend(md->pd);
+	if (suspend < 0 || !md1_powered_off(md)) {
+		md->fault = true;
+		return -EHOSTDOWN;
+	}
+	restore = regmap_clear_bits(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK);
+	restore |= regmap_clear_bits(hw->infra, MD1_AP_DUMMY, BIT(0));
+	restore |= regmap_update_bits(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed);
+	if (restore || !md1_matches(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed & MD1_CLKSQ_FILTER) ||
+	    !md1_matches(md->spm, 0x320, U32_MAX, 0x112)) {
+		md->fault = true;
+		return -EUCLEAN;
+	}
+
+	return ret;
+}
+
+enum md1_request {
+	MD1_LOOPBACK = 1,
+	MD1_IDENTIFY,
+	MD1_PREPARE,
+};
+
+static int md1_run(struct mt6763_md1 *md, enum md1_request request)
+{
+	struct dev_pm_qos_request vote = {};
+	int ret;
+
+	if (!md1_idle(md) || !md1_gated(md))
+		return -EBUSY;
+	ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
+	if (ret)
+		return ret;
+	ret = md1_check_supply(md);
+	if (ret)
+		return ret;
+
+	ret = md1_open(md);
+	if (ret)
+		goto close;
+	ret = dev_pm_qos_add_request(md->dvfs, &vote, DEV_PM_QOS_MIN_FREQUENCY,
+				     MD1_DRAM_MIN_KHZ);
+	if (ret < 0)
+		goto close;
+	ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
+	if (ret)
+		goto drop;
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(md->clks), md->clks);
+	if (ret)
+		goto drop;
+
+	if (!md1_idle(md) || !md1_ccif_idle(md) || !md1_dma_idle(md)) {
+		ret = -EBUSY;
+		goto disable;
+	}
+	ret = reset_control_bulk_reset(ARRAY_SIZE(md->resets), md->resets);
+	if (ret)
+		goto disable;
+	if (!md1_idle(md) || !md1_ccif_idle(md) || !md1_dma_idle(md)) {
+		ret = -EIO;
+		goto disable;
+	}
+
+	if (request == MD1_LOOPBACK) {
+		ret = md1_loopback(md);
+		if (ret && md1_idle(md) && reset_control_reset(md->resets[0].rstc))
+			md->fault = true;
+	} else {
+		ret = md1_power_cycle(md, request == MD1_PREPARE);
+	}
+	if (!md1_ccif_idle(md) || !md1_dma_idle(md))
+		md->fault = true;
+
+disable:
+	clk_bulk_disable_unprepare(ARRAY_SIZE(md->clks), md->clks);
+drop:
+	dev_pm_qos_remove_request(&vote);
+close:
+	md1_close(md);
+	if (!md1_idle(md) || !md1_gated(md))
+		md->fault = true;
+	return md->fault ? -EUCLEAN : ret;
+}
+
+static int md1_request_set(void *data, u64 value)
+{
+	struct mt6763_md1 *md = data;
+	unsigned int flags;
+	int ret;
+
+	if (value < MD1_LOOPBACK || value > MD1_PREPARE)
+		return -EINVAL;
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+
+	flags = lock_system_sleep();
+	mutex_lock(&md->lock);
+	if (md->fault) {
+		ret = -EHOSTDOWN;
+	} else {
+		md->requests++;
+		md->frames = 0;
+		md->hw.stage = 0;
+		md->hw.switch_status = 0;
+		md->hw.wdt_before = 0;
+		md->hw.wdt_after = 0;
+		md->hw.boot_after = 0;
+		md->result = md1_run(md, value);
+		ret = md->result;
+	}
+	mutex_unlock(&md->lock);
+	unlock_system_sleep(flags);
+	return ret;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_request_fops, NULL, md1_request_set, "%llu\n");
+
+static int md1_status_show(struct seq_file *s, void *unused)
+{
+	struct mt6763_md1 *md = s->private;
+	struct md1_hw *hw = &md->hw;
+
+	guard(mutex)(&md->lock);
+	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
+		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
+	seq_printf(s, "frames=%u stage=%u lock_request=%#x lock_readback=%#x\n",
+		   md->frames, hw->stage, md->layout.lock_request, md->layout.lock_readback);
+	if (hw->stage >= 3)
+		seq_printf(s, "pll=%#x status=%#x wdt=%#x->%#x boot=%#x->%#x\n",
+			   hw->version, hw->switch_status, hw->wdt_before, hw->wdt_after,
+			   hw->boot_before, hw->boot_after);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(md1_status);
+
+static struct device *md1_link(struct device *dev, const char *name)
+{
+	struct device_node *np __free(device_node) = of_parse_phandle(dev->of_node, name, 0);
+	struct platform_device *pdev;
+	struct device *supplier;
+
+	if (!np)
+		return ERR_PTR(-EINVAL);
+	pdev = of_find_device_by_node(np);
+	if (!pdev)
+		return ERR_PTR(-EPROBE_DEFER);
+
+	supplier = &pdev->dev;
+	if (!device_is_bound(supplier))
+		supplier = ERR_PTR(-EPROBE_DEFER);
+	else if (!device_link_add(dev, supplier, DL_FLAG_AUTOREMOVE_CONSUMER))
+		supplier = ERR_PTR(-ENOMEM);
+	put_device(&pdev->dev);
+	return supplier;
+}
+
+static void md1_destroy_mcu(void *data)
+{
+	of_platform_device_destroy(data, NULL);
+}
+
+static void md1_detach(void *data)
+{
+	dev_pm_domain_detach(data, true);
+}
+
+static int md1_attach(struct mt6763_md1 *md)
+{
+	struct device *dev = md->dev;
+	struct device_node *np __free(device_node) = of_get_child_by_name(dev->of_node, "mcu");
+	struct platform_device *mcu;
+	int ret;
+
+	/* A domain on the controller itself would power up before probe. */
+	if (!np)
+		return -ENODEV;
+	mcu = of_platform_device_create(np, NULL, dev);
+	if (!mcu)
+		return -ENODEV;
+	ret = devm_add_action_or_reset(dev, md1_destroy_mcu, &mcu->dev);
+	if (ret)
+		return ret;
+	md->pd = dev_pm_domain_attach_by_name(&mcu->dev, "md1");
+	if (IS_ERR_OR_NULL(md->pd))
+		return md->pd ? PTR_ERR(md->pd) : -ENODEV;
+
+	return devm_add_action_or_reset(dev, md1_detach, md->pd);
+}
+
+static int md1_map(struct platform_device *pdev, struct mt6763_md1 *md)
+{
+	struct device_node *np = pdev->dev.of_node;
+	struct md1_hw *hw = &md->hw;
+	void __iomem *boot;
+	struct {
+		const char *name;
+		void __iomem **base;
+		size_t size;
+	} regs[] = {
+		{ "cldma-ao", &md->ao, 0x1000 },
+		{ "cldma-pd", &md->peripheral, 0x1000 },
+		{ "sram", &md->sram, 0x200 },
+		{ "ccif-md", &md->peer, 0x1000 },
+		{ "boot", &boot, 4 },
+		{ "wdt", &hw->wdt, 4 },
+		{ "pll", &hw->pll, 0x1000 },
+		{ "mux", &hw->mux, 0x1000 },
+	};
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(regs); i++) {
+		struct resource *res;
+
+		res = platform_get_resource_byname(pdev, IORESOURCE_MEM, regs[i].name);
+		if (!res || resource_size(res) < regs[i].size)
+			return -EINVAL;
+		*regs[i].base = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(*regs[i].base))
+			return PTR_ERR(*regs[i].base);
+	}
+	hw->boot = boot;
+	hw->infra = syscon_regmap_lookup_by_phandle(np, "mediatek,infracfg");
+	if (IS_ERR(hw->infra))
+		return PTR_ERR(hw->infra);
+	hw->top = syscon_regmap_lookup_by_phandle(np, "mediatek,topckgen");
+	if (IS_ERR(hw->top))
+		return PTR_ERR(hw->top);
+	hw->mixed = syscon_regmap_lookup_by_phandle(np, "mediatek,apmixedsys");
+	if (IS_ERR(hw->mixed))
+		return PTR_ERR(hw->mixed);
+	md->spm = syscon_regmap_lookup_by_phandle(np, "mediatek,scpsys");
+	return PTR_ERR_OR_ZERO(md->spm);
+}
+
+static int mt6763_md1_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct mt6763_md1 *md;
+	int ret;
+
+	md = devm_kzalloc_obj(dev, *md);
+	if (!md)
+		return -ENOMEM;
+	md->dev = dev;
+	mutex_init(&md->lock);
+	md->handoff = md1_link(dev, "mediatek,firmware");
+	if (IS_ERR(md->handoff))
+		return dev_err_probe(dev, PTR_ERR(md->handoff), "no firmware handoff\n");
+	md->dvfs = md1_link(dev, "mediatek,dvfsrc");
+	if (IS_ERR(md->dvfs))
+		return dev_err_probe(dev, PTR_ERR(md->dvfs), "no DVFS controller\n");
+
+	ret = md1_map(pdev, md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot map controller registers\n");
+	md->vmodem = devm_regulator_get_optional(dev, "vmodem");
+	if (IS_ERR(md->vmodem))
+		return dev_err_probe(dev, PTR_ERR(md->vmodem), "no modem supply\n");
+
+	md->clks[0].id = "cldma";
+	md->clks[1].id = "ccif1-ap";
+	md->clks[2].id = "ccif1-md";
+	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(md->clks), md->clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot get interface clocks\n");
+
+	md->resets[0].id = "ccif";
+	md->resets[1].id = "cldma-ao";
+	md->resets[2].id = "cldma-pd";
+	ret = devm_reset_control_bulk_get_exclusive(dev, ARRAY_SIZE(md->resets), md->resets);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot get interface resets\n");
+
+	if (!md1_isolated(md))
+		return dev_err_probe(dev, -EBUSY, "modem is not isolated\n");
+	ret = md1_attach(md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot attach modem domain\n");
+
+	platform_set_drvdata(pdev, md);
+	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
+	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
+	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
+	return 0;
+}
+
+static void mt6763_md1_remove(struct platform_device *pdev)
+{
+	struct mt6763_md1 *md = platform_get_drvdata(pdev);
+
+	debugfs_remove_recursive(md->debugfs);
+}
+
+static const struct of_device_id mt6763_md1_match[] = {
+	{ .compatible = "mediatek,mt6763-md1" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6763_md1_match);
+
+static struct platform_driver mt6763_md1_driver = {
+	.probe = mt6763_md1_probe,
+	.remove = mt6763_md1_remove,
+	.driver = {
+		.name = "mt6763-md1",
+		.of_match_table = mt6763_md1_match,
+	},
+};
+module_platform_driver(mt6763_md1_driver);
+
+MODULE_DESCRIPTION("MediaTek MT6763 modem controller");
+MODULE_LICENSE("GPL");

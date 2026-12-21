@@ -15,5 +15,6 @@ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
 obj-$(CONFIG_MTK_MT6763_CCCI) += mt6763-ccci.o
 obj-$(CONFIG_MTK_MT6763_CONSYS) += mt6763-consys.o
 mt6763-consys-y := mt6763-consys-core.o mt6763-consys-btif.o
+obj-$(CONFIG_MTK_MT6763_MD1) += mt6763-md1.o
 obj-$(CONFIG_MTK_MT6763_SSPM) += mtk-mt6763-sspm.o
 mtk-mt6763-sspm-y := mt6763-sspm.o mt6763-sspm-suspend.o

@@ -142,6 +142,18 @@ config MTK_MT6763_CONSYS
 
 	  If built as a module, it will be called mt6763-consys.
 
+config MTK_MT6763_MD1
+	tristate "MediaTek MT6763 modem controller"
+	depends on MTK_MT6763_CCCI && MTK_CCIF_MBOX && ARM_MT6763_DVFSRC
+	depends on PM_GENERIC_DOMAINS_OF && RESET_CONTROLLER && REGULATOR
+	select MFD_SYSCON
+	help
+	  Manage the 6293 modem power sequence and CCIF transport on
+	  MT6763. The processor remains stopped. Explicit debugfs requests
+	  can check the transport and exercise the pre-boot sequence.
+
+	  If built as a module, it will be called mt6763-md1.
+
 config MTK_MT6763_SSPM
 	bool "MediaTek MT6763 boot-firmware SSPM handoff"
 	depends on ARM64 && ARCH_MEDIATEK
