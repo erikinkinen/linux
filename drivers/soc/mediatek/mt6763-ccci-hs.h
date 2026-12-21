@@ -36,6 +36,14 @@ static inline bool ccci_boot_control(const struct ccci_query *q)
 	return !q->event && !(le32_to_cpu(q->channel) & 0xffff);
 }
 
+static inline bool ccci_hs1_valid(const struct ccci_query *query, size_t length)
+{
+	return length == CCCI_QUERY_SIZE && ccci_boot_control(query) &&
+	       le32_to_cpu(query->check) == CCCI_BOOT_CHECK &&
+	       le32_to_cpu(query->head) == CCCI_QUERY_MARK &&
+	       le32_to_cpu(query->tail) == CCCI_QUERY_MARK;
+}
+
 /* Stage both parts of the reply before advancing the state. */
 static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_layout *layout,
 			   const struct ccci_query *query, size_t length,
@@ -46,10 +54,7 @@ static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_
 	bool multi = false;
 	int bytes;
 
-	if (*state != CCCI_WAIT_HS1 || length != CCCI_QUERY_SIZE ||
-	    !ccci_boot_control(query) || le32_to_cpu(query->check) != CCCI_BOOT_CHECK ||
-	    le32_to_cpu(query->head) != CCCI_QUERY_MARK ||
-	    le32_to_cpu(query->tail) != CCCI_QUERY_MARK)
+	if (*state != CCCI_WAIT_HS1 || !ccci_hs1_valid(query, length))
 		return -EPROTO;
 
 	bytes = ccci_runtime_prepare(rt, layout, query->feature, &multi);

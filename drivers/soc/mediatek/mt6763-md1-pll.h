@@ -2,7 +2,7 @@
 #ifndef __MT6763_MD1_PLL_H
 #define __MT6763_MD1_PLL_H
 
-/* MT6763 modem preparation. No instruction here starts the processor. */
+/* MT6763 modem preparation. The boot latch is only read here. */
 #define MD1_SRC_CLK_ENA		0xf0c
 #define MD1_SRC_MASK		GENMASK(7, 0)
 #define MD1_SRC_ON		0x21
@@ -23,7 +23,7 @@ struct md1_hw {
 	void __iomem *pll;
 	void __iomem *mux;
 	void __iomem *wdt;
-	const void __iomem *boot;
+	void __iomem *boot;
 	u32 version, switch_status, wdt_before, wdt_after;
 	u32 boot_before, boot_after;
 	unsigned int stage;

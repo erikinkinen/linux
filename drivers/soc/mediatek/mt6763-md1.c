@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* MediaTek MT6763 modem controller. The boot register is read-only here. */
+/* MediaTek MT6763 modem controller. Boot requires an explicit one-shot request. */
 
 #include <linux/clk.h>
 #include <linux/completion.h>
@@ -62,6 +62,7 @@ struct mt6763_md1 {
 	struct device *dev;
 	struct device *handoff;
 	struct device *dvfs;
+	struct dev_pm_qos_request vote;
 	struct device *pd;
 	struct regulator *vmodem;
 	struct regmap *spm;
@@ -91,6 +92,10 @@ struct mt6763_md1 {
 	u32 hs_stage;
 	u32 confirmed;
 	u32 bus_stage;
+	u32 events;
+	u8 features[CCCI_FEATURE_COUNT];
+	bool released;
+	bool turn_verified;
 	unsigned int requests;
 	unsigned int frames;
 	unsigned int descriptors;
@@ -557,6 +562,7 @@ enum md1_request {
 	MD1_PROTECT,
 	MD1_BOOT_FAULT,
 	MD1_A9_TURN,
+	MD1_FIRST_BOOT,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -927,6 +933,12 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_switch_bus(md);
 	}
 
+	if (!ret && request == MD1_FIRST_BOOT) {
+		enable_irq(md->wdt_irq);
+		ret = md1_first_boot(md);
+		ret = md1_wdt_finish(md, ret);
+	}
+
 	/* Drop temporary clock requests only after both power acks clear. */
 	suspend = pm_runtime_put_sync_suspend(md->pd);
 	if (suspend < 0 || !md1_powered_off(md)) {
@@ -992,7 +1004,6 @@ static int md1_rail_cycle(struct mt6763_md1 *md, enum md1_request request)
 
 static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 {
-	struct dev_pm_qos_request vote = {};
 	int ret;
 
 	if (!md1_idle(md) || !md1_gated(md))
@@ -1034,7 +1045,9 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		return ret;
 	}
 
-	if (request == MD1_A9_TURN) {
+	if (request == MD1_FIRST_BOOT && (!md->turn_verified || md->layout.consumed))
+		return -EACCES;
+	if (request == MD1_A9_TURN || request == MD1_FIRST_BOOT) {
 		ret = mt6763_ccci_confirm_a9(md->handoff, &md->policy, &md->confirmed);
 		if (ret == -EUCLEAN || !md1_idle(md) || !md1_gated(md)) {
 			md->fault = true;
@@ -1051,7 +1064,7 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	ret = md1_open(md);
 	if (ret)
 		goto close;
-	ret = dev_pm_qos_add_request(md->dvfs, &vote, DEV_PM_QOS_MIN_FREQUENCY,
+	ret = dev_pm_qos_add_request(md->dvfs, &md->vote, DEV_PM_QOS_MIN_FREQUENCY,
 				     MD1_DRAM_MIN_KHZ);
 	if (ret < 0)
 		goto close;
@@ -1074,7 +1087,17 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		goto disable;
 	}
 
-	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
+	if (request == MD1_FIRST_BOOT) {
+		ret = md1_first_memory(md);
+		if (!ret)
+			ret = md1_rail_cycle(md, request);
+		if (md->released && !md1_idle(md)) {
+			md1_contain(md);
+			return -EHOSTDOWN;
+		}
+		if (md->released && reset_control_bulk_reset(ARRAY_SIZE(md->resets), md->resets))
+			md->fault = true;
+	} else if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
 	    request == MD1_PACKETS || request == MD1_RX_START) {
 		ret = md1_check_queues(md, request);
 	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT ||
@@ -1102,9 +1125,15 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 disable:
 	clk_bulk_disable_unprepare(ARRAY_SIZE(md->clks), md->clks);
 drop:
-	dev_pm_qos_remove_request(&vote);
+	dev_pm_qos_remove_request(&md->vote);
 close:
 	md1_close(md);
+	if (md->released) {
+		int late = md1_first_result(md);
+
+		if (!ret)
+			ret = late;
+	}
 	if (md->policy.attempted && mt6763_ccci_ap_policy(md->handoff, &md->policy, false))
 		md->fault = true;
 	if (!md1_idle(md) || !md1_gated(md))
@@ -1118,7 +1147,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_A9_TURN)
+	if (value < MD1_LOOPBACK || value > MD1_FIRST_BOOT)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1143,6 +1172,9 @@ static int md1_request_set(void *data, u64 value)
 		md->runtime_bytes = 0;
 		md->hs_stage = 0;
 		md->confirmed = 0;
+		md->events = 0;
+		md->released = false;
+		memset(md->features, 0, sizeof(md->features));
 		md->bus_stage = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
@@ -1150,6 +1182,7 @@ static int md1_request_set(void *data, u64 value)
 		md->hw.wdt_after = 0;
 		md->hw.boot_after = 0;
 		md->result = md1_run(md, value);
+		md->turn_verified = value == MD1_A9_TURN && !md->result && md->bus_stage == 3;
 		ret = md->result;
 	}
 	mutex_unlock(&md->lock);
@@ -1170,6 +1203,10 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
+	seq_printf(s, "consumed=%u released=%u events=%#x\n",
+		   md->layout.consumed, md->released, md->events);
+	if (md->released && !md->result && md->hs_stage == CCCI_WAIT_HS2)
+		seq_printf(s, "features=%*phN\n", CCCI_FEATURE_COUNT, md->features);
 	seq_printf(s, "hs_stage=%u\n", md->hs_stage);
 	seq_printf(s, "wdt_irqs=%d injected=%u\n", atomic_read(&md->wdt_count),
 		   md->wdt_injected);
@@ -1427,6 +1464,7 @@ static struct platform_driver mt6763_md1_driver = {
 	.remove = mt6763_md1_remove,
 	.driver = {
 		.name = "mt6763-md1",
+		.suppress_bind_attrs = true,
 		.of_match_table = mt6763_md1_match,
 	},
 };

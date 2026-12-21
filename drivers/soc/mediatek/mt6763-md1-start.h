@@ -68,4 +68,153 @@ static int md1_switch_bus(struct mt6763_md1 *md)
 	return 0;
 }
 
+/*
+ * The modem debug area initially contains the LK directory. Give it
+ * up only after committing the validated handoff to private AP storage.
+ * Preserve CCB control, audio and everything beyond the exception rings.
+ */
+static int md1_first_memory(struct mt6763_md1 *md)
+{
+	struct ccci_ring data[CCCI_RING_COUNT], fault[CCCI_RING_COUNT];
+	void __iomem *base;
+	int ret;
+
+	if (md->layout.shared_size != SZ_1M || md->layout.lk_size > MD1_HS_RUNTIME ||
+	    md->layout.shared_md_addr != 0x40000000 || md->layout.ccb_md_addr != 0x4e000000)
+		return -EINVAL;
+	base = ioremap_wc(md->layout.shared, CCCI_FAULT_END);
+	if (!base)
+		return -ENOMEM;
+
+	ret = ccci_rings_map(data, false, base + CCCI_DATA_OFFSET,
+			     CCCI_FAULT_OFFSET - CCCI_DATA_OFFSET);
+	if (!ret)
+		ret = ccci_rings_map(fault, true, base + CCCI_FAULT_OFFSET,
+				     CCCI_FAULT_END - CCCI_FAULT_OFFSET);
+	if (ret)
+		goto out;
+
+	ret = mt6763_ccci_consume(md->handoff, &md->layout);
+	if (ret)
+		goto out;
+
+	memset_io(base, 0, 96 * SZ_1K);
+	memset_io(base + 100 * SZ_1K, 0, SZ_8K);
+	for (int i = 0; i < CCCI_RING_COUNT; i++) {
+		ccci_ring_init(&data[i]);
+		ccci_ring_init(&fault[i]);
+	}
+	for (int i = 0; i < CCCI_SRAM_SIZE; i += sizeof(u32)) {
+		writel(0, md->sram + i);
+		writel(0, md->peer + 0x100 + i);
+	}
+	/* Flush ring and SRAM initialization before testing the apertures. */
+	mb();
+	for (int i = 0; i < CCCI_SRAM_SIZE; i += sizeof(u32)) {
+		if (readl(md->sram + i) || readl(md->peer + 0x100 + i)) {
+			ret = -EIO;
+			goto out;
+		}
+	}
+out:
+	iounmap(base);
+	return ret;
+}
+
+/* Mailbox callbacks count both IRQ banks, including ACKed notifications. */
+static u32 md1_first_events(struct mt6763_md1 *md)
+{
+	u32 events = 0;
+
+	for (int i = 0; i < ARRAY_SIZE(md->channels); i++)
+		if (atomic_read(&md->channels[i].count))
+			events |= BIT(i);
+
+	return events;
+}
+
+static int md1_first_result(struct mt6763_md1 *md)
+{
+	md->events = md1_first_events(md);
+	if (atomic_read(&md->wdt_count))
+		return -EIO;
+	if (md->events & GENMASK(23, 16))
+		return -ECONNABORTED;
+	if (md->events != BIT(MD1_HS_SRAM_CH) ||
+	    atomic_read(&md->channels[MD1_HS_SRAM_CH].count) != 1)
+		return -EPROTO;
+
+	return 0;
+}
+
+/* Observe a single firmware query. No AP doorbell or DMA queue is started. */
+static int md1_first_boot(struct mt6763_md1 *md)
+{
+	struct ccci_query query;
+	u32 events;
+	int ret;
+
+	if (md->released)
+		return -EALREADY;
+	ret = md1_a9_ready(md);
+	if (ret)
+		return ret;
+	if (!md->layout.consumed || !md1_ccif_idle(md) || !md1_dma_idle(md) ||
+	    md1_first_events(md) || atomic_read(&md->wdt_count))
+		return -EBUSY;
+
+	writel(1, md->hw.boot);
+	md->released = true;
+	md->hw.boot_after = readl(md->hw.boot);
+	if (md->hw.boot_after != 1)
+		return -EIO;
+	ret = md1_switch_bus(md);
+	if (ret)
+		return ret;
+
+	ret = read_poll_timeout(md1_first_events, events, events || atomic_read(&md->wdt_count),
+				200, 4000000, false, md);
+	md->events = events;
+	if (ret)
+		return ret;
+	ret = md1_first_result(md);
+	if (ret)
+		return ret;
+
+	for (int i = 0; i < sizeof(query); i += sizeof(u32))
+		put_unaligned_le32(readl(md->sram + i), (u8 *)&query + i);
+
+	if (!ccci_hs1_valid(&query, sizeof(query)))
+		return -EBADMSG;
+	ret = md1_first_result(md);
+	if (ret)
+		return ret;
+	memcpy(md->features, query.feature, sizeof(md->features));
+	md->hs_stage = CCCI_WAIT_HS2;
+
+	return 0;
+}
+
+/*
+ * Runtime suspend can succeed while genpd fails to power off. Isolate
+ * the master independently using only always-on infrastructure registers.
+ * Keep resources pinned on any uncertain shutdown until a board reset.
+ */
+static void md1_contain(struct mt6763_md1 *md)
+{
+	struct regmap *infra = md->hw.infra;
+	u32 value;
+	int ret;
+
+	md->fault = true;
+	__module_get(THIS_MODULE);
+	ret = regmap_write(infra, MD1_BUS_SET, MD1_OUTBOUND);
+	if (!ret)
+		ret = regmap_read_poll_timeout(infra, MD1_BUS_ACK, value,
+					       value & MD1_OUTBOUND, 10, 20000);
+	regmap_clear_bits(infra, MD1_AP_DUMMY, BIT(0));
+	dev_err(md->dev, "MD1 shutdown failed, outbound isolation error %d, reset required\n",
+		ret);
+}
+
 #endif
