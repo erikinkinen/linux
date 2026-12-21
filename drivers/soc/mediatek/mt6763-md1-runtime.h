@@ -73,8 +73,21 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 	}
 	/* The filesystem port has a four-byte operation ID after CCCI. */
 	if (queue == 4 && md->rx_channel == 14 && len >= 20 && len <= 3476 &&
-	    le32_to_cpu(pkt.event) == len)
+	    le32_to_cpu(pkt.event) == len) {
 		md->fs_op = readl(rx->data + 24);
+		/* GETDISKINFO has two length-prefixed arguments. Skip both values. */
+		if (md->fs_op == 0x100e && len == 44) {
+			md->fs_channel = le32_to_cpu(pkt.channel);
+			md->fs_data = le32_to_cpu(pkt.data);
+			md->fs_slot = le32_to_cpu(pkt.check);
+			md->fs_args = readl(rx->data + 28);
+			if (md->fs_args == 2 && !(md->fs_data & BIT(31))) {
+				md->fs_first = readl(rx->data + 32);
+				if (md->fs_first > 4 && md->fs_first <= 8)
+					md->fs_second = readl(rx->data + 44);
+			}
+		}
+	}
 	if (queue || md->rx_channel)
 		return -EOPNOTSUPP;
 	if (used != CCCI_HEADER_SIZE + 16 || ccci_hs2(&state, &pkt, len))

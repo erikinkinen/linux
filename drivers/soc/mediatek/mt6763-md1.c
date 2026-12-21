@@ -103,6 +103,7 @@ struct mt6763_md1 {
 	struct md1_rail baseline;
 	u32 rpc_replies, rpc_seq;
 	u32 fs_op;
+	u32 fs_data, fs_channel, fs_slot, fs_args, fs_first, fs_second;
 	bool board_rpc;
 	u8 features[CCCI_FEATURE_COUNT];
 	bool released;
@@ -1317,6 +1318,12 @@ static int md1_request_set(void *data, u64 value)
 		md->rpc_replies = 0;
 		md->rpc_seq = 0;
 		md->fs_op = 0;
+		md->fs_data = 0;
+		md->fs_channel = 0;
+		md->fs_slot = 0;
+		md->fs_args = 0;
+		md->fs_first = 0;
+		md->fs_second = 0;
 		md->rpc_op = 0;
 		md->rpc_args = 0;
 		md->rpc_length = 0;
@@ -1360,6 +1367,10 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "shutdown_selector=%#x\n", md->shutdown_selector);
 	if (md->fs_op)
 		seq_printf(s, "fs_op=%#x\n", md->fs_op);
+	if (md->fs_channel)
+		seq_printf(s, "fs_data=%#x fs_channel=%#x fs_slot=%u fs_args=%u fs_lengths=%u,%u\n",
+			   md->fs_data, md->fs_channel, md->fs_slot, md->fs_args,
+			   md->fs_first, md->fs_second);
 	if (md->board_rpc)
 		seq_printf(s, "rpc_replies=%u rpc_seq=%u\n", md->rpc_replies, md->rpc_seq);
 	if (md->rpc_op)
