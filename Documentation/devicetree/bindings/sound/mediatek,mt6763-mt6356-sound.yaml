@@ -21,8 +21,8 @@ properties:
   audio-routing:
     description:
       Audio connections between the board and codec. Board endpoints
-      are Headphones and Internal Mic. Codec endpoints are HPL, HPR
-      and AIN0.
+      are Headphones, Internal Mic and Headset Mic. Codec endpoints
+      are HPL, HPR, AIN0 and AIN1.
 
   mediatek,platform:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -48,5 +48,6 @@ examples:
         mediatek,audio-codec = <&mt6356_codec>;
         audio-routing = "Headphones", "HPL",
                         "Headphones", "HPR",
-                        "AIN0", "Internal Mic";
+                        "AIN0", "Internal Mic",
+                        "AIN1", "Headset Mic";
     };
