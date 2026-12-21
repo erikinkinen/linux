@@ -144,13 +144,15 @@ config MTK_MT6763_CONSYS
 
 config MTK_MT6763_MD1
 	tristate "MediaTek MT6763 modem controller"
+	depends on UNIX
 	depends on MTK_MT6763_CCCI && MTK_CCIF_MBOX && ARM_MT6763_DVFSRC
 	depends on PM_GENERIC_DOMAINS_OF && RESET_CONTROLLER && REGULATOR
 	select MFD_SYSCON
 	help
 	  Manage the 6293 modem power sequence and CCIF transport on
-	  MT6763. The processor remains stopped. Explicit debugfs requests
-	  can check the transport and exercise the pre-boot sequence.
+	  MT6763. MD1 stays off at probe. Privileged diagnostics can test
+	  isolated preparation and start the LK-loaded firmware with a
+	  native service connected over a local sequenced packet socket.
 
 	  If built as a module, it will be called mt6763-md1.
 

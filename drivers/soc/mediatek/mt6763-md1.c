@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* MediaTek MT6763 modem controller. Boot requires an explicit one-shot request. */
+/* MediaTek MT6763 modem controller. Each boot requires a fresh request. */
 
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/file.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/net.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -70,6 +72,13 @@ enum md1_state {
 };
 
 struct mt6763_md1 {
+	struct md1_session *session;
+	bool restartable;
+	bool restart;
+	u32 fs_replies;
+	u32 drains;
+	u32 received;
+	u32 ready_ms;
 	enum md1_state state;
 	u32 history;
 	u32 cancel_stage;
@@ -799,6 +808,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 #include "mt6763-md1-start.h"
 #include "mt6763-md1-live-rx.h"
 #include "mt6763-md1-runtime.h"
+#include "mt6763-md1-session.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
 {
@@ -1081,7 +1091,7 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_live_rx_start(md);
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
-		if (!ret && md->hs_stage == CCCI_HS_DONE)
+		if (!ret && !md->session && md->hs_stage == CCCI_HS_DONE)
 			md1_transition(md, MD1_STATE_READY);
 		ret = md1_wdt_finish(md, ret);
 	}
@@ -1198,7 +1208,8 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		return ret;
 	}
 
-	if (md1_live_request(request) && (!md->turn_verified || md->layout.consumed))
+	if (md1_live_request(request) &&
+	    (!md->turn_verified || md->layout.consumed != md->restart))
 		return -EACCES;
 	if (request == MD1_A9_TURN || md1_live_request(request)) {
 		ret = mt6763_ccci_confirm_a9(md->handoff, &md->policy, &md->confirmed);
@@ -1313,12 +1324,18 @@ close:
 		md->fault = true;
 	if (!md1_idle(md) || !md1_gated(md))
 		md->fault = true;
-	if (md->released && !md->fault)
+	if (md->released && !md->fault) {
 		md->baseline = md->rail[MD1_BEFORE];
+		/* Only a fully dismantled native session can reuse the loaded image. */
+		md->restartable = md->session && !md->live_rx && !md->rx_enabled &&
+				  !md->rx_programmed && !md->quarantine &&
+				  md->confirmed == MD1_A9_LOCKS && md->bus_stage == 3;
+	}
 	return md->fault ? -EUCLEAN : ret;
 }
 
-static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel)
+static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
+			   struct md1_session *session)
 {
 	struct mt6763_md1 *md = data;
 	unsigned int flags;
@@ -1335,6 +1352,12 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel)
 		ret = -EHOSTDOWN;
 	} else {
 		md->history = 0;
+		md->session = session;
+		md->restart = session && md->restartable;
+		md->fs_replies = 0;
+		md->drains = 0;
+		md->received = 0;
+		md->ready_ms = 0;
 		md->cancel_stage = cancel;
 		md->requests++;
 		md->samples = 0;
@@ -1389,6 +1412,7 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel)
 			md1_transition(md, MD1_STATE_STOPPING);
 		}
 		md1_transition(md, md->fault ? MD1_STATE_FAILED : MD1_STATE_OFF);
+		md->session = NULL;
 		md->turn_verified = value == MD1_A9_TURN && !md->result && md->bus_stage == 3;
 		ret = md->result;
 	}
@@ -1399,7 +1423,7 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel)
 
 static int md1_request_set(void *data, u64 value)
 {
-	return md1_run_request(data, value, 0, 0);
+	return md1_run_request(data, value, 0, 0, NULL);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_request_fops, NULL, md1_request_set, "%llu\n");
 
@@ -1409,7 +1433,7 @@ static int md1_cancel_set(void *data, u64 stage)
 	if (!stage || stage > 3)
 		return -EINVAL;
 
-	return md1_run_request(data, MD1_RAIL, 0, stage);
+	return md1_run_request(data, MD1_RAIL, 0, stage, NULL);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_cancel_fops, NULL, md1_cancel_set, "%llu\n");
 
@@ -1419,9 +1443,43 @@ static int md1_disk_boot_set(void *data, u64 blocks)
 	if (!blocks || blocks > MD1_DISK_MAX_BLOCKS)
 		return -EINVAL;
 
-	return md1_run_request(data, MD1_BOARD_RPC, blocks, 0);
+	return md1_run_request(data, MD1_BOARD_RPC, blocks, 0, NULL);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_disk_boot_fops, NULL, md1_disk_boot_set, "%llu\n");
+
+/* Hold the connected local endpoint only for this synchronous power cycle. */
+static int md1_session_set(void *data, u64 fd)
+{
+	struct md1_session *session;
+	struct sockaddr_storage peer;
+	struct socket *sock;
+	int ret;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	if (fd > INT_MAX)
+		return -EBADF;
+	sock = sockfd_lookup(fd, &ret);
+	if (!sock)
+		return ret;
+	ret = -EPROTOTYPE;
+	if (sock->type != SOCK_SEQPACKET || sock->ops->family != AF_UNIX ||
+	    kernel_getpeername(sock, (struct sockaddr *)&peer) < 0)
+		goto out;
+
+	session = kzalloc_obj(*session);
+	if (!session) {
+		ret = -ENOMEM;
+		goto out;
+	}
+	session->socket = sock;
+	ret = md1_run_request(data, MD1_BOARD_RPC, 0, 0, session);
+	kfree_sensitive(session);
+out:
+	sockfd_put(sock);
+	return ret;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_session_fops, NULL, md1_session_set, "%llu\n");
 
 static int md1_status_show(struct seq_file *s, void *unused)
 {
@@ -1434,6 +1492,9 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "state=%u history=%#x cancel=%u\n",
 		   md->state, md->history, md->cancel_stage);
+	seq_printf(s, "restart=%u restartable=%u received=%u fs_replies=%u ready_ms=%u\n",
+		   md->restart, md->restartable, md->received, md->fs_replies, md->ready_ms);
+	seq_printf(s, "fragment_drains=%u\n", md->drains);
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
@@ -1698,6 +1759,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
+	debugfs_create_file("session", 0200, md->debugfs, md, &md1_session_fops);
 	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
 	return 0;

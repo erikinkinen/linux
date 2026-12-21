@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef __MT6763_MD1_SESSION_H
+#define __MT6763_MD1_SESSION_H
+
+/* 16 bytes CCCI, a filesystem operation and up to 3456 payload bytes. */
+#define MD1_FS_MAX	3476
+#define MD1_FS_SLOTS	5
+#define MD1_RPC_MAX	2048
+#define MD1_SESSION_LIMIT	16384
+
+struct md1_session {
+	struct socket *socket;
+	unsigned long deadline;
+	unsigned long ready;
+	u32 serial;
+	u16 tx_seq[69];
+	u16 rx_seq[69];
+	__le32 token;
+	__le32 frame[MD1_FS_MAX / 4];
+};
+
+/* Never wait for a client or a ring indefinitely with the modem powered. */
+static int md1_session_check(struct mt6763_md1 *md)
+{
+	int ret = md1_runtime_events(md);
+
+	if (ret)
+		return ret;
+	if (signal_pending(current))
+		return -EINTR;
+	if (time_after_eq(jiffies, md->session->deadline))
+		return -ETIMEDOUT;
+	return 0;
+}
+
+static int md1_session_publish(struct mt6763_md1 *md, struct ccci_ring *ring, u32 q,
+			       __le32 *frame, u32 bytes)
+{
+	struct md1_session *s = md->session;
+	u32 channel = le32_to_cpu(frame[2]) & 0xffff;
+	int ret;
+
+	if (channel >= ARRAY_SIZE(s->tx_seq))
+		return -EPROTO;
+	/* FS and RPC tasks become preemptible after HS2. */
+	if (md->hs_stage == CCCI_HS_DONE && (channel == 15 || channel == 33))
+		frame[2] &= cpu_to_le32(~BIT(31));
+
+	do {
+		ret = md1_session_check(md);
+		if (ret)
+			return ret;
+		ret = ccci_fifo_push(&ring->tx, (const u8 *)frame, bytes);
+		if (ret == -ENOSPC)
+			usleep_range(100, 200);
+	} while (ret == -ENOSPC);
+	if (ret)
+		return ret;
+
+	/* Retry only the doorbell. The producer index is already visible. */
+	do {
+		ret = md1_session_check(md);
+		if (ret)
+			return ret;
+		ret = mbox_send_message_sync(md->channels[q].chan, NULL);
+		if (ret == -EBUSY)
+			usleep_range(100, 200);
+	} while (ret == -EBUSY);
+	if (!ret)
+		s->tx_seq[channel] = (s->tx_seq[channel] + 1) & 0x7fff;
+	return ret;
+}
+
+/*
+ * Native service datagrams carry a little-endian transaction number.
+ * The request includes the validated CCCI frame. Replies contain the
+ * number, a disposition and the operation with its result arguments.
+ * The kernel owns channels, sequence, slot, framing and ring indices.
+ */
+static int md1_send_request(struct mt6763_md1 *md, int bytes)
+{
+	struct md1_session *s = md->session;
+	struct msghdr msg = { .msg_flags = MSG_DONTWAIT | MSG_NOSIGNAL };
+	struct kvec vec[] = {
+		{ .iov_base = &s->token, .iov_len = sizeof(s->token) },
+		{ .iov_base = s->frame, .iov_len = bytes },
+	};
+	int ret;
+
+	s->token = cpu_to_le32(++s->serial);
+	bytes += sizeof(s->token);
+	ret = kernel_sendmsg(s->socket, &msg, vec, ARRAY_SIZE(vec), bytes);
+	if (ret < 0)
+		return ret;
+	return ret == bytes ? 0 : -EIO;
+}
+
+static int md1_get_response(struct mt6763_md1 *md)
+{
+	struct md1_session *s = md->session;
+	int ret;
+
+	for (;;) {
+		struct msghdr msg = {};
+		struct kvec vec = {
+			.iov_base = s->frame + 2,
+			.iov_len = sizeof(s->frame) - 8,
+		};
+
+		ret = md1_session_check(md);
+		if (ret)
+			return ret;
+		ret = kernel_recvmsg(s->socket, &msg, &vec, 1, vec.iov_len, MSG_DONTWAIT);
+		if (ret != -EAGAIN) {
+			if (ret <= 0)
+				return ret ?: -EPIPE;
+			if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
+				return -EMSGSIZE;
+			if (ret < 8 || s->frame[2] != s->token)
+				return -EPROTO;
+			return ret;
+		}
+		usleep_range(100, 200);
+	}
+}
+
+/*
+ * The peer owns the consumer cursor. A continuation has no separate
+ * request to pace it. Wait for the previous fragment to leave the ring
+ * before reusing the slot. Never use a peer cursor as an address here.
+ */
+static int md1_fragment_drain(struct mt6763_md1 *md, const struct ccci_fifo *tx)
+{
+	u32 end = readl(tx->ctrl + 4);
+	int ret;
+
+	if (end >= tx->size || !IS_ALIGNED(end, 8))
+		return -EPROTO;
+	while (readl(tx->ctrl) != end) {
+		ret = md1_session_check(md);
+		if (ret)
+			return ret;
+		usleep_range(100, 200);
+	}
+	/* Observe consumption before rechecking the AP producer index. */
+	rmb();
+	if (readl(tx->ctrl + 4) != end)
+		return -EPROTO;
+	md->drains++;
+	return 0;
+}
+
+static int md1_filesystem(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
+{
+	struct md1_session *s = md->session;
+	__le32 *buf = s->frame;
+	u32 op, slot, fragment;
+	int ret;
+
+	if (bytes < 20 || bytes != le32_to_cpu(buf[1]))
+		return -EPROTO;
+	fragment = le32_to_cpu(buf[0]);
+	slot = le32_to_cpu(buf[3]);
+	op = le32_to_cpu(buf[4]);
+	md->fs_op = op;
+	if ((fragment & ~BIT(31)) || slot >= MD1_FS_SLOTS || op < 0x1001 || op > 0x1025)
+		return -EPROTO;
+	ret = md1_send_request(md, bytes);
+	if (ret)
+		return ret;
+
+	for (int i = 0; i < 32; i++) {
+		u32 mode;
+
+		ret = md1_get_response(md);
+		if (ret < 0)
+			return ret;
+		mode = le32_to_cpu(buf[3]);
+		if (mode == 3 && ret == 8)
+			return -EOPNOTSUPP;
+		if (fragment)
+			return mode == 1 && ret == 8 ? 0 : -EPROTO;
+		if ((mode != 0 && mode != 2) || ret < 16 || ret % 4 ||
+		    le32_to_cpu(buf[4]) != (op | 0xffff0000))
+			return -EPROTO;
+
+		buf[0] = cpu_to_le32(mode ? BIT(31) : 0);
+		buf[1] = cpu_to_le32(ret + 8);
+		buf[2] = cpu_to_le32(BIT(31) | (s->tx_seq[15] << 16) | 15);
+		buf[3] = cpu_to_le32(slot);
+		ret = md1_session_publish(md, ring, 4, buf, ret + 8);
+		if (ret)
+			return ret;
+		md->fs_replies++;
+		if (!mode)
+			return 0;
+		ret = md1_fragment_drain(md, &ring->tx);
+		if (ret)
+			return ret;
+	}
+	return -ELOOP;
+}
+
+static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u32 q, int bytes)
+{
+	struct md1_session *s = md->session;
+	__le32 *buf = s->frame;
+	u32 channel = le32_to_cpu(buf[2]);
+	u32 seq = (channel >> 16) & 0x7fff;
+	u32 rx = channel & 0xffff;
+	int ret;
+
+	md->rx_queue = q;
+	md->rx_channel = rx;
+	md->rx_length = bytes;
+	if (rx >= ARRAY_SIZE(s->rx_seq))
+		return -EOPNOTSUPP;
+	if ((channel & BIT(31)) && s->rx_seq[rx] && seq != ((s->rx_seq[rx] + 1) & 0x7fff))
+		return -EPROTO;
+	s->rx_seq[rx] = seq;
+	if (q == 4 && rx == 14)
+		return md1_filesystem(md, ring, bytes);
+	if (q == 1 && rx == 32 && bytes >= 28 && bytes <= MD1_RPC_MAX) {
+		__le32 out[MD1_RPC_EINT_REPLY / sizeof(__le32)];
+
+		md->rpc_op = le32_to_cpu(buf[4]);
+		md->rpc_args = le32_to_cpu(buf[5]);
+		md->rpc_length = le32_to_cpu(buf[6]);
+		md->rpc_slot = le32_to_cpu(buf[3]);
+		md->rpc_seq = seq;
+		ret = md1_rpc_eint(buf, bytes, s->tx_seq[33], out);
+		if (ret < 0)
+			return ret;
+		ret = md1_session_publish(md, ring, 1, out, ret);
+		if (!ret)
+			md->rpc_replies++;
+		return ret;
+	}
+	if (!q && rx == 2) {
+		if (bytes != CCCI_HEADER_SIZE || le32_to_cpu(buf[0]) != U32_MAX)
+			return -EPROTO;
+		/* No response for the stock system indications. */
+		switch (le32_to_cpu(buf[1])) {
+		case 0x102: /* TX power */
+		case 0x103: /* RF temperature */
+		case 0x104: /* 3G RF temperature */
+		case 0x107: /* SIM type */
+		case 0x1000: /* deprecated watchdog monitor */
+			return 0;
+		default:
+			return -EOPNOTSUPP;
+		}
+	}
+	if (!q && !rx) {
+		enum ccci_handshake state = md->hs_stage;
+		struct ccci_query control = {};
+
+		if (bytes != CCCI_HEADER_SIZE)
+			return -EPROTO;
+		/* Never mistake an early crash or version error for HS2. */
+		switch (le32_to_cpu(buf[1])) {
+		case 4: /* MD_EX */
+		case 5: /* CCCI_DRV_VER_ERROR */
+		case 6: /* MD_EX_REC_OK */
+		case 8: /* MD_EX_PASS */
+			return -ECONNABORTED;
+		}
+		memcpy(&control, buf, CCCI_HEADER_SIZE);
+		ret = ccci_hs2(&state, &control, bytes);
+		if (ret)
+			return ret;
+		md->hs_stage = state;
+		md->frames++;
+		md1_transition(md, MD1_STATE_READY);
+		s->ready = jiffies;
+		s->deadline = jiffies + msecs_to_jiffies(15000);
+		return 0;
+	}
+	return -EOPNOTSUPP;
+}
+
+static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
+{
+	struct md1_session *s = md->session;
+	int ret;
+
+	if (!of_machine_is_compatible("volla,yggdrasil") || !md->released || !md->rx_enabled ||
+	    md->hs_stage != CCCI_WAIT_HS2 || !md->board_rpc || md->disk_blocks)
+		return -EACCES;
+	memset(s->rx_seq, 0xff, sizeof(s->rx_seq));
+	/* SRAM HS1 already consumed the first control sequence. */
+	s->rx_seq[0] = 0;
+	s->deadline = jiffies + msecs_to_jiffies(20000);
+	for (;;) {
+		bool work = false;
+
+		ret = md1_session_check(md);
+		if (ret == -ETIMEDOUT && md->hs_stage == CCCI_HS_DONE) {
+			md->ready_ms = jiffies_to_msecs(jiffies - s->ready);
+			return 0;
+		}
+		if (ret)
+			return ret;
+		for (int q = 0; q < CCCI_RING_COUNT; q++) {
+			if (!(md->events & BIT(q)))
+				continue;
+			ret = ccci_fifo_pop(&rings[q].rx, (u8 *)s->frame, sizeof(s->frame));
+			if (ret == -EAGAIN)
+				continue;
+			if (ret < 0)
+				return ret;
+			if (++md->received > MD1_SESSION_LIMIT)
+				return -ELOOP;
+			work = true;
+			ret = md1_native_dispatch(md, &rings[q], q, ret);
+			if (ret)
+				return ret;
+		}
+		if (!work)
+			usleep_range(100, 200);
+	}
+}
+
+#endif

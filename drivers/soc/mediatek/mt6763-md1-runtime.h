@@ -114,9 +114,11 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 		return -EIO;
 	if (md->events & GENMASK(23, 16))
 		return -ECONNABORTED;
-	if (md->frames && (md->events != expected ||
-			   atomic_read(&md->channels[MD1_HS_CONTROL_CH].count) != 1))
-		return -EPROTO;
+	if (!md->session && md->frames) {
+		if (md->events != expected ||
+		    atomic_read(&md->channels[MD1_HS_CONTROL_CH].count) != 1)
+			return -EPROTO;
+	}
 	if (atomic_read(&md->channels[MD1_HS_SRAM_CH].count) != 1 ||
 	    (md->events & GENMASK(14, 8)))
 		return -EPROTO;
@@ -272,6 +274,8 @@ static int md1_service_boot(struct mt6763_md1 *md, struct ccci_ring *rings)
 	return -ETIMEDOUT;
 }
 
+static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings);
+
 static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 				struct ccci_runtime *rt)
 {
@@ -330,6 +334,8 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	ret = md1_runtime_events(md);
 	if (ret)
 		return ret;
+	if (md->session)
+		return md1_native_loop(md, data);
 	events = md->events & GENMASK(7, 0);
 	if (!is_power_of_2(events))
 		return -EPROTO;

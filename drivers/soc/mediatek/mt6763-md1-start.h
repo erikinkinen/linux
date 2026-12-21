@@ -94,9 +94,19 @@ static int md1_first_memory(struct mt6763_md1 *md)
 	if (ret)
 		goto out;
 
-	ret = mt6763_ccci_consume(md->handoff, &md->layout);
-	if (ret)
-		goto out;
+	if (md->restart) {
+		/* The original directory is gone. Never parse shared bytes again. */
+		if (!md->layout.consumed || !md->layout.ap_protected ||
+		    !md->layout.emi_checked || md->layout.emi_invalid ||
+		    md->layout.emi_grants || md->layout.emi_overlaps) {
+			ret = -EACCES;
+			goto out;
+		}
+	} else {
+		ret = mt6763_ccci_consume(md->handoff, &md->layout);
+		if (ret)
+			goto out;
+	}
 
 	memset_io(base, 0, 96 * SZ_1K);
 	memset_io(base + 100 * SZ_1K, 0, SZ_8K);
