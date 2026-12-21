@@ -40,6 +40,7 @@
 #define MT6356_AUDENC_ANA_CON0		0x1606
 #define MT6356_AUDENC_ANA_CON3		0x160c
 #define MT6356_AUDENC_ANA_CON9		0x1618
+#define MT6356_AUDENC_ANA_CON10		0x161a
 #define MT6356_AUDDEC_ANA_CON0		0x1646
 #define MT6356_AUDDEC_ANA_CON1		0x1648
 #define MT6356_AUDDEC_ANA_CON2		0x164a
@@ -140,57 +141,57 @@ static int mt6356_power_event(struct snd_soc_dapm_widget *w,
 	return mt6356_apply(priv, mt6356_power_off, ARRAY_SIZE(mt6356_power_off), false);
 }
 
-static const struct mt6356_step mt6356_adc_on[] = {
-	{ MT6356_GPIO_MODE3, 0x0fff, MT6356_MTKAIF_GPIO },
-	/* Start the 13 MHz ADC clock and enable the LDO before remote sense. */
-	{ MT6356_AUDDEC_ANA_CON13, BIT(5), BIT(5) },
-	{ MT6356_AUDENC_ANA_CON3, 0xffff, 0 },
-	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
-	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, MT6356_MIC_LDO },
-	/* 1.9 V MICBIAS0 and AC-coupled AIN0 via the left PGA. */
-	{ MT6356_AUDENC_ANA_CON9, 0xffff, 0x0021 },
-	{ MT6356_AUDENC_ANA_CON0, 0xf0ff, 0x0041 },
-	{ MT6356_AUDENC_ANA_CON0, 0xf000, 0x5000 },
-	/* MTKAIF protocol 1. Leave the downlink clock and FIFO as they are. */
-	{ MT6356_AUDIO_TOP_CON0, 0xdfbf, 0x8000 },
-	{ MT6356_AFE_TOP_CON0, 0xffff, 0 },
-	{ MT6356_AFE_UL_DL_CON0, BIT(0), BIT(0) },
-	{ MT6356_AFE_ADDA_MTKAIF_CFG0, 0xffff, 0 },
-	{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3100 },
-	{ MT6356_AFE_UL_SRC_CON0_H, 0xffff, 0 },
-	{ MT6356_AFE_UL_SRC_CON0_L, 0xffff, 1 },
-};
-
-static const struct mt6356_step mt6356_adc_off[] = {
-	{ MT6356_AFE_UL_SRC_CON0_L, BIT(0), 0 },
-	{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3000 },
-	{ MT6356_AUDIO_TOP_CON0, BIT(5), BIT(5) },
-	{ MT6356_AUDENC_ANA_CON0, 0xf000, 0 },
-	{ MT6356_AUDENC_ANA_CON0, 0x00ff, 0 },
-	{ MT6356_AUDENC_ANA_CON9, 0xffff, 0 },
-	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
-	{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0 },
-	{ MT6356_AUDDEC_ANA_CON13, BIT(5), 0 },
-	/* The audio data pins double as boot straps. Return them to inputs. */
-	{ MT6356_GPIO_DIR0, 0xf000, 0 },
-	{ MT6356_GPIO_MODE3, 0x0fff, 0 },
-};
-
-static int mt6356_adc_event(struct snd_soc_dapm_widget *w,
+static int mt6356_mic_event(struct snd_soc_dapm_widget *w,
 			    struct snd_kcontrol *kcontrol, int event)
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	bool headset = w->shift;
+	u16 bias = headset ? MT6356_AUDENC_ANA_CON10 : MT6356_AUDENC_ANA_CON9;
+	const struct mt6356_step adc_on[] = {
+		{ MT6356_GPIO_MODE3, 0x0fff, MT6356_MTKAIF_GPIO },
+		/* Start the 13 MHz ADC clock and enable the LDO before remote sense. */
+		{ MT6356_AUDDEC_ANA_CON13, BIT(5), BIT(5) },
+		{ MT6356_AUDENC_ANA_CON3, 0xffff, 0 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, MT6356_MIC_LDO },
+		/* AIN0 uses MICBIAS0 at 1.9 V, AIN1 uses MICBIAS1 at 2.6 V. */
+		{ bias, 0xffff, headset ? 0x0061 : 0x0021 },
+		{ MT6356_AUDENC_ANA_CON0, 0xf0ff, headset ? 0x0081 : 0x0041 },
+		{ MT6356_AUDENC_ANA_CON0, 0xf000, 0x5000 },
+		/* MTKAIF protocol 1. Leave the downlink clock and FIFO as they are. */
+		{ MT6356_AUDIO_TOP_CON0, 0xdfbf, 0x8000 },
+		{ MT6356_AFE_TOP_CON0, 0xffff, 0 },
+		{ MT6356_AFE_UL_DL_CON0, BIT(0), BIT(0) },
+		{ MT6356_AFE_ADDA_MTKAIF_CFG0, 0xffff, 0 },
+		{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3100 },
+		{ MT6356_AFE_UL_SRC_CON0_H, 0xffff, 0 },
+		{ MT6356_AFE_UL_SRC_CON0_L, 0xffff, 1 },
+	};
+	const struct mt6356_step adc_off[] = {
+		{ MT6356_AFE_UL_SRC_CON0_L, BIT(0), 0 },
+		{ MT6356_AFE_AUD_PAD_TOP, 0xff00, 0x3000 },
+		{ MT6356_AUDIO_TOP_CON0, BIT(5), BIT(5) },
+		{ MT6356_AUDENC_ANA_CON0, 0xf000, 0 },
+		{ MT6356_AUDENC_ANA_CON0, 0x00ff, 0 },
+		{ bias, 0xffff, 0 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0x0100 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_MIC_LDO, 0 },
+		{ MT6356_AUDDEC_ANA_CON13, BIT(5), 0 },
+		/* The audio data pins double as boot straps. Return them to inputs. */
+		{ MT6356_GPIO_DIR0, 0xf000, 0 },
+		{ MT6356_GPIO_MODE3, 0x0fff, 0 },
+	};
 	int ret;
 
 	if (event == SND_SOC_DAPM_POST_PMD)
-		return mt6356_apply(priv, mt6356_adc_off, ARRAY_SIZE(mt6356_adc_off), false);
+		return mt6356_apply(priv, adc_off, ARRAY_SIZE(adc_off), false);
 	if (!priv->powered)
 		return -EIO;
 
-	ret = mt6356_apply(priv, mt6356_adc_on, ARRAY_SIZE(mt6356_adc_on), true);
+	ret = mt6356_apply(priv, adc_on, ARRAY_SIZE(adc_on), true);
 	if (ret)
-		mt6356_apply(priv, mt6356_adc_off, ARRAY_SIZE(mt6356_adc_off), false);
+		mt6356_apply(priv, adc_off, ARRAY_SIZE(adc_off), false);
 
 	return ret;
 }
@@ -418,6 +419,11 @@ static const struct snd_kcontrol_new mt6356_controls[] = {
 static const struct snd_kcontrol_new mt6356_hp_switch =
 	SOC_DAPM_SINGLE_VIRT("Switch", 1);
 
+static const char * const mt6356_mic_inputs[] = { "AIN0", "AIN1" };
+static SOC_ENUM_SINGLE_VIRT_DECL(mt6356_mic_mux, mt6356_mic_inputs);
+static const struct snd_kcontrol_new mt6356_mic_source =
+	SOC_DAPM_ENUM("Capture Source", mt6356_mic_mux);
+
 static const struct snd_soc_dapm_widget mt6356_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("MT6356 Bias", SND_SOC_NOPM, 0, 0, mt6356_power_event,
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
@@ -428,9 +434,14 @@ static const struct snd_soc_dapm_widget mt6356_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("HPL"),
 	SND_SOC_DAPM_OUTPUT("HPR"),
 	SND_SOC_DAPM_INPUT("AIN0"),
-	SND_SOC_DAPM_ADC_E("Mic ADC", "MT6356 Capture", SND_SOC_NOPM,
-			   0, 0, mt6356_adc_event,
+	SND_SOC_DAPM_INPUT("AIN1"),
+	/* Only the selected leg may power the shared left PGA and ADC. */
+	SND_SOC_DAPM_PGA_E("AIN0 PGA", SND_SOC_NOPM, 0, 0, NULL, 0, mt6356_mic_event,
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_PGA_E("AIN1 PGA", SND_SOC_NOPM, 1, 0, NULL, 0, mt6356_mic_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_MUX("Capture Source", SND_SOC_NOPM, 0, 0, &mt6356_mic_source),
+	SND_SOC_DAPM_ADC("Mic ADC", "MT6356 Capture", SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route mt6356_routes[] = {
@@ -438,8 +449,13 @@ static const struct snd_soc_dapm_route mt6356_routes[] = {
 	{ "Headphone Playback", "Switch", "Headphone DAC" },
 	{ "HPL", NULL, "Headphone Playback" },
 	{ "HPR", NULL, "Headphone Playback" },
-	{ "Mic ADC", NULL, "MT6356 Bias" },
-	{ "Mic ADC", NULL, "AIN0" },
+	{ "AIN0 PGA", NULL, "MT6356 Bias" },
+	{ "AIN1 PGA", NULL, "MT6356 Bias" },
+	{ "AIN0 PGA", NULL, "AIN0" },
+	{ "AIN1 PGA", NULL, "AIN1" },
+	{ "Capture Source", "AIN0", "AIN0 PGA" },
+	{ "Capture Source", "AIN1", "AIN1 PGA" },
+	{ "Mic ADC", NULL, "Capture Source" },
 };
 
 static const struct mt6356_step mt6356_init[] = {
