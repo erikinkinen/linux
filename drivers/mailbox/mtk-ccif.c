@@ -61,6 +61,13 @@ static irqreturn_t mtk_ccif_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static bool mtk_ccif_peek(struct mbox_chan *chan)
+{
+	struct mtk_ccif *ccif = chan_to_ccif(chan);
+
+	return readl(ccif->base + CCIF_RCHNUM) & BIT(chan - ccif->channels);
+}
+
 static int mtk_ccif_send(struct mbox_chan *chan, void *data)
 {
 	struct mtk_ccif *ccif = chan_to_ccif(chan);
@@ -121,6 +128,7 @@ static void mtk_ccif_shutdown(struct mbox_chan *chan)
 static const struct mbox_chan_ops mtk_ccif_ops = {
 	.startup = mtk_ccif_startup,
 	.shutdown = mtk_ccif_shutdown,
+	.peek_data = mtk_ccif_peek,
 	.send_data_sync = mtk_ccif_send,
 };
 
