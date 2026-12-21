@@ -93,6 +93,11 @@ struct mt6763_md1 {
 	u32 confirmed;
 	u32 bus_stage;
 	u32 events;
+	u32 rx_queue, rx_channel, rx_length;
+	u32 rpc_op, rpc_args, rpc_length, rpc_slot;
+	u32 shutdown_selector;
+	u32 wake_selector;
+	struct md1_rail baseline;
 	u8 features[CCCI_FEATURE_COUNT];
 	bool released;
 	bool turn_verified;
@@ -563,7 +568,13 @@ enum md1_request {
 	MD1_BOOT_FAULT,
 	MD1_A9_TURN,
 	MD1_FIRST_BOOT,
+	MD1_RUNTIME,
 };
+
+static bool md1_live_request(enum md1_request request)
+{
+	return request == MD1_FIRST_BOOT || request == MD1_RUNTIME;
+}
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
 {
@@ -752,6 +763,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 
 #include "mt6763-md1-handshake.h"
 #include "mt6763-md1-start.h"
+#include "mt6763-md1-runtime.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
 {
@@ -838,6 +850,91 @@ static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
 		return -ESTALE;
 
 	return md1_rail_valid(rail);
+}
+
+static int md1_restore_selector(struct mt6763_md1 *md)
+{
+	u32 value;
+	int ret;
+
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_ELR0, &value);
+	if (ret || value != 0x1c)
+		return ret ?: -ESTALE;
+	ret = regmap_update_bits(md->pmic, MT6356_BUCK_VMODEM_ELR0, GENMASK(6, 0),
+				 MD1_VMODEM_SEL);
+	if (ret)
+		return ret;
+	return regmap_read_poll_timeout(md->pmic, MT6356_BUCK_VMODEM_DBG0, value,
+				       (value & GENMASK(6, 0)) == MD1_VMODEM_SEL, 10, 20000);
+}
+
+/*
+ * On Yggdrasil a runtime reply can leave VMODEM at 675 mV. Return
+ * only that observed stable state to the original 775 mV setting,
+ * after both domain acknowledgments and bus isolation. ELR0 requests
+ * the selector and DBG0 reports the voltage actually applied.
+ */
+static int md1_shutdown_supply(struct mt6763_md1 *md)
+{
+	const struct md1_rail *initial = &md->rail[MD1_BEFORE];
+	struct md1_rail check;
+	int ret;
+
+	ret = md1_check_supply(md, MD1_AFTER);
+	if (!ret || !md->released || ret != -ESTALE)
+		return ret;
+
+	check = md->rail[MD1_AFTER];
+	md->shutdown_selector = check.selector;
+	if (!md1_idle(md) || initial->selector != MD1_VMODEM_SEL ||
+	    initial->uv != MD1_VMODEM_UV || check.selector != 0x1c || check.uv != 675000 ||
+	    check.status != (MD1_BUCK_EN | MD1_BUCK_STABLE) || !md1_rail_managed(&check))
+		return -ESTALE;
+	check.selector = initial->selector;
+	if (!md1_rail_matches(&check, initial, md->samples & BIT(MD1_ARMED)))
+		return -ESTALE;
+
+	ret = md1_restore_selector(md);
+	if (ret)
+		return ret;
+
+	return md1_check_supply(md, MD1_AFTER);
+}
+
+/*
+ * Deep sleep can reapply the lower voltage even after a clean shutdown.
+ * Only recover a previously qualified session on the next active request.
+ * No PM callback owns the rail and a new LK boot has no saved baseline.
+ */
+static int md1_wake_supply(struct mt6763_md1 *md)
+{
+	struct md1_rail check = md->rail[MD1_BEFORE];
+	int ret;
+
+	if (!md->layout.consumed || md1_rail_valid(&md->baseline) ||
+	    md->baseline.selector != MD1_VMODEM_SEL || check.selector != 0x1c ||
+	    check.uv != 675000 || check.status != (MD1_BUCK_EN | MD1_BUCK_STABLE))
+		return -ERANGE;
+	md->wake_selector = check.selector;
+	check.selector = MD1_VMODEM_SEL;
+	if (!md1_rail_matches(&check, &md->baseline, false))
+		return -ESTALE;
+
+	ret = mt6763_ccci_ap_policy(md->handoff, &md->policy, false);
+	if (ret)
+		return ret;
+	if (!md1_idle(md) || !md1_gated(md))
+		return -EBUSY;
+
+	ret = md1_restore_selector(md);
+	if (!ret)
+		ret = md1_check_supply(md, MD1_BEFORE);
+	if (ret || !md1_rail_matches(&md->rail[MD1_BEFORE], &md->baseline, false)) {
+		md->fault = true;
+		return -EUCLEAN;
+	}
+
+	return 0;
 }
 
 /* A masked watchdog edge must never carry over to another power cycle. */
@@ -933,9 +1030,11 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_switch_bus(md);
 	}
 
-	if (!ret && request == MD1_FIRST_BOOT) {
+	if (!ret && md1_live_request(request)) {
 		enable_irq(md->wdt_irq);
 		ret = md1_first_boot(md);
+		if (!ret && request == MD1_RUNTIME)
+			ret = md1_runtime_probe(md);
 		ret = md1_wdt_finish(md, ret);
 	}
 
@@ -948,7 +1047,7 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	restore = regmap_clear_bits(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK);
 	restore |= regmap_clear_bits(hw->infra, MD1_AP_DUMMY, BIT(0));
 	restore |= regmap_update_bits(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed);
-	if (md1_check_supply(md, MD1_AFTER) || restore ||
+	if (restore || md1_shutdown_supply(md) ||
 	    !md1_matches(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed & MD1_CLKSQ_FILTER) ||
 	    !md1_matches(md->spm, 0x320, U32_MAX, 0x112)) {
 		md->fault = true;
@@ -1012,6 +1111,9 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	if (ret)
 		return ret;
 	ret = md1_check_supply(md, MD1_BEFORE);
+	if (ret == -ERANGE && (request < MD1_LOCKS || request == MD1_A9_TURN ||
+			       (request >= MD1_HS && request <= MD1_HS_NO_REPLY)))
+		ret = md1_wake_supply(md);
 	if (ret)
 		return ret;
 
@@ -1045,9 +1147,9 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		return ret;
 	}
 
-	if (request == MD1_FIRST_BOOT && (!md->turn_verified || md->layout.consumed))
+	if (md1_live_request(request) && (!md->turn_verified || md->layout.consumed))
 		return -EACCES;
-	if (request == MD1_A9_TURN || request == MD1_FIRST_BOOT) {
+	if (request == MD1_A9_TURN || md1_live_request(request)) {
 		ret = mt6763_ccci_confirm_a9(md->handoff, &md->policy, &md->confirmed);
 		if (ret == -EUCLEAN || !md1_idle(md) || !md1_gated(md)) {
 			md->fault = true;
@@ -1087,7 +1189,7 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		goto disable;
 	}
 
-	if (request == MD1_FIRST_BOOT) {
+	if (md1_live_request(request)) {
 		ret = md1_first_memory(md);
 		if (!ret)
 			ret = md1_rail_cycle(md, request);
@@ -1129,7 +1231,7 @@ drop:
 close:
 	md1_close(md);
 	if (md->released) {
-		int late = md1_first_result(md);
+		int late = md->replies ? md1_runtime_events(md) : md1_first_result(md);
 
 		if (!ret)
 			ret = late;
@@ -1138,6 +1240,8 @@ close:
 		md->fault = true;
 	if (!md1_idle(md) || !md1_gated(md))
 		md->fault = true;
+	if (md->released && !md->fault)
+		md->baseline = md->rail[MD1_BEFORE];
 	return md->fault ? -EUCLEAN : ret;
 }
 
@@ -1147,7 +1251,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_FIRST_BOOT)
+	if (value < MD1_LOOPBACK || value > MD1_RUNTIME)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1173,6 +1277,15 @@ static int md1_request_set(void *data, u64 value)
 		md->hs_stage = 0;
 		md->confirmed = 0;
 		md->events = 0;
+		md->shutdown_selector = 0;
+		md->wake_selector = 0;
+		md->rpc_op = 0;
+		md->rpc_args = 0;
+		md->rpc_length = 0;
+		md->rpc_slot = 0;
+		md->rx_queue = 0;
+		md->rx_channel = 0;
+		md->rx_length = 0;
 		md->released = false;
 		memset(md->features, 0, sizeof(md->features));
 		md->bus_stage = 0;
@@ -1203,6 +1316,16 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
+	if (md->wake_selector)
+		seq_printf(s, "wake_selector=%#x\n", md->wake_selector);
+	if (md->shutdown_selector)
+		seq_printf(s, "shutdown_selector=%#x\n", md->shutdown_selector);
+	if (md->rpc_op)
+		seq_printf(s, "rpc_op=%#x rpc_args=%u first_arg=%u slot=%u\n",
+			   md->rpc_op, md->rpc_args, md->rpc_length, md->rpc_slot);
+	if (md->rx_length)
+		seq_printf(s, "first_queue=%u first_channel=%u first_length=%u\n",
+			   md->rx_queue, md->rx_channel, md->rx_length);
 	seq_printf(s, "consumed=%u released=%u events=%#x\n",
 		   md->layout.consumed, md->released, md->events);
 	if (md->released && !md->result && md->hs_stage == CCCI_WAIT_HS2)

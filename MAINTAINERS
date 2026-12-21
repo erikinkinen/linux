@@ -31006,6 +31006,7 @@ F:	drivers/soc/mediatek/mt6763-md1-handshake.h
 F:	drivers/soc/mediatek/mt6763-md1-pll.h
 F:	drivers/soc/mediatek/mt6763-md1-power.h
 F:	drivers/soc/mediatek/mt6763-md1-queue.h
+F:	drivers/soc/mediatek/mt6763-md1-runtime.h
 F:	drivers/soc/mediatek/mt6763-md1-start.h
 F:	drivers/soc/mediatek/mt6763-md1.c
 F:	drivers/soc/mediatek/mt6763-mmsys.h
