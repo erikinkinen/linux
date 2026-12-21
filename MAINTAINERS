@@ -31000,6 +31000,7 @@ F:	drivers/soc/mediatek/mt6763-ccci.[ch]
 F:	drivers/soc/mediatek/mt6763-consys*
 F:	drivers/soc/mediatek/mt6763-emi.h
 F:	drivers/soc/mediatek/mt6763-md1-dma.h
+F:	drivers/soc/mediatek/mt6763-md1-handshake.h
 F:	drivers/soc/mediatek/mt6763-md1-pll.h
 F:	drivers/soc/mediatek/mt6763-md1-power.h
 F:	drivers/soc/mediatek/mt6763-md1-queue.h

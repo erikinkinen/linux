@@ -87,6 +87,7 @@ struct mt6763_md1 {
 	u32 ex_events;
 	u32 ex_acks;
 	bool ex_assisted;
+	u32 hs_stage;
 	unsigned int requests;
 	unsigned int frames;
 	unsigned int descriptors;
@@ -543,6 +544,12 @@ enum md1_request {
 	MD1_EX_ORDER,
 	MD1_EX_EARLY,
 	MD1_LOCKS,
+	MD1_HS = 19,
+	MD1_HS_TIMEOUT,
+	MD1_HS_ORDER,
+	MD1_HS_EXCEPTION,
+	MD1_HS_INVALID,
+	MD1_HS_NO_REPLY,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -729,6 +736,8 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 	md1_free_queues(md->dev, dma);
 	return ret;
 }
+
+#include "mt6763-md1-handshake.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
 {
@@ -1023,8 +1032,10 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT ||
 		   request == MD1_WATCHDOG) {
 		ret = md1_rail_cycle(md, request);
-	} else if (request == MD1_LOOPBACK || md1_exception_test(request)) {
-		if (request == MD1_LOOPBACK) {
+	} else if (request == MD1_LOOPBACK || md1_exception_test(request) || request >= MD1_HS) {
+		if (request >= MD1_HS) {
+			ret = md1_handshake(md, request);
+		} else if (request == MD1_LOOPBACK) {
 			ret = md1_check_sram(md);
 			if (!ret)
 				ret = md1_loopback(md);
@@ -1056,7 +1067,8 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_LOCKS)
+	if (value < MD1_LOOPBACK || value > MD1_HS_NO_REPLY ||
+	    (value > MD1_LOCKS && value < MD1_HS))
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1080,6 +1092,7 @@ static int md1_request_set(void *data, u64 value)
 		md->descriptors = 0;
 		md->replies = 0;
 		md->runtime_bytes = 0;
+		md->hs_stage = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
 		md->hw.wdt_before = 0;
@@ -1105,6 +1118,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
+	seq_printf(s, "hs_stage=%u\n", md->hs_stage);
 	seq_printf(s, "wdt_irqs=%d injected=%u\n", atomic_read(&md->wdt_count),
 		   md->wdt_injected);
 	if (md->ex_events)
