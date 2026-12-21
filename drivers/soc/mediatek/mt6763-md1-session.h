@@ -28,6 +28,8 @@ static int md1_session_check(struct mt6763_md1 *md)
 
 	if (ret)
 		return ret;
+	if (READ_ONCE(md->blocked))
+		return -ERFKILL;
 	if (signal_pending(current))
 		return -EINTR;
 	if (time_after_eq(jiffies, md->session->deadline))

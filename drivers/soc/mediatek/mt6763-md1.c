@@ -22,6 +22,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
+#include <linux/rfkill.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mt6763-dvfsrc.h>
@@ -73,6 +74,8 @@ enum md1_state {
 
 struct mt6763_md1 {
 	struct md1_session *session;
+	struct rfkill *rfkill;
+	bool blocked;
 	bool restartable;
 	bool restart;
 	u32 fs_replies;
@@ -1094,6 +1097,10 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_live_rx_start(md);
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
+		if (ret == -ERFKILL && md->session && md->hs_stage == CCCI_HS_DONE) {
+			md->ready_ms = jiffies_to_msecs(jiffies - md->session->ready);
+			ret = 0;
+		}
 		if (!ret && !md->session && md->hs_stage == CCCI_HS_DONE)
 			md1_transition(md, MD1_STATE_READY);
 		ret = md1_wdt_finish(md, ret);
@@ -1411,7 +1418,10 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 		md->hw.wdt_after = 0;
 		md->hw.boot_after = 0;
 		md1_transition(md, MD1_STATE_PREPARING);
-		md->result = md1_run(md, value);
+		if (md1_live_request(value) && READ_ONCE(md->blocked))
+			md->result = -ERFKILL;
+		else
+			md->result = md1_run(md, value);
 		if (md->state != MD1_STATE_STOPPING) {
 			if (md->result)
 				md1_transition(md, MD1_STATE_EXCEPTION);
@@ -1501,6 +1511,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "restart=%u restartable=%u received=%u fs_replies=%u ready_ms=%u\n",
 		   md->restart, md->restartable, md->received, md->fs_replies, md->ready_ms);
 	seq_printf(s, "fragment_drains=%u\n", md->drains);
+	seq_printf(s, "blocked=%u\n", READ_ONCE(md->blocked));
 	seq_printf(s, "polls=%u responses=%u unclaimed=%u\n",
 		   md->polls, md->responses, md->unclaimed);
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
@@ -1692,6 +1703,23 @@ static int md1_map(struct platform_device *pdev, struct mt6763_md1 *md)
 	return PTR_ERR_OR_ZERO(md->spm);
 }
 
+/* Block new releases immediately and wait for any active run to unwind. */
+static int md1_set_block(void *data, bool blocked)
+{
+	struct mt6763_md1 *md = data;
+
+	WRITE_ONCE(md->blocked, blocked);
+	if (!blocked)
+		return 0;
+
+	guard(mutex)(&md->lock);
+	return md->fault || !md1_idle(md) || !md1_gated(md) ? -EIO : 0;
+}
+
+static const struct rfkill_ops md1_rfkill_ops = {
+	.set_block = md1_set_block,
+};
+
 static int mt6763_md1_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1763,6 +1791,15 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request modem watchdog interrupt\n");
 
+	md->rfkill = rfkill_alloc("mt6763-md1", dev, RFKILL_TYPE_WWAN, &md1_rfkill_ops, md);
+	if (!md->rfkill)
+		return -ENOMEM;
+	ret = rfkill_register(md->rfkill);
+	if (ret) {
+		rfkill_destroy(md->rfkill);
+		return dev_err_probe(dev, ret, "cannot register WWAN switch\n");
+	}
+
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
@@ -1778,6 +1815,8 @@ static void mt6763_md1_remove(struct platform_device *pdev)
 	struct mt6763_md1 *md = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(md->debugfs);
+	rfkill_unregister(md->rfkill);
+	rfkill_destroy(md->rfkill);
 }
 
 static const struct of_device_id mt6763_md1_match[] = {

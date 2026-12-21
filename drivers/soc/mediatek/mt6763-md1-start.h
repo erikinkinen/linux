@@ -173,6 +173,8 @@ static int md1_first_boot(struct mt6763_md1 *md)
 	    md1_first_events(md) || atomic_read(&md->wdt_count))
 		return -EBUSY;
 
+	if (READ_ONCE(md->blocked))
+		return -ERFKILL;
 	writel(1, md->hw.boot);
 	md->released = true;
 	md->hw.boot_after = readl(md->hw.boot);
