@@ -30995,6 +30995,7 @@ F:	drivers/regulator/mt6369-vusb.c
 F:	drivers/soc/mediatek/mt6763-ccci-cldma.h
 F:	drivers/soc/mediatek/mt6763-ccci-hs.h
 F:	drivers/soc/mediatek/mt6763-ccci-ring.h
+F:	drivers/soc/mediatek/mt6763-ccci-runtime.h
 F:	drivers/soc/mediatek/mt6763-ccci.[ch]
 F:	drivers/soc/mediatek/mt6763-consys*
 F:	drivers/soc/mediatek/mt6763-emi.h

@@ -71,6 +71,7 @@ struct mt6763_md1 {
 	unsigned int frames;
 	unsigned int descriptors;
 	unsigned int replies;
+	unsigned int runtime_bytes;
 	int result;
 	bool fault;
 };
@@ -276,7 +277,17 @@ static int md1_loop_queues(struct mt6763_md1 *md, void __iomem *base, bool excep
 /* Check the AP half of CCIF SRAM against synthetic v2 and v2.1 requests. */
 static int md1_check_sram(struct mt6763_md1 *md)
 {
+	struct ccci_runtime *rt __free(kfree) = kmalloc(sizeof(*rt), GFP_KERNEL);
 	struct ccci_query query = {
+		.feature = {
+			[CCCI_BOOT_INFO] = CCCI_REQUIRED,
+			[CCCI_EXCEPTION_MEMORY] = CCCI_REQUIRED,
+			[CCCI_CCIF_MEMORY] = CCCI_REQUIRED,
+			[CCCI_CCISM_MEMORY] = CCCI_OPTIONAL,
+			[CCCI_CCISM_EXP_MEMORY] = CCCI_COMPATIBLE,
+			[CCCI_AUDIO_MEMORY] = CCCI_OPTIONAL,
+			[CCCI_CCMNI_MTU] = CCCI_REQUIRED,
+		},
 		.data = cpu_to_le32(U32_MAX),
 		.check = cpu_to_le32(CCCI_BOOT_CHECK),
 		.head = cpu_to_le32(CCCI_QUERY_MARK),
@@ -286,6 +297,9 @@ static int md1_check_sram(struct mt6763_md1 *md)
 	__le32 reply[CCCI_V2_SIZE / sizeof(u32)];
 	const size_t start = CCCI_QUERY_SIZE / sizeof(u32);
 	u32 saved[CCCI_SRAM_SIZE / sizeof(u32)];
+
+	if (!rt)
+		return -ENOMEM;
 
 	static_assert(sizeof(query) == CCCI_QUERY_SIZE);
 	static_assert(CCCI_QUERY_SIZE + CCCI_V2_SIZE <= CCCI_SRAM_SIZE);
@@ -298,8 +312,9 @@ static int md1_check_sram(struct mt6763_md1 *md)
 		unsigned int words;
 		int len, ret = 0;
 
-		query.feature[CCCI_MULTI_MD_MPU] = mode ? 2 : 0;
-		len = ccci_hs1(&state, &md->layout, &query, sizeof(query), reply, sizeof(reply));
+		query.feature[CCCI_MULTI_MD_MPU] = mode ? CCCI_REQUIRED : CCCI_ABSENT;
+		len = ccci_hs1(&state, &md->layout, &query, sizeof(query),
+			       reply, sizeof(reply), rt);
 		if (len < 0)
 			return len;
 		if (!md1_idle(md) || !md1_ccif_idle(md))
@@ -332,6 +347,8 @@ static int md1_check_sram(struct mt6763_md1 *md)
 		ret = ccci_hs2(&state, &hs2, CCCI_HEADER_SIZE);
 		if (ret)
 			return ret;
+		/* The runtime pool stays private until a live peer is safe. */
+		md->runtime_bytes = rt->used;
 		md->replies++;
 	}
 	return 0;
@@ -642,6 +659,7 @@ static int md1_request_set(void *data, u64 value)
 		md->frames = 0;
 		md->descriptors = 0;
 		md->replies = 0;
+		md->runtime_bytes = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
 		md->hw.wdt_before = 0;
@@ -665,6 +683,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
+	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "descriptors=%u\n", md->descriptors);
 	if (md->layout.image_size)
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",

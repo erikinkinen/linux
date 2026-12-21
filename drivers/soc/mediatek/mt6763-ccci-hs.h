@@ -2,6 +2,8 @@
 #ifndef __MT6763_CCCI_HS_H
 #define __MT6763_CCCI_HS_H
 
+#include "mt6763-ccci-runtime.h"
+
 /* 6293 control messages. The AP response follows the MD query in CCIF SRAM. */
 #define CCCI_SRAM_SIZE		512
 #define CCCI_QUERY_SIZE		240
@@ -10,8 +12,6 @@
 #define CCCI_BOOT_CHECK		0x5555ffff
 #define CCCI_QUERY_MARK		0x49434343
 #define CCCI_REPLY_MARK		0x43434349
-#define CCCI_MULTI_MD_MPU	27
-#define CCCI_FEATURE_COUNT	64
 
 enum ccci_handshake {
 	CCCI_WAIT_HS1,
@@ -36,17 +36,15 @@ static inline bool ccci_boot_control(const struct ccci_query *q)
 	return !q->event && !(le32_to_cpu(q->channel) & 0xffff);
 }
 
-/*
- * Only negotiate the SRAM envelope here. Reject mandatory runtime
- * features that need a separate record in the AP shared memory pool.
- */
+/* Stage both parts of the reply before advancing the state. */
 static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_layout *layout,
 			   const struct ccci_query *query, size_t length,
-			   __le32 *reply, size_t capacity)
+			   __le32 *reply, size_t capacity, struct ccci_runtime *rt)
 {
 	u32 base = layout->shared_md_addr;
-	bool multi = false;
 	size_t size;
+	bool multi = false;
+	int bytes;
 
 	if (*state != CCCI_WAIT_HS1 || length != CCCI_QUERY_SIZE ||
 	    !ccci_boot_control(query) || le32_to_cpu(query->check) != CCCI_BOOT_CHECK ||
@@ -54,18 +52,9 @@ static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_
 	    le32_to_cpu(query->tail) != CCCI_QUERY_MARK)
 		return -EPROTO;
 
-	for (unsigned int i = 0; i < CCCI_FEATURE_COUNT; i++) {
-		u8 mask = query->feature[i] & 15;
-		u8 version = query->feature[i] >> 4;
-
-		if (mask > 4)
-			return -EPROTO;
-		if (i == CCCI_MULTI_MD_MPU)
-			multi = mask == 2 || mask == 4 || (mask == 3 && !version);
-		else if (mask == 2)
-			return -EOPNOTSUPP;
-	}
-
+	bytes = ccci_runtime_prepare(rt, layout, query->feature, &multi);
+	if (bytes < 0)
+		return bytes;
 	size = multi ? CCCI_V21_SIZE : CCCI_V2_SIZE;
 	if (capacity < size)
 		return -ENOSPC;
@@ -82,9 +71,9 @@ static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_
 	reply[5] = cpu_to_le32(0x1000);
 	reply[21] = cpu_to_le32(multi ? 2 : 1);
 	reply[22] = cpu_to_le32(base + 58 * SZ_1K);
-	reply[23] = cpu_to_le32(2 * SZ_1K);
+	reply[23] = cpu_to_le32(CCCI_RUNTIME_SIZE);
 	reply[24] = cpu_to_le32(base + 60 * SZ_1K);
-	reply[25] = cpu_to_le32(2 * SZ_1K);
+	reply[25] = cpu_to_le32(CCCI_RUNTIME_SIZE);
 	reply[26] = cpu_to_le32(base);
 	reply[27] = cpu_to_le32(layout->shared_size);
 	if (multi) {
@@ -95,6 +84,8 @@ static inline int ccci_hs1(enum ccci_handshake *state, const struct mt6763_ccci_
 		reply[28] = cpu_to_le32(CCCI_REPLY_MARK);
 	}
 
+	rt->used = bytes;
+	rt->multi = multi;
 	*state = CCCI_WAIT_HS2;
 	return size;
 }
