@@ -124,6 +124,50 @@ static int md1_get_response(struct mt6763_md1 *md)
 	}
 }
 
+/* Only the fixed, non-secure MT6293 board queries can reach the peer. */
+static int md1_board_query(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
+{
+	struct md1_session *s = md->session;
+	__le32 *buf = s->frame;
+	u32 slot = md->rpc_slot;
+	u32 op = md->rpc_op;
+	int ret;
+
+	if (buf[0] || bytes != le32_to_cpu(buf[1]) || bytes % 4 || slot > 2 ||
+	    md->rpc_args > 6 || md->rpc_length > bytes - 28)
+		return -EPROTO;
+	switch (op) {
+	case 0x4002: /* GPIO number */
+	case 0x4003: /* ADC number */
+	case 0x4004: /* EMI clock */
+	case 0x4008: /* RF clock buffers */
+	case 0x4009: /* GPIO and ADC */
+	case 0x400e: /* board attributes */
+	case 0x400f: /* AP property */
+		break;
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	ret = md1_send_request(md, bytes);
+	if (ret)
+		return ret;
+	ret = md1_get_response(md);
+	if (ret < 0)
+		return ret;
+	if (ret == 8 && le32_to_cpu(buf[3]) == 3)
+		return -EOPNOTSUPP;
+	if (ret < 20 || ret > MD1_RPC_MAX - 8 || ret % 4 || buf[3] ||
+	    le32_to_cpu(buf[4]) != (op | 0xffff0000) || le32_to_cpu(buf[5]) > 6)
+		return -EPROTO;
+
+	buf[0] = 0;
+	buf[1] = cpu_to_le32(ret + 8);
+	buf[2] = cpu_to_le32(BIT(31) | (s->tx_seq[33] << 16) | 33);
+	buf[3] = cpu_to_le32(slot);
+	return md1_session_publish(md, ring, 1, buf, ret + 8);
+}
+
 /*
  * The peer owns the consumer cursor. A continuation has no separate
  * request to pace it. Wait for the previous fragment to leave the ring
@@ -176,6 +220,9 @@ static int md1_filesystem(struct mt6763_md1 *md, struct ccci_ring *ring, int byt
 		if (ret < 0)
 			return ret;
 		mode = le32_to_cpu(buf[3]);
+		/* Inject a local early exception without sending anything to MD1. */
+		if (mode == 4 && ret == 8 && md->hs_stage == CCCI_WAIT_HS2)
+			return -ECONNABORTED;
 		if (mode == 3 && ret == 8)
 			return -EOPNOTSUPP;
 		if (fragment)
@@ -229,9 +276,10 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		md->rpc_slot = le32_to_cpu(buf[3]);
 		md->rpc_seq = seq;
 		ret = md1_rpc_eint(buf, bytes, s->tx_seq[33], out);
-		if (ret < 0)
-			return ret;
-		ret = md1_session_publish(md, ring, 1, out, ret);
+		if (ret == -EOPNOTSUPP)
+			ret = md1_board_query(md, ring, bytes);
+		else if (ret >= 0)
+			ret = md1_session_publish(md, ring, 1, out, ret);
 		if (!ret)
 			md->rpc_replies++;
 		return ret;
@@ -273,7 +321,16 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		md->frames++;
 		md1_transition(md, MD1_STATE_READY);
 		s->ready = jiffies;
-		s->deadline = jiffies + msecs_to_jiffies(15000);
+		/* Return the real HS2 to the supervisor and bound the ready interval. */
+		ret = md1_send_request(md, bytes);
+		if (ret)
+			return ret;
+		ret = md1_get_response(md);
+		if (ret < 0)
+			return ret;
+		if (ret != 8 || le32_to_cpu(buf[3]) > 60000)
+			return -EPROTO;
+		s->deadline = s->ready + msecs_to_jiffies(le32_to_cpu(buf[3]));
 		return 0;
 	}
 	return -EOPNOTSUPP;
