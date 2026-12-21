@@ -30999,7 +30999,9 @@ F:	drivers/soc/mediatek/mt6763-ccci-runtime.h
 F:	drivers/soc/mediatek/mt6763-ccci.[ch]
 F:	drivers/soc/mediatek/mt6763-consys*
 F:	drivers/soc/mediatek/mt6763-emi.h
-F:	drivers/soc/mediatek/mt6763-md1*
+F:	drivers/soc/mediatek/mt6763-md1-pll.h
+F:	drivers/soc/mediatek/mt6763-md1-power.h
+F:	drivers/soc/mediatek/mt6763-md1.c
 F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h
 F:	drivers/soc/mediatek/mt6763-sspm-suspend.c

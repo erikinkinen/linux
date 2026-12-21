@@ -29,6 +29,7 @@
 #include "mt6763-ccci-ring.h"
 #include "mt6763-ccci-hs.h"
 #include "mt6763-md1-pll.h"
+#include "mt6763-md1-power.h"
 
 #define MD1_CCIF_GATES		(BIT(23) | BIT(26))
 #define MD1_CCIF1_GATES		GENMASK(13, 12)
@@ -56,6 +57,9 @@ struct mt6763_md1 {
 	struct device *pd;
 	struct regulator *vmodem;
 	struct regmap *spm;
+	struct regmap *pmic;
+	struct md1_rail rail[MD1_PHASES];
+	u32 samples;
 	struct md1_hw hw;
 	void __iomem *ao;
 	void __iomem *peripheral;
@@ -504,22 +508,67 @@ static int md1_check_queues(struct mt6763_md1 *md)
 	return ret;
 }
 
-static int md1_check_supply(struct mt6763_md1 *md)
+static int md1_supply_map(struct mt6763_md1 *md)
 {
+	struct device_node *np __free(device_node) =
+		of_parse_phandle(md->dev->of_node, "vmodem-supply", 0);
+	struct device_node *regulators __free(device_node) = of_get_parent(np);
+	struct device_node *pmic __free(device_node) = of_get_parent(regulators);
+
+	if (!of_device_is_compatible(pmic, "mediatek,mt6356") ||
+	    !of_node_name_eq(np, "buck-vmodem"))
+		return -ENODEV;
+
+	md->pmic = regulator_get_regmap(md->vmodem);
+	return PTR_ERR_OR_ZERO(md->pmic);
+}
+
+static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
+{
+	const struct md1_rail *initial = &md->rail[MD1_BEFORE];
+	struct md1_rail *rail = &md->rail[phase];
 	int ret;
 
-	/* The PMIC driver reports the actual rail. Leave policy to firmware. */
 	ret = regulator_is_enabled(md->vmodem);
 	if (ret <= 0)
 		return ret ?: -EHOSTDOWN;
 
-	ret = regulator_get_voltage(md->vmodem);
-	if (ret < 0)
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_CON0, &rail->control);
+	if (ret)
 		return ret;
-	return ret == 775000 ? 0 : -ERANGE;
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_OP_EN, &rail->enable);
+	if (ret)
+		return ret;
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_OP_CFG, &rail->config);
+	if (ret)
+		return ret;
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_ELR0, &rail->selector);
+	if (ret)
+		return ret;
+	rail->uv = regulator_get_voltage(md->vmodem);
+	if (rail->uv < 0)
+		return rail->uv;
+	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_DBG1, &rail->status);
+	if (ret)
+		return ret;
+
+	md->samples |= BIT(phase);
+	if (rail->control != initial->control || rail->enable != initial->enable ||
+	    rail->config != initial->config || rail->selector != initial->selector)
+		return -ESTALE;
+
+	return md1_rail_valid(rail);
 }
 
-static int md1_power_cycle(struct mt6763_md1 *md, bool pll)
+enum md1_request {
+	MD1_LOOPBACK = 1,
+	MD1_IDENTIFY,
+	MD1_PREPARE,
+	MD1_QUEUES,
+	MD1_PREFLIGHT,
+};
+
+static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 {
 	struct md1_hw *hw = &md->hw;
 	int ret, suspend, restore;
@@ -538,16 +587,25 @@ static int md1_power_cycle(struct mt6763_md1 *md, bool pll)
 
 	ret = md1_domain_ready(md) ? 0 : -EIO;
 	if (!ret)
-		ret = md1_check_supply(md);
+		ret = md1_check_supply(md, MD1_POWERED);
 	if (!ret)
 		ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
 	if (!ret)
-		ret = md1_preboot(hw, pll);
+		ret = md1_preboot(hw, request != MD1_IDENTIFY);
 	if (!ret && (!md1_matches(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK, MD1_SRC_ON) ||
 		     !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND)))
 		ret = -EIO;
 	if (!ret)
 		ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
+
+	if (!ret)
+		ret = md1_check_supply(md, MD1_PREPARED);
+	if (!ret && request == MD1_PREFLIGHT) {
+		/* Recheck after power-up with outbound AXI still blocked. */
+		ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
+		if (!ret)
+			ret = md1_access_check(&md->layout, &md->rail[MD1_PREPARED]);
+	}
 
 	/* Drop temporary clock requests only after both power acks clear. */
 	suspend = pm_runtime_put_sync_suspend(md->pd);
@@ -558,7 +616,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, bool pll)
 	restore = regmap_clear_bits(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK);
 	restore |= regmap_clear_bits(hw->infra, MD1_AP_DUMMY, BIT(0));
 	restore |= regmap_update_bits(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed);
-	if (restore || !md1_matches(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed & MD1_CLKSQ_FILTER) ||
+	if (md1_check_supply(md, MD1_AFTER) || restore ||
+	    !md1_matches(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed & MD1_CLKSQ_FILTER) ||
 	    !md1_matches(md->spm, 0x320, U32_MAX, 0x112)) {
 		md->fault = true;
 		return -EUCLEAN;
@@ -566,13 +625,6 @@ static int md1_power_cycle(struct mt6763_md1 *md, bool pll)
 
 	return ret;
 }
-
-enum md1_request {
-	MD1_LOOPBACK = 1,
-	MD1_IDENTIFY,
-	MD1_PREPARE,
-	MD1_QUEUES,
-};
 
 static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 {
@@ -584,7 +636,7 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
 	if (ret)
 		return ret;
-	ret = md1_check_supply(md);
+	ret = md1_check_supply(md, MD1_BEFORE);
 	if (ret)
 		return ret;
 
@@ -623,7 +675,7 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		if (ret && md1_idle(md) && reset_control_reset(md->resets[0].rstc))
 			md->fault = true;
 	} else {
-		ret = md1_power_cycle(md, request == MD1_PREPARE);
+		ret = md1_power_cycle(md, request);
 	}
 	if (!md1_ccif_idle(md) || !md1_dma_idle(md))
 		md->fault = true;
@@ -645,7 +697,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_QUEUES)
+	if (value < MD1_LOOPBACK || value > MD1_PREFLIGHT)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -656,6 +708,8 @@ static int md1_request_set(void *data, u64 value)
 		ret = -EHOSTDOWN;
 	} else {
 		md->requests++;
+		md->samples = 0;
+		memset(&md->layout, 0, sizeof(md->layout));
 		md->frames = 0;
 		md->descriptors = 0;
 		md->replies = 0;
@@ -685,9 +739,24 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "descriptors=%u\n", md->descriptors);
-	if (md->layout.image_size)
+	if (md->layout.image_size) {
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
 			   md->layout.lock_request, md->layout.lock_readback);
+		seq_printf(s, "missing_locks=%#x ap_protected=%u ap_locked=%u\n",
+			   (md->layout.lock_request | (u32)MD1_REQUIRED_LOCKS) &
+			   ~md->layout.lock_readback, md->layout.ap_protected,
+			   md->layout.ap_locked);
+		seq_printf(s, "ap_checked=%u ap_empty=%u\n",
+			   md->layout.ap_checked, md->layout.ap_empty);
+	}
+	for (int i = 0; i < MD1_PHASES; i++) {
+		const struct md1_rail *rail = &md->rail[i];
+
+		if (md->samples & BIT(i))
+			seq_printf(s, "rail=%d uv=%d con=%#x en=%#x cfg=%#x sel=%#x status=%#x srclken=%u\n",
+				   i, rail->uv, rail->control, rail->enable, rail->config,
+				   rail->selector, rail->status, md1_rail_managed(rail));
+	}
 	if (hw->stage >= 3)
 		seq_printf(s, "pll=%#x status=%#x wdt=%#x->%#x boot=%#x->%#x\n",
 			   hw->version, hw->switch_status, hw->wdt_before, hw->wdt_after,
@@ -822,6 +891,10 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md->vmodem = devm_regulator_get_optional(dev, "vmodem");
 	if (IS_ERR(md->vmodem))
 		return dev_err_probe(dev, PTR_ERR(md->vmodem), "no modem supply\n");
+
+	ret = md1_supply_map(md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot inspect modem supply requests\n");
 
 	md->clks[0].id = "cldma";
 	md->clks[1].id = "ccif1-ap";
