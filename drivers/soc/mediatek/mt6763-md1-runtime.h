@@ -2,6 +2,8 @@
 #ifndef __MT6763_MD1_RUNTIME_H
 #define __MT6763_MD1_RUNTIME_H
 
+#include "mt6763-md1-rpc-eint.h"
+
 /* Only the transport and debug areas prepared for this short boot exist. */
 static int md1_runtime_build(struct mt6763_md1 *md, struct ccci_query *query,
 			     __le32 *reply, struct ccci_runtime *rt)
@@ -69,6 +71,10 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 		md->rpc_length = readl(rx->data + 32);
 		md->rpc_slot = le32_to_cpu(pkt.check);
 	}
+	/* The filesystem port has a four-byte operation ID after CCCI. */
+	if (queue == 4 && md->rx_channel == 14 && len >= 20 && len <= 3476 &&
+	    le32_to_cpu(pkt.event) == len)
+		md->fs_op = readl(rx->data + 24);
 	if (queue || md->rx_channel)
 		return -EOPNOTSUPP;
 	if (used != CCCI_HEADER_SIZE + 16 || ccci_hs2(&state, &pkt, len))
@@ -80,12 +86,16 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 
 static int md1_runtime_events(struct mt6763_md1 *md)
 {
+	u32 expected = BIT(MD1_HS_SRAM_CH) | BIT(MD1_HS_CONTROL_CH);
+
+	if (md->rpc_replies)
+		expected |= BIT(1);
 	md->events = md1_first_events(md);
 	if (atomic_read(&md->wdt_count) || (md->rx_enabled && completion_done(&md->engine.event)))
 		return -EIO;
 	if (md->events & GENMASK(23, 16))
 		return -ECONNABORTED;
-	if (md->frames && (md->events != (BIT(MD1_HS_SRAM_CH) | BIT(MD1_HS_CONTROL_CH)) ||
+	if (md->frames && (md->events != expected ||
 			   atomic_read(&md->channels[MD1_HS_CONTROL_CH].count) != 1))
 		return -EPROTO;
 	if (atomic_read(&md->channels[MD1_HS_SRAM_CH].count) != 1 ||
@@ -93,6 +103,104 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 		return -EPROTO;
 
 	return 0;
+}
+
+/*
+ * During early boot the 6293 can request board information before HS2.
+ * Drain only the RPC ring. Never expose a filesystem packet to this path.
+ * One deadline covers the entire exchange including coalesced requests.
+ */
+static int md1_service_boot(struct mt6763_md1 *md, struct ccci_ring *rings)
+{
+	unsigned long deadline = jiffies + msecs_to_jiffies(2000);
+	struct ccci_ring *rpc = &rings[1];
+	__le32 in[MD1_RPC_EINT_REQUEST / sizeof(__le32)];
+	__le32 out[MD1_RPC_EINT_REPLY / sizeof(__le32)];
+	u32 previous = 0x7fff;
+
+	if (!of_machine_is_compatible("volla,yggdrasil") || !md->released || !md->rx_enabled ||
+	    md->hs_stage != CCCI_WAIT_HS2 || md->rpc_replies)
+		return -EACCES;
+
+	while (time_before(jiffies, deadline)) {
+		u32 other, rd, wr, channel;
+		int ret, used;
+
+		ret = md1_runtime_events(md);
+		if (ret)
+			return ret;
+		other = md->events & (GENMASK(7, 0) & ~BIT(1));
+		if (other) {
+			if (!is_power_of_2(other))
+				return -EPROTO;
+			return md1_runtime_header(md, &rings[__ffs(other)].rx, __ffs(other));
+		}
+
+		used = ccci_fifo_used(&rpc->rx, &rd, &wr);
+		if (used < 0)
+			return used;
+		if (!used) {
+			usleep_range(100, 200);
+			continue;
+		}
+		if (md->rpc_replies >= 24)
+			return -ELOOP;
+		ret = ccci_fifo_pop(&rpc->rx, (u8 *)in, sizeof(in));
+		if (ret == -EMSGSIZE) {
+			const struct ccci_fifo *rx = &rpc->rx;
+
+			/* The FIFO validated the frame but did not consume it. */
+			md->rx_queue = 1;
+			md->rx_length = readl(rx->data + rd + 4);
+			md->rx_channel = readl(rx->data + ((rd + 16) % rx->size)) & 0xffff;
+			if (md->rx_channel != 32)
+				return -EPROTO;
+			md->rpc_op = readl(rx->data + ((rd + 24) % rx->size));
+			md->rpc_args = readl(rx->data + ((rd + 28) % rx->size));
+			md->rpc_length = readl(rx->data + ((rd + 32) % rx->size));
+			md->rpc_slot = readl(rx->data + ((rd + 20) % rx->size));
+		}
+		if (ret < 0)
+			return ret;
+		if (ret < 28)
+			return -EPROTO;
+
+		channel = le32_to_cpu(in[2]);
+		md->rx_queue = 1;
+		md->rx_channel = channel & 0xffff;
+		md->rx_length = ret;
+		if (md->rx_channel != 32)
+			return -EPROTO;
+		md->rpc_op = le32_to_cpu(in[4]);
+		md->rpc_args = le32_to_cpu(in[5]);
+		md->rpc_length = le32_to_cpu(in[6]);
+		md->rpc_slot = le32_to_cpu(in[3]);
+		md->rpc_seq = (channel >> 16) & 0x7fff;
+		/*
+		 * The 6293 starts RX at -1, then permits repeated zeroes
+		 * before sequence checking starts. Only enforce an asserted
+		 * sequence. TX has its own independent counter.
+		 */
+		if ((channel & BIT(31)) && previous && md->rpc_seq != ((previous + 1) & 0x7fff))
+			return -EPROTO;
+		previous = md->rpc_seq;
+
+		ret = md1_rpc_eint(in, ret, md->rpc_replies, out);
+		if (ret < 0)
+			return ret;
+		if (md1_runtime_events(md) || (md->events & GENMASK(7, 0)) != BIT(1))
+			return -ECONNABORTED;
+		ret = ccci_fifo_push(&rpc->tx, (const u8 *)out, sizeof(out));
+		if (ret)
+			return ret;
+		/* The frame has been published. Never enqueue it twice. */
+		ret = mbox_send_message_sync(md->channels[1].chan, NULL);
+		if (ret)
+			return ret;
+		md->rpc_replies++;
+	}
+
+	return -ETIMEDOUT;
 }
 
 static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
@@ -156,6 +264,9 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	events = md->events & GENMASK(7, 0);
 	if (!is_power_of_2(events))
 		return -EPROTO;
+
+	if (md->board_rpc && events == BIT(1))
+		return md1_service_boot(md, data);
 
 	return md1_runtime_header(md, &data[__ffs(events)].rx, __ffs(events));
 }

@@ -101,6 +101,9 @@ struct mt6763_md1 {
 	u32 shutdown_selector;
 	u32 wake_selector;
 	struct md1_rail baseline;
+	u32 rpc_replies, rpc_seq;
+	u32 fs_op;
+	bool board_rpc;
 	u8 features[CCCI_FEATURE_COUNT];
 	bool released;
 	bool turn_verified;
@@ -573,11 +576,13 @@ enum md1_request {
 	MD1_FIRST_BOOT,
 	MD1_RUNTIME,
 	MD1_RUNTIME_RX,
+	MD1_BOARD_RPC,
 };
 
 static bool md1_live_request(enum md1_request request)
 {
-	return request == MD1_FIRST_BOOT || request == MD1_RUNTIME || request == MD1_RUNTIME_RX;
+	return request == MD1_FIRST_BOOT || request == MD1_RUNTIME ||
+	       request == MD1_RUNTIME_RX || request == MD1_BOARD_RPC;
 }
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -1038,9 +1043,9 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (!ret && md1_live_request(request)) {
 		enable_irq(md->wdt_irq);
 		ret = md1_first_boot(md);
-		if (!ret && request == MD1_RUNTIME_RX)
+		if (!ret && md->live_rx)
 			ret = md1_live_rx_start(md);
-		if (!ret && (request == MD1_RUNTIME || request == MD1_RUNTIME_RX))
+		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
 		ret = md1_wdt_finish(md, ret);
 	}
@@ -1199,7 +1204,10 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	if (md1_live_request(request)) {
 		int stop;
 
-		ret = request == MD1_RUNTIME_RX ? md1_live_rx_prepare(md) : 0;
+		if (request == MD1_RUNTIME_RX || request == MD1_BOARD_RPC)
+			ret = md1_live_rx_prepare(md);
+		else
+			ret = 0;
 		if (!ret)
 			ret = md1_first_memory(md);
 		if (!ret)
@@ -1277,7 +1285,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_RUNTIME_RX)
+	if (value < MD1_LOOPBACK || value > MD1_BOARD_RPC)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1305,6 +1313,10 @@ static int md1_request_set(void *data, u64 value)
 		md->events = 0;
 		md->shutdown_selector = 0;
 		md->wake_selector = 0;
+		md->board_rpc = value == MD1_BOARD_RPC;
+		md->rpc_replies = 0;
+		md->rpc_seq = 0;
+		md->fs_op = 0;
 		md->rpc_op = 0;
 		md->rpc_args = 0;
 		md->rpc_length = 0;
@@ -1346,6 +1358,10 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "wake_selector=%#x\n", md->wake_selector);
 	if (md->shutdown_selector)
 		seq_printf(s, "shutdown_selector=%#x\n", md->shutdown_selector);
+	if (md->fs_op)
+		seq_printf(s, "fs_op=%#x\n", md->fs_op);
+	if (md->board_rpc)
+		seq_printf(s, "rpc_replies=%u rpc_seq=%u\n", md->rpc_replies, md->rpc_seq);
 	if (md->rpc_op)
 		seq_printf(s, "rpc_op=%#x rpc_args=%u first_arg=%u slot=%u\n",
 			   md->rpc_op, md->rpc_args, md->rpc_length, md->rpc_slot);
