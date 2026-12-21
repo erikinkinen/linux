@@ -76,6 +76,9 @@ struct mt6763_md1 {
 	atomic_t wdt_count;
 	bool wdt_injected;
 	struct md1_cldma *quarantine;
+	struct md1_cldma *live_rx;
+	bool rx_programmed;
+	bool rx_enabled;
 	void __iomem *peer;
 	void __iomem *sram;
 	struct clk_bulk_data clks[3];
@@ -569,11 +572,12 @@ enum md1_request {
 	MD1_A9_TURN,
 	MD1_FIRST_BOOT,
 	MD1_RUNTIME,
+	MD1_RUNTIME_RX,
 };
 
 static bool md1_live_request(enum md1_request request)
 {
-	return request == MD1_FIRST_BOOT || request == MD1_RUNTIME;
+	return request == MD1_FIRST_BOOT || request == MD1_RUNTIME || request == MD1_RUNTIME_RX;
 }
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -763,6 +767,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 
 #include "mt6763-md1-handshake.h"
 #include "mt6763-md1-start.h"
+#include "mt6763-md1-live-rx.h"
 #include "mt6763-md1-runtime.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
@@ -1033,7 +1038,9 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (!ret && md1_live_request(request)) {
 		enable_irq(md->wdt_irq);
 		ret = md1_first_boot(md);
-		if (!ret && request == MD1_RUNTIME)
+		if (!ret && request == MD1_RUNTIME_RX)
+			ret = md1_live_rx_start(md);
+		if (!ret && (request == MD1_RUNTIME || request == MD1_RUNTIME_RX))
 			ret = md1_runtime_probe(md);
 		ret = md1_wdt_finish(md, ret);
 	}
@@ -1190,15 +1197,34 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	}
 
 	if (md1_live_request(request)) {
-		ret = md1_first_memory(md);
+		int stop;
+
+		ret = request == MD1_RUNTIME_RX ? md1_live_rx_prepare(md) : 0;
+		if (!ret)
+			ret = md1_first_memory(md);
 		if (!ret)
 			ret = md1_rail_cycle(md, request);
 		if (md->released && !md1_idle(md)) {
+			if (md->rx_enabled) {
+				disable_irq(md->engine.irq);
+				md->rx_enabled = false;
+			}
 			md1_contain(md);
 			return -EHOSTDOWN;
 		}
-		if (md->released && reset_control_bulk_reset(ARRAY_SIZE(md->resets), md->resets))
-			md->fault = true;
+		stop = md1_live_rx_finish(md);
+		if (stop == -EUCLEAN) {
+			md1_contain(md);
+			return stop;
+		}
+		if (stop)
+			ret = stop;
+		if (md->released) {
+			int count = md->engine.stats.resets ? 1 : ARRAY_SIZE(md->resets);
+
+			if (reset_control_bulk_reset(count, md->resets))
+				md->fault = true;
+		}
 	} else if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
 	    request == MD1_PACKETS || request == MD1_RX_START) {
 		ret = md1_check_queues(md, request);
@@ -1251,7 +1277,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_RUNTIME)
+	if (value < MD1_LOOPBACK || value > MD1_RUNTIME_RX)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;

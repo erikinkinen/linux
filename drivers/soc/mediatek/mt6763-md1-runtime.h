@@ -71,7 +71,7 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 	}
 	if (queue || md->rx_channel)
 		return -EOPNOTSUPP;
-	if (ccci_hs2(&state, &pkt, len))
+	if (used != CCCI_HEADER_SIZE + 16 || ccci_hs2(&state, &pkt, len))
 		return -EPROTO;
 	md->frames++;
 	md->hs_stage = state;
@@ -81,7 +81,7 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 static int md1_runtime_events(struct mt6763_md1 *md)
 {
 	md->events = md1_first_events(md);
-	if (atomic_read(&md->wdt_count))
+	if (atomic_read(&md->wdt_count) || (md->rx_enabled && completion_done(&md->engine.event)))
 		return -EIO;
 	if (md->events & GENMASK(23, 16))
 		return -ECONNABORTED;
@@ -135,6 +135,8 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	ret = md1_first_result(md);
 	if (ret)
 		return ret;
+	if (md->rx_enabled && completion_done(&md->engine.event))
+		return -EIO;
 	ret = mbox_send_message_sync(md->channels[MD1_HS_SRAM_CH].chan, NULL);
 	if (ret)
 		return ret;
@@ -142,6 +144,7 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	md->replies++;
 
 	ret = read_poll_timeout(md1_first_events, events,
+				(md->rx_enabled && completion_done(&md->engine.event)) ||
 				events != BIT(MD1_HS_SRAM_CH) || atomic_read(&md->wdt_count) ||
 				atomic_read(&md->channels[MD1_HS_SRAM_CH].count) != 1,
 				200, 4000000, false, md);
