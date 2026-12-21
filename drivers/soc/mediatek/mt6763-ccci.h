@@ -6,6 +6,13 @@
 
 struct device;
 
+struct mt6763_ccci_policy {
+	u32 clients;
+	u32 violation;
+	u32 groups;
+	bool attempted;
+};
+
 struct mt6763_ccci_locks {
 	u32 applied;
 	u32 denied;
@@ -39,5 +46,7 @@ struct mt6763_ccci_layout {
 int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);
 
 int mt6763_ccci_lock_md1(struct device *dev, struct mt6763_ccci_locks *locks);
+
+int mt6763_ccci_ap_policy(struct device *dev, struct mt6763_ccci_policy *policy, bool install);
 
 #endif

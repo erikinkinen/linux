@@ -613,6 +613,8 @@ int mt6763_ccci_lock_md1(struct device *dev, struct mt6763_ccci_locks *locks)
 }
 EXPORT_SYMBOL_GPL(mt6763_ccci_lock_md1);
 
+#include "mt6763-ccci-a9.h"
+
 static int mt6763_ccci_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;

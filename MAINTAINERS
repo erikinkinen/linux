@@ -30992,6 +30992,7 @@ F:	drivers/pmdomain/mediatek/mt6878-pm-domains.h
 F:	drivers/power/supply/mt6356-fg.c
 F:	drivers/regulator/mt6356-regulator.c
 F:	drivers/regulator/mt6369-vusb.c
+F:	drivers/soc/mediatek/mt6763-ccci-a9.h
 F:	drivers/soc/mediatek/mt6763-ccci-cldma.h
 F:	drivers/soc/mediatek/mt6763-ccci-hs.h
 F:	drivers/soc/mediatek/mt6763-ccci-ring.h
