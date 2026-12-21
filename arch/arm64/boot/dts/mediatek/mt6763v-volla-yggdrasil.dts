@@ -162,7 +162,8 @@
 		mediatek,audio-codec = <&mt6356_codec>;
 		audio-routing = "Headphones", "HPL",
 				"Headphones", "HPR",
-				"AIN0", "Internal Mic";
+				"AIN0", "Internal Mic",
+				"AIN1", "Headset Mic";
 	};
 };
 
