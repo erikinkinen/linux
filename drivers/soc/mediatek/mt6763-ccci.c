@@ -13,6 +13,7 @@
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 
+#include "mt6763-ccci.h"
 #include "mt6763-emi.h"
 
 #define MD1_IMAGE		BIT(0)
@@ -93,6 +94,8 @@ struct ccci_handoff {
 	u32 image_size;
 	u32 count;
 	u32 regions;
+	u32 lock_request;
+	u32 lock_readback;
 };
 
 static int ccci_get_region(struct device_node *np, const char *name,
@@ -269,6 +272,10 @@ static int ccci_validate_mpu(struct ccci_handoff *md, const u8 **entry)
 		/* Bit 31 requests locking and is not an access permission. */
 		apc0 = mt6763_emi_read(EMI_MPU_APC(id, 0));
 		apc1 = mt6763_emi_read(EMI_MPU_APC(id, 1));
+		if (le32_to_cpu(mpu[i].apc[0]) & EMI_MPU_LOCK)
+			md->lock_request |= BIT(id);
+		if (apc0 & EMI_MPU_LOCK)
+			md->lock_readback |= BIT(id);
 		if (((apc0 ^ le32_to_cpu(mpu[i].apc[0])) & ~EMI_MPU_LOCK) ||
 		    apc1 != le32_to_cpu(mpu[i].apc[1]))
 			return -EACCES;
@@ -341,11 +348,56 @@ static int ccci_handoff_show(struct seq_file *s, void *unused)
 	seq_printf(s, "CCB: %pr\n", &md->ccb);
 	seq_printf(s, "MD1 shared base: %#x\n", md->shared_md_addr);
 	seq_printf(s, "MD1 CCB base: %#x\n", md->ccb_md_addr);
+	seq_printf(s, "LK lock requests: %#x\n", md->lock_request);
+	seq_printf(s, "EMI lock bits returned: %#x\n", md->lock_readback);
 	seq_printf(s, "Verified EMI regions at probe: %#x\n", md->regions);
 	return 0;
 }
 
 DEFINE_SHOW_ATTRIBUTE(ccci_handoff);
+
+static struct platform_driver mt6763_ccci_driver;
+
+/*
+ * The LK directory is transient. Revalidate it before the first transfer
+ * of ownership and return a copy, never a pointer into modem memory.
+ * A clear request bit on readback does not establish the lock state.
+ */
+int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
+{
+	const struct ccci_handoff *saved;
+	struct ccci_handoff md = {};
+	int ret;
+
+	guard(device)(dev);
+	if (!device_is_bound(dev) || dev->driver != &mt6763_ccci_driver.driver)
+		return -ENODEV;
+
+	saved = dev_get_drvdata(dev);
+	md.shared = saved->shared;
+	md.ccb = saved->ccb;
+	md.firmware = saved->firmware;
+	ret = ccci_read_handoff(&md);
+	if (ret)
+		return ret;
+	if (md.count != saved->count || md.image_size != saved->image_size ||
+	    md.lock_request != saved->lock_request || md.lock_readback != saved->lock_readback)
+		return -ESTALE;
+
+	*layout = (struct mt6763_ccci_layout) {
+		.shared = md.shared.start,
+		.ccb = md.ccb.start,
+		.shared_size = resource_size(&md.shared),
+		.ccb_size = resource_size(&md.ccb),
+		.shared_md_addr = md.shared_md_addr,
+		.ccb_md_addr = md.ccb_md_addr,
+		.image_size = md.image_size,
+		.lock_request = md.lock_request,
+		.lock_readback = md.lock_readback,
+	};
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mt6763_ccci_snapshot);
 
 static int mt6763_ccci_probe(struct platform_device *pdev)
 {
