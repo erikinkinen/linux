@@ -30994,6 +30994,7 @@ F:	drivers/regulator/mt6356-regulator.c
 F:	drivers/regulator/mt6369-vusb.c
 F:	drivers/soc/mediatek/mt6763-ccci-a9.h
 F:	drivers/soc/mediatek/mt6763-ccci-cldma.h
+F:	drivers/soc/mediatek/mt6763-ccci-confirm.h
 F:	drivers/soc/mediatek/mt6763-ccci-hs.h
 F:	drivers/soc/mediatek/mt6763-ccci-ring.h
 F:	drivers/soc/mediatek/mt6763-ccci-runtime.h
@@ -31005,6 +31006,7 @@ F:	drivers/soc/mediatek/mt6763-md1-handshake.h
 F:	drivers/soc/mediatek/mt6763-md1-pll.h
 F:	drivers/soc/mediatek/mt6763-md1-power.h
 F:	drivers/soc/mediatek/mt6763-md1-queue.h
+F:	drivers/soc/mediatek/mt6763-md1-start.h
 F:	drivers/soc/mediatek/mt6763-md1.c
 F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h

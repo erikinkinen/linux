@@ -89,6 +89,8 @@ struct mt6763_md1 {
 	u32 ex_acks;
 	bool ex_assisted;
 	u32 hs_stage;
+	u32 confirmed;
+	u32 bus_stage;
 	unsigned int requests;
 	unsigned int frames;
 	unsigned int descriptors;
@@ -554,6 +556,7 @@ enum md1_request {
 	MD1_HS_NO_REPLY,
 	MD1_PROTECT,
 	MD1_BOOT_FAULT,
+	MD1_A9_TURN,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -742,6 +745,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 }
 
 #include "mt6763-md1-handshake.h"
+#include "mt6763-md1-start.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
 {
@@ -897,7 +901,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (!ret)
 		ret = md1_check_supply(md, MD1_PREPARED);
 	if (!ret && (request == MD1_EMPTY || request == MD1_PREFLIGHT ||
-		     request == MD1_RAIL || request == MD1_WATCHDOG)) {
+		     request == MD1_RAIL || request == MD1_WATCHDOG ||
+		     request == MD1_A9_TURN)) {
 		reinit_completion(&md->wdt_event);
 		enable_irq(md->wdt_irq);
 		ret = md1_check_queues(md, request == MD1_WATCHDOG ? request : MD1_EMPTY);
@@ -914,6 +919,12 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 		ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
 		if (!ret)
 			ret = md1_access_check(&md->layout, &md->rail[MD1_PREPARED]);
+	}
+
+	if (!ret && request == MD1_A9_TURN) {
+		ret = md1_a9_ready(md);
+		if (!ret)
+			ret = md1_switch_bus(md);
 	}
 
 	/* Drop temporary clock requests only after both power acks clear. */
@@ -1001,6 +1012,8 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 			if (md->policy.attempted)
 				return -EBUSY;
 			ret = mt6763_ccci_ack_boot_fault(md->handoff);
+			if (!ret)
+				md->policy.violation = 0;
 		} else if (request == MD1_LOCKS) {
 			ret = mt6763_ccci_lock_md1(md->handoff, &md->locks);
 		} else {
@@ -1019,6 +1032,20 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		if (!ret)
 			ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
 		return ret;
+	}
+
+	if (request == MD1_A9_TURN) {
+		ret = mt6763_ccci_confirm_a9(md->handoff, &md->policy, &md->confirmed);
+		if (ret == -EUCLEAN || !md1_idle(md) || !md1_gated(md)) {
+			md->fault = true;
+			return -EUCLEAN;
+		}
+		if (ret || md->confirmed != MD1_A9_LOCKS)
+			return ret ?: -EACCES;
+	} else if (md->policy.attempted) {
+		ret = mt6763_ccci_ap_policy(md->handoff, &md->policy, false);
+		if (ret)
+			return ret;
 	}
 
 	ret = md1_open(md);
@@ -1051,9 +1078,10 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	    request == MD1_PACKETS || request == MD1_RX_START) {
 		ret = md1_check_queues(md, request);
 	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT ||
-		   request == MD1_WATCHDOG) {
+		   request == MD1_WATCHDOG || request == MD1_A9_TURN) {
 		ret = md1_rail_cycle(md, request);
-	} else if (request == MD1_LOOPBACK || md1_exception_test(request) || request >= MD1_HS) {
+	} else if (request == MD1_LOOPBACK || md1_exception_test(request) ||
+		   (request >= MD1_HS && request <= MD1_HS_NO_REPLY)) {
 		if (request >= MD1_HS) {
 			ret = md1_handshake(md, request);
 		} else if (request == MD1_LOOPBACK) {
@@ -1077,6 +1105,8 @@ drop:
 	dev_pm_qos_remove_request(&vote);
 close:
 	md1_close(md);
+	if (md->policy.attempted && mt6763_ccci_ap_policy(md->handoff, &md->policy, false))
+		md->fault = true;
 	if (!md1_idle(md) || !md1_gated(md))
 		md->fault = true;
 	return md->fault ? -EUCLEAN : ret;
@@ -1088,7 +1118,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_BOOT_FAULT)
+	if (value < MD1_LOOPBACK || value > MD1_A9_TURN)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1112,6 +1142,8 @@ static int md1_request_set(void *data, u64 value)
 		md->replies = 0;
 		md->runtime_bytes = 0;
 		md->hs_stage = 0;
+		md->confirmed = 0;
+		md->bus_stage = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
 		md->hw.wdt_before = 0;
@@ -1137,6 +1169,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
+	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
 	seq_printf(s, "hs_stage=%u\n", md->hs_stage);
 	seq_printf(s, "wdt_irqs=%d injected=%u\n", atomic_read(&md->wdt_count),
 		   md->wdt_injected);

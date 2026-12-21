@@ -12,6 +12,7 @@
 #include <linux/seq_file.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/unaligned.h>
 
 #include "mt6763-ccci.h"
@@ -56,6 +57,14 @@ struct ccci_mpu {
 	__le32 apc[2];
 	__le32 related;
 } __packed;
+
+enum ccci_boot_latch {
+	CCCI_BOOT_UNKNOWN,
+	CCCI_BOOT_CLEAN,
+	CCCI_BOOT_PRESENT,
+	CCCI_BOOT_SAMPLED,
+	CCCI_BOOT_CLEARED,
+};
 
 enum ccci_entry {
 	HEADER_COUNT,
@@ -102,7 +111,10 @@ struct ccci_handoff {
 	u32 boot_status;
 	u32 boot_offset;
 	u32 boot_high;
+	enum ccci_boot_latch boot_latch;
 	bool boot_acked;
+	bool a9_banner;
+	bool consumed;
 	u32 regions;
 	u32 lock_request;
 	u32 lock_readback;
@@ -355,6 +367,7 @@ static int ccci_handoff_show(struct seq_file *s, void *unused)
 	const struct ccci_handoff *md = s->private;
 
 	seq_printf(s, "EMI status at probe: %#x\n", md->boot_status);
+	seq_printf(s, "A9 boot banner: %u\n", md->a9_banner);
 	seq_printf(s, "LK v2 tags: %u\n", md->count);
 	seq_printf(s, "MD1 image size: %u\n", md->image_size);
 	seq_printf(s, "Firmware: %pr\n", &md->firmware);
@@ -499,10 +512,26 @@ static int ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 		return -ENODEV;
 
 	saved = dev_get_drvdata(dev);
-	md.shared = saved->shared;
-	md.ccb = saved->ccb;
-	md.firmware = saved->firmware;
-	ret = ccci_read_handoff(&md);
+	if (saved->consumed) {
+		/* The directory is now modem debug memory. Recheck the
+		 * hardware against the immutable policy copied at probe.
+		 */
+		__le32 count = cpu_to_le32(MD1_MPU_COUNT);
+		const u8 *entry[ENTRY_COUNT] = {
+			[MPU_COUNT] = (const u8 *)&count,
+			[MPU_TABLE] = (const u8 *)saved->policy,
+		};
+
+		md = *saved;
+		md.lock_request = 0;
+		md.lock_readback = 0;
+		ret = ccci_validate_mpu(&md, entry);
+	} else {
+		md.shared = saved->shared;
+		md.ccb = saved->ccb;
+		md.firmware = saved->firmware;
+		ret = ccci_read_handoff(&md);
+	}
 	if (ret)
 		return ret;
 	if (md.count != saved->count || md.lk_size != saved->lk_size ||
@@ -520,6 +549,7 @@ static int ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 		.ccb_md_addr = md.ccb_md_addr,
 		.image_size = md.image_size,
 		.lk_size = md.lk_size,
+		.consumed = saved->consumed,
 		.lock_request = md.lock_request,
 		.lock_readback = md.lock_readback,
 	};
@@ -533,6 +563,30 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 	return ccci_snapshot(dev, layout);
 }
 EXPORT_SYMBOL_GPL(mt6763_ccci_snapshot);
+
+/* Return ownership of the boot directory to the modem once per LK load. */
+int mt6763_ccci_consume(struct device *dev, struct mt6763_ccci_layout *layout)
+{
+	struct ccci_handoff *saved;
+	int ret;
+
+	guard(device)(dev);
+	ret = ccci_snapshot(dev, layout);
+	if (ret)
+		return ret;
+	if (layout->consumed)
+		return -EALREADY;
+	if (!layout->ap_protected || !layout->emi_checked || layout->emi_invalid ||
+	    layout->emi_grants || layout->emi_overlaps)
+		return -EACCES;
+
+	saved = dev_get_drvdata(dev);
+	saved->consumed = true;
+	layout->consumed = true;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mt6763_ccci_consume);
 
 /*
  * A9 takes absolute 64 KiB page numbers. Reapply only the final APC0
@@ -643,8 +697,27 @@ static void __iomem *ccci_boot_emi(void)
 	return ioremap(regs.start, resource_size(&regs));
 }
 
+#include "mt6763-ccci-confirm.h"
+
+static int ccci_boot_pending(const struct ccci_handoff *md, void __iomem *emi)
+{
+	for (int i = 0; i < 16; i++)
+		if (readl(emi + A9_EMI_ABORT(i)) != (i ? 0 : BIT(1)) ||
+		    readl(emi + A9_EMI_RANGE(i)))
+			return -EBUSY;
+
+	/* Compare the complete transaction ID, including the variable bits. */
+	if (readl(emi + A9_EMI_MPUT_HIGH) != md->boot_high ||
+	    readl(emi + A9_EMI_MPUT) != md->boot_offset ||
+	    readl(emi + A9_EMI_MPUS) != md->boot_status)
+		return -ESTALE;
+
+	return 0;
+}
+
 static void ccci_record_boot_fault(struct device *dev, struct ccci_handoff *md)
 {
+	struct mt6763_ccci_policy policy = {};
 	void __iomem *emi = ccci_boot_emi();
 
 	if (!emi)
@@ -653,8 +726,13 @@ static void ccci_record_boot_fault(struct device *dev, struct ccci_handoff *md)
 	if (md->boot_status) {
 		md->boot_offset = readl(emi + A9_EMI_MPUT);
 		md->boot_high = readl(emi + A9_EMI_MPUT_HIGH);
+		if (!ccci_boot_pending(md, emi))
+			md->boot_latch = CCCI_BOOT_PRESENT;
 		dev_warn(dev, "EMI violation at probe: status %#x offset %#x:%08x\n",
 			 md->boot_status, md->boot_high, md->boot_offset);
+	} else if (ccci_a9_clean(&policy, emi)) {
+		/* A missing or partially cleared bank is not a clean handoff. */
+		md->boot_latch = CCCI_BOOT_CLEAN;
 	}
 	iounmap(emi);
 }
@@ -676,22 +754,44 @@ static bool ccci_a9_boot_read(const struct ccci_handoff *md)
 	}
 }
 
+static bool ccci_a9_boot_valid(const struct ccci_handoff *md)
+{
+	if (md->boot_latch == CCCI_BOOT_CLEAN) {
+		if (md->boot_status || md->boot_offset || md->boot_high)
+			return false;
+	} else if (md->boot_high || !ccci_a9_boot_read(md)) {
+		return false;
+	}
+
+	return ccci_a9_match(1, 0x1460, 0x1463, 0x80b6db69, 0x00b6db6d);
+}
+
 static int ccci_rearm_emi(struct ccci_handoff *md, void __iomem *emi)
 {
-	if (md->boot_acked || md->boot_high || !ccci_a9_boot_read(md) ||
-	    !ccci_a9_match(1, 0x1460, 0x1463, 0x80b6db69, 0x00b6db6d))
+	struct mt6763_ccci_policy policy = {};
+	int ret;
+
+	if (md->boot_acked)
 		return -EACCES;
+	if (!ccci_a9_boot_valid(md)) {
+		md->boot_latch = CCCI_BOOT_UNKNOWN;
+		return -EACCES;
+	}
 
-	for (int i = 0; i < 16; i++)
-		if (readl(emi + A9_EMI_ABORT(i)) != (i ? 0 : BIT(1)) ||
-		    readl(emi + A9_EMI_RANGE(i)))
-			return -EBUSY;
-
-	/* Compare the complete transaction ID, including the variable bits. */
-	if (readl(emi + A9_EMI_MPUT_HIGH) != md->boot_high ||
-	    readl(emi + A9_EMI_MPUT) != md->boot_offset ||
-	    readl(emi + A9_EMI_MPUS) != md->boot_status)
-		return -ESTALE;
+	/* Consume a clean handoff once, without acknowledging any new fault. */
+	if (md->boot_latch == CCCI_BOOT_CLEAN || md->boot_latch == CCCI_BOOT_CLEARED) {
+		if (!ccci_a9_clean(&policy, emi)) {
+			md->boot_latch = CCCI_BOOT_UNKNOWN;
+			return -ESTALE;
+		}
+		md->boot_acked = true;
+		return 0;
+	}
+	if (md->boot_latch != CCCI_BOOT_PRESENT)
+		return -EACCES;
+	ret = ccci_boot_pending(md, emi);
+	if (ret)
+		return ret;
 
 	/* Acknowledge only the recorded domain bit and its debug latch. */
 	md->boot_acked = true;
@@ -709,16 +809,22 @@ int mt6763_ccci_ack_boot_fault(struct device *dev)
 	int ret;
 
 	guard(device)(dev);
-	if (!device_is_bound(dev) || dev->driver != &mt6763_ccci_driver.driver)
+	if (!ccci_a9_verified(dev))
 		return -ENODEV;
 
 	md = dev_get_drvdata(dev);
 	emi = ccci_boot_emi();
-	if (!emi)
+	if (!emi) {
+		md->boot_latch = CCCI_BOOT_UNKNOWN;
 		return -ENODEV;
+	}
 	ret = ccci_rearm_emi(md, emi);
 	iounmap(emi);
-	if (!ret)
+	if (!ret && md->boot_latch == CCCI_BOOT_CLEAN)
+		dev_info(dev, "Verified clean EMI state at probe and modem startup\n");
+	else if (!ret && md->boot_latch == CCCI_BOOT_CLEARED)
+		dev_info(dev, "Verified recorded AP read fault cleared across firmware sleep\n");
+	else if (!ret)
 		dev_info(dev, "Acknowledged recorded AP read fault, EMI monitoring rearmed\n");
 	return ret;
 }
@@ -756,6 +862,10 @@ static int mt6763_ccci_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot validate LK modem handoff\n");
 
+	/* The BL31 boot banner can roll out of the circular log before MD1 starts. */
+	if (of_machine_is_compatible("volla,yggdrasil"))
+		md->a9_banner = ccci_a9_build();
+
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_file("mt6763-ccci", 0400, NULL, md,
 					  &ccci_handoff_fops);
@@ -771,6 +881,61 @@ static void mt6763_ccci_remove(struct platform_device *pdev)
 	debugfs_remove(md->debugfs);
 }
 
+/*
+ * State 5 can clear the entire EMI violation bank before WWAN first starts.
+ * The device PM core holds the same device lock as the explicit ACK path.
+ * Keep the original tuple immutable and discard the proof on any mismatch.
+ */
+static void ccci_track_boot_fault(struct device *dev, bool resume)
+{
+	struct ccci_handoff *md = dev_get_drvdata(dev);
+	enum ccci_boot_latch before = md->boot_latch;
+	struct mt6763_ccci_policy policy = {};
+	void __iomem *emi;
+	bool valid;
+
+	lockdep_assert_held(&dev->mutex);
+	if (md->boot_acked || before == CCCI_BOOT_UNKNOWN ||
+	    pm_suspend_target_state != PM_SUSPEND_MEM || !pm_suspend_via_firmware())
+		return;
+
+	valid = ccci_a9_verified(dev) && ccci_a9_boot_valid(md);
+	md->boot_latch = CCCI_BOOT_UNKNOWN;
+	if (!valid)
+		return;
+	emi = ccci_boot_emi();
+	if (!emi)
+		return;
+
+	if (before == CCCI_BOOT_CLEAN || before == CCCI_BOOT_CLEARED ||
+	    (resume && before == CCCI_BOOT_SAMPLED && pm_resume_via_firmware() &&
+	     !readl(emi + A9_EMI_MPUS))) {
+		if (ccci_a9_clean(&policy, emi))
+			md->boot_latch = before == CCCI_BOOT_CLEAN ? before : CCCI_BOOT_CLEARED;
+	} else if (before == (resume ? CCCI_BOOT_SAMPLED : CCCI_BOOT_PRESENT) &&
+		   !ccci_boot_pending(md, emi)) {
+		md->boot_latch = resume ? CCCI_BOOT_PRESENT : CCCI_BOOT_SAMPLED;
+	}
+	iounmap(emi);
+}
+
+static int mt6763_ccci_suspend(struct device *dev)
+{
+	ccci_track_boot_fault(dev, false);
+	return 0;
+}
+
+static int mt6763_ccci_resume(struct device *dev)
+{
+	ccci_track_boot_fault(dev, true);
+	return 0;
+}
+
+static const struct dev_pm_ops mt6763_ccci_pm_ops = {
+	.suspend = mt6763_ccci_suspend,
+	.resume = mt6763_ccci_resume,
+};
+
 static const struct of_device_id mt6763_ccci_match[] = {
 	{ .compatible = "mediatek,mt6763-ccci-lk" },
 	{ }
@@ -782,7 +947,9 @@ static struct platform_driver mt6763_ccci_driver = {
 	.remove = mt6763_ccci_remove,
 	.driver = {
 		.name = "mt6763-ccci",
+		.suppress_bind_attrs = true,
 		.of_match_table = mt6763_ccci_match,
+		.pm = pm_sleep_ptr(&mt6763_ccci_pm_ops),
 	},
 };
 module_platform_driver(mt6763_ccci_driver);
