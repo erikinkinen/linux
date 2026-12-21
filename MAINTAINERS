@@ -31002,6 +31002,7 @@ F:	drivers/soc/mediatek/mt6763-emi.h
 F:	drivers/soc/mediatek/mt6763-md1-dma.h
 F:	drivers/soc/mediatek/mt6763-md1-pll.h
 F:	drivers/soc/mediatek/mt6763-md1-power.h
+F:	drivers/soc/mediatek/mt6763-md1-queue.h
 F:	drivers/soc/mediatek/mt6763-md1.c
 F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h

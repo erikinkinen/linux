@@ -65,6 +65,8 @@ struct md1_dma_stats {
 	u32 rx;
 	u32 pending;
 	u32 posted;
+	u32 sent;
+	u32 received;
 	u32 resets;
 	u32 timeouts;
 	u32 active;

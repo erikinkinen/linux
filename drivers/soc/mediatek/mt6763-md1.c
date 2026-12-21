@@ -23,6 +23,7 @@
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mt6763-dvfsrc.h>
 #include <linux/suspend.h>
+#include <linux/unaligned.h>
 
 #include "mt6763-ccci.h"
 #include "mt6763-ccci-cldma.h"
@@ -31,6 +32,7 @@
 #include "mt6763-md1-dma.h"
 #include "mt6763-md1-pll.h"
 #include "mt6763-md1-power.h"
+#include "mt6763-md1-queue.h"
 
 #define MD1_CCIF_GATES		(BIT(23) | BIT(26))
 #define MD1_CCIF1_GATES		GENMASK(13, 12)
@@ -407,85 +409,87 @@ static int md1_loopback(struct mt6763_md1 *md)
 	return ret;
 }
 
-struct md1_rx_buffer {
-	void *data;
-	dma_addr_t dma;
-};
-
-struct md1_cldma {
-	struct cldma_gpd *descriptors;
-	dma_addr_t dma;
-	unsigned int mapped;
-	struct md1_rx_buffer buffers[CLDMA_RX_COUNT];
-};
-
-#define MD1_GPD_COUNT	(CLDMA_RX_COUNT + CLDMA_TX_RINGS * CLDMA_TX_COUNT)
-#define MD1_GPD_SIZE	(MD1_GPD_COUNT * sizeof(struct cldma_gpd))
-
-static void md1_free_queues(struct device *dev, struct md1_cldma *dma)
+static int md1_check_packet(void *context, u8 interface, const u8 *data, size_t length)
 {
-	while (dma->mapped) {
-		struct md1_rx_buffer *buf = &dma->buffers[--dma->mapped];
+	unsigned int *sequence = context;
 
-		dma_unmap_single(dev, buf->dma, CLDMA_RX_SIZE, DMA_FROM_DEVICE);
-		kfree(buf->data);
-	}
-	if (dma->descriptors)
-		dma_free_coherent(dev, MD1_GPD_SIZE, dma->descriptors, dma->dma);
-}
-
-static int md1_prepare_ring(struct device *dev, struct md1_cldma *dma,
-			    unsigned int start, unsigned int count, bool receive)
-{
-	for (unsigned int i = 0; i < count; i++) {
-		unsigned int next = start + (i + 1) % count;
-		dma_addr_t addr = 0;
-		int ret;
-
-		if (receive) {
-			struct md1_rx_buffer *buf = &dma->buffers[i];
-
-			buf->data = kmalloc(CLDMA_RX_SIZE, GFP_KERNEL);
-			if (!buf->data)
-				return -ENOMEM;
-			addr = dma_map_single(dev, buf->data, CLDMA_RX_SIZE, DMA_FROM_DEVICE);
-			if (dma_mapping_error(dev, addr)) {
-				kfree(buf->data);
-				return -EIO;
-			}
-			buf->dma = addr;
-			dma->mapped++;
-		}
-
-		ret = cldma_prepare_gpd(&dma->descriptors[start + i], receive,
-					dma->dma + next * sizeof(struct cldma_gpd), addr);
-		if (ret)
-			return ret;
-	}
+	if (interface != (*sequence & 0x1f) || length != sizeof(__le32) ||
+	    get_unaligned_le32(data) != *sequence)
+		return -EBADMSG;
+	(*sequence)++;
 	return 0;
 }
 
-static int md1_prepare_queues(struct device *dev, struct md1_cldma *dma)
+static int md1_peer_reply(struct md1_packets *packets, unsigned int q, unsigned int index)
 {
+	struct md1_cldma *dma = packets->dma;
+	struct device *dev = packets->dev;
+	struct md1_rx_buffer *buf = &dma->buffers[packets->rx];
+	struct cldma_gpd *rx = &dma->descriptors[packets->rx];
+	struct md1_tx_buffer *src = &packets->tx[q].buffers[index];
+	struct cldma_gpd *tx = md1_tx_gpd(dma, q, index);
+	u8 *data = buf->data;
+
+	if (!dma->peer || !(tx->flags & CLDMA_HWO) || !(rx->flags & CLDMA_HWO) ||
+	    src->length > CLDMA_RX_SIZE - MD1_LHIF_SIZE)
+		return -EIO;
+	dma_sync_single_for_cpu(dev, src->dma, src->length, DMA_TO_DEVICE);
+	dma_sync_single_for_cpu(dev, buf->dma, CLDMA_RX_SIZE, DMA_BIDIRECTIONAL);
+	put_unaligned_le32((u32)tx->tx.interface << 24, data);
+	memcpy(data + MD1_LHIF_SIZE, src->data, src->length);
+	dma_sync_single_for_device(dev, buf->dma, CLDMA_RX_SIZE, DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(dev, src->dma, src->length, DMA_TO_DEVICE);
+	rx->length = cpu_to_le16(MD1_LHIF_SIZE + src->length);
+	WRITE_ONCE(tx->flags, CLDMA_IOC);
+	WRITE_ONCE(rx->flags, CLDMA_IOC);
+	return 0;
+}
+
+/* Emulate writeback only on rings whose bases were never programmed. */
+static int md1_packet_loop(struct md1_packets *packets, struct md1_dma_stats *stats)
+{
+	struct md1_cldma *dma = packets->dma;
+	unsigned int sequence = 0;
 	int ret;
 
-	static_assert(sizeof(struct cldma_gpd) == 16);
-	dma->descriptors = dma_alloc_coherent(dev, MD1_GPD_SIZE, &dma->dma, GFP_KERNEL);
-	if (!dma->descriptors)
-		return -ENOMEM;
+	packets->receive = md1_check_packet;
+	packets->context = &sequence;
+	for (unsigned int i = 0; i < CLDMA_RX_COUNT; i++)
+		md1_publish(&dma->descriptors[i]);
 
-	ret = md1_prepare_ring(dev, dma, 0, CLDMA_RX_COUNT, true);
-	if (ret)
-		return ret;
+	for (unsigned int i = 0; i <= CLDMA_TX_COUNT; i++) {
+		for (unsigned int q = 0; q < CLDMA_TX_RINGS; q++) {
+			__le32 payload = cpu_to_le32(sequence);
 
-	for (unsigned int i = 0; i < CLDMA_TX_RINGS; i++) {
-		unsigned int start = CLDMA_RX_COUNT + i * CLDMA_TX_COUNT;
-
-		ret = md1_prepare_ring(dev, dma, start, CLDMA_TX_COUNT, false);
-		if (ret)
-			return ret;
+			ret = md1_tx_submit(packets, q, sequence & 0x1f, &payload, sizeof(payload));
+			if (ret)
+				return ret;
+			ret = md1_peer_reply(packets, q, i % CLDMA_TX_COUNT);
+			if (ret)
+				return ret;
+			ret = md1_service(packets, stats, BIT(q), CLDMA_RX_DONE);
+			if (ret)
+				return ret;
+		}
 	}
+	if (sequence != (CLDMA_TX_COUNT + 1) * CLDMA_TX_RINGS ||
+	    stats->received != sequence || stats->sent != sequence)
+		return -EIO;
 	return 0;
+}
+
+static int md1_test_packets(struct device *dev, struct md1_cldma *dma, struct md1_dma_stats *stats)
+{
+	struct md1_packets *packets __free(kvfree) = kvzalloc_obj(*packets);
+	int ret;
+
+	if (!packets)
+		return -ENOMEM;
+	packets->dev = dev;
+	packets->dma = dma;
+	ret = md1_packet_loop(packets, stats);
+	md1_cancel_packets(packets);
+	return ret;
 }
 
 /* Validate the mappings independently with MD1_QUEUES. */
@@ -498,6 +502,7 @@ enum md1_request {
 	MD1_EMPTY,
 	MD1_TIMEOUT,
 	MD1_RX_POST,
+	MD1_PACKETS,
 };
 
 /* After reset the peer must have left every isolated descriptor untouched. */
@@ -530,6 +535,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 	if (!dma)
 		return -ENOMEM;
 
+	dma->peer = request == MD1_PACKETS;
 	ret = md1_prepare_queues(md->dev, dma);
 	if (!ret) {
 		md->descriptors = MD1_GPD_COUNT;
@@ -543,7 +549,9 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 			ret = -EBUSY;
 		}
 	}
-	if (!ret && request != MD1_QUEUES) {
+	if (!ret && dma->peer) {
+		ret = md1_test_packets(md->dev, dma, &md->engine.stats);
+	} else if (!ret && request != MD1_QUEUES) {
 		struct cldma_gpd *rx = request == MD1_RX_POST ? dma->descriptors : NULL;
 		int stop;
 
@@ -729,7 +737,8 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		goto disable;
 	}
 
-	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST) {
+	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
+	    request == MD1_PACKETS) {
 		ret = md1_check_queues(md, request);
 	} else if (request == MD1_LOOPBACK) {
 		ret = md1_check_sram(md);
@@ -760,7 +769,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_RX_POST)
+	if (value < MD1_LOOPBACK || value > MD1_PACKETS)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -822,6 +831,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	if (md->descriptors)
 		seq_printf(s, "l3_tx=%#x,%#x l3_rx=%#x,%#x\n",
 			   stats->l3_tx[0], stats->l3_tx[1], stats->l3_rx[0], stats->l3_rx[1]);
+	if (stats->sent || stats->received)
+		seq_printf(s, "packets=synthetic tx=%u rx=%u\n", stats->sent, stats->received);
 	if (md->layout.image_size) {
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
 			   md->layout.lock_request, md->layout.lock_readback);
