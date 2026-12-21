@@ -1124,6 +1124,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 			   (md->layout.lock_request | (u32)MD1_REQUIRED_LOCKS) &
 			   ~md->layout.lock_readback, md->layout.ap_protected,
 			   md->layout.ap_locked);
+		seq_printf(s, "lk_size=%u\n", md->layout.lk_size);
 		seq_printf(s, "ap_checked=%u ap_empty=%u\n",
 			   md->layout.ap_checked, md->layout.ap_empty);
 		seq_printf(s, "emi_checked=%u active_regions=%#x invalid_regions=%#x\n",

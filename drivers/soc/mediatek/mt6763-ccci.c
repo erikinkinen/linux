@@ -98,6 +98,7 @@ struct ccci_handoff {
 	u32 ccb_md_addr;
 	u32 image_size;
 	u32 count;
+	u32 lk_size;
 	u32 regions;
 	u32 lock_request;
 	u32 lock_readback;
@@ -341,6 +342,7 @@ static int ccci_read_handoff(struct ccci_handoff *md)
 		return ret;
 
 	md->count = count;
+	md->lk_size = size;
 	return ccci_validate_mpu(md, entry);
 }
 
@@ -498,7 +500,8 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 	ret = ccci_read_handoff(&md);
 	if (ret)
 		return ret;
-	if (md.count != saved->count || md.image_size != saved->image_size ||
+	if (md.count != saved->count || md.lk_size != saved->lk_size ||
+	    md.image_size != saved->image_size ||
 	    md.lock_request != saved->lock_request || md.lock_readback != saved->lock_readback ||
 	    memcmp(md.policy, saved->policy, sizeof(md.policy)))
 		return -ESTALE;
@@ -511,6 +514,7 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 		.shared_md_addr = md.shared_md_addr,
 		.ccb_md_addr = md.ccb_md_addr,
 		.image_size = md.image_size,
+		.lk_size = md.lk_size,
 		.lock_request = md.lock_request,
 		.lock_readback = md.lock_readback,
 	};

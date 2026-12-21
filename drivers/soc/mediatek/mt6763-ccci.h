@@ -27,6 +27,7 @@ struct mt6763_ccci_layout {
 	u32 emi_grants;
 	u32 emi_overlaps;
 	bool emi_checked;
+	u32 lk_size;
 };
 
 int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);
