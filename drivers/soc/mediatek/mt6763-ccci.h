@@ -6,6 +6,12 @@
 
 struct device;
 
+struct mt6763_ccci_locks {
+	u32 applied;
+	u32 denied;
+	u32 failed;
+};
+
 /* AP physical and modem bus addresses are deliberately kept separate. */
 struct mt6763_ccci_layout {
 	phys_addr_t shared;
@@ -31,5 +37,7 @@ struct mt6763_ccci_layout {
 };
 
 int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);
+
+int mt6763_ccci_lock_md1(struct device *dev, struct mt6763_ccci_locks *locks);
 
 #endif

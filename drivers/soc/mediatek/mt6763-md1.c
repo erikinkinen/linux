@@ -81,6 +81,7 @@ struct mt6763_md1 {
 	struct reset_control_bulk_data resets[3];
 	struct md1_channel channels[24];
 	struct mt6763_ccci_layout layout;
+	struct mt6763_ccci_locks locks;
 	struct dentry *debugfs;
 	struct mutex lock; /* Serialize pre-boot and diagnostic requests. */
 	u32 ex_events;
@@ -541,6 +542,7 @@ enum md1_request {
 	MD1_EX_TIMEOUT,
 	MD1_EX_ORDER,
 	MD1_EX_EARLY,
+	MD1_LOCKS,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -978,6 +980,17 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	if (ret)
 		return ret;
 
+	if (request == MD1_LOCKS) {
+		if (!md1_idle(md) || !md1_gated(md))
+			return -EBUSY;
+		ret = mt6763_ccci_lock_md1(md->handoff, &md->locks);
+		if (ret == -EUCLEAN || !md1_idle(md) || !md1_gated(md)) {
+			md->fault = true;
+			return -EUCLEAN;
+		}
+		return ret;
+	}
+
 	ret = md1_open(md);
 	if (ret)
 		goto close;
@@ -1043,7 +1056,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_EX_EARLY)
+	if (value < MD1_LOOPBACK || value > MD1_LOCKS)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -1061,6 +1074,7 @@ static int md1_request_set(void *data, u64 value)
 		md->wdt_injected = false;
 		atomic_set(&md->wdt_count, 0);
 		memset(&md->layout, 0, sizeof(md->layout));
+		memset(&md->locks, 0, sizeof(md->locks));
 		memset(&md->engine.stats, 0, sizeof(md->engine.stats));
 		md->frames = 0;
 		md->descriptors = 0;
@@ -1124,6 +1138,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 			   (md->layout.lock_request | (u32)MD1_REQUIRED_LOCKS) &
 			   ~md->layout.lock_readback, md->layout.ap_protected,
 			   md->layout.ap_locked);
+		seq_printf(s, "lock_applied=%#x lock_denied=%#x lock_failed=%#x\n",
+			   md->locks.applied, md->locks.denied, md->locks.failed);
 		seq_printf(s, "lk_size=%u\n", md->layout.lk_size);
 		seq_printf(s, "ap_checked=%u ap_empty=%u\n",
 			   md->layout.ap_checked, md->layout.ap_empty);

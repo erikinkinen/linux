@@ -483,13 +483,13 @@ static void ccci_audit_emi(const struct ccci_handoff *md, struct mt6763_ccci_lay
  * of ownership and return a copy, never a pointer into modem memory.
  * A clear request bit on readback does not establish the lock state.
  */
-int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
+static int ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 {
 	const struct ccci_handoff *saved;
 	struct ccci_handoff md = {};
 	int ret;
 
-	guard(device)(dev);
+	lockdep_assert_held(&dev->mutex);
 	if (!device_is_bound(dev) || dev->driver != &mt6763_ccci_driver.driver)
 		return -ENODEV;
 
@@ -521,7 +521,97 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 	ccci_audit_emi(&md, layout);
 	return 0;
 }
+
+int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
+{
+	guard(device)(dev);
+	return ccci_snapshot(dev, layout);
+}
 EXPORT_SYMBOL_GPL(mt6763_ccci_snapshot);
+
+/*
+ * A9 takes absolute 64 KiB page numbers. Reapply only the final APC0
+ * request for the regions LK marked for locking. Never change a range
+ * or permission, or touch the other group or an unlocked region.
+ */
+static int ccci_lock_region(const struct ccci_mpu *mpu, struct mt6763_ccci_locks *locks)
+{
+	u32 id = le32_to_cpu(mpu->region);
+	u32 first = le32_to_cpu(mpu->start) >> 16;
+	u32 last = le32_to_cpu(mpu->end) >> 16;
+	u32 apc = le32_to_cpu(mpu->apc[0]);
+	struct ccci_emi_region before, after;
+	struct arm_smccc_res res;
+
+	if (!(apc & EMI_MPU_LOCK) || id >= 32 || first < (SZ_1G >> 16) || first > last)
+		return -EINVAL;
+	ccci_read_emi(id, &before);
+	if (before.start != first - (SZ_1G >> 16) || before.end != last - (SZ_1G >> 16) ||
+	    before.apc0 != (apc & ~EMI_MPU_LOCK) || before.apc1 != le32_to_cpu(mpu->apc[1]))
+		return -ESTALE;
+
+	arm_smccc_smc(MT6763_SIP_EMIMPU_SET, first | (id << 24), last, apc, 0, 0, 0, 0, &res);
+	ccci_read_emi(id, &after);
+	if (memcmp(&before, &after, sizeof(after)))
+		return -EUCLEAN;
+
+	/*
+	 * The Yggdrasil A9 monitor denies SET on a privately locked
+	 * region. Keep denials separate from requests it accepted.
+	 */
+	if (res.a0 == MT6763_SIP_DENIED)
+		locks->denied |= BIT(id);
+	else if (!res.a0)
+		locks->applied |= BIT(id);
+	else
+		return -EIO;
+
+	return 0;
+}
+
+/* Explicit operation only. The caller serializes MD1 and keeps it off. */
+int mt6763_ccci_lock_md1(struct device *dev, struct mt6763_ccci_locks *locks)
+{
+	const u32 required = GENMASK(11, 9) | GENMASK(16, 13) | BIT(20);
+	struct mt6763_ccci_layout before, after;
+	const struct ccci_handoff *saved;
+	int ret;
+
+	*locks = (struct mt6763_ccci_locks){};
+	if (!of_machine_is_compatible("volla,yggdrasil"))
+		return -ENODEV;
+
+	guard(device)(dev);
+	ret = ccci_snapshot(dev, &before);
+	if (ret)
+		return ret;
+	if (!before.emi_checked || before.emi_invalid || before.emi_grants ||
+	    before.emi_overlaps || before.lock_request != required ||
+	    (before.emi_active & MD1_MPU_MASK) != MD1_MPU_MASK)
+		return -EACCES;
+
+	saved = dev_get_drvdata(dev);
+	for (int i = 0; i < MD1_MPU_COUNT; i++) {
+		const struct ccci_mpu *mpu = &saved->policy[i];
+		u32 id = le32_to_cpu(mpu->region);
+
+		if (!(required & BIT(id)) || (before.lock_readback & BIT(id)))
+			continue;
+		ret = ccci_lock_region(mpu, locks);
+		if (ret) {
+			locks->failed |= BIT(id);
+			return ret;
+		}
+	}
+
+	ret = ccci_snapshot(dev, &after);
+	if (ret || !after.emi_checked || after.emi_invalid || after.emi_grants ||
+	    after.emi_overlaps || before.emi_active != after.emi_active)
+		return -EUCLEAN;
+
+	return locks->denied ? -EACCES : 0;
+}
+EXPORT_SYMBOL_GPL(mt6763_ccci_lock_md1);
 
 static int mt6763_ccci_probe(struct platform_device *pdev)
 {

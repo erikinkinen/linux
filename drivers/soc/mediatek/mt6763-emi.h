@@ -8,6 +8,8 @@
 
 #define EMI_MPU_LOCK			BIT(31)
 #define MT6763_SIP_EMIMPU_READ		MTK_SIP_SMC_CMD(0x208)
+#define MT6763_SIP_EMIMPU_SET		MTK_SIP_SMC_CMD(0x209)
+#define MT6763_SIP_DENIED		(-4UL)
 #define EMI_MPU_SA(n)			(0x100 + (n) * 4)
 #define EMI_MPU_EA(n)			(0x200 + (n) * 4)
 #define EMI_MPU_APC(n, group)		(0x300 + (n) * 4 + (group) * 0x100)
