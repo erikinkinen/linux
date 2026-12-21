@@ -102,6 +102,8 @@ struct mt6763_md1 {
 	u32 wake_selector;
 	struct md1_rail baseline;
 	u32 rpc_replies, rpc_seq;
+	u32 disk_blocks;
+	bool disk_replied;
 	u32 fs_op;
 	u32 fs_data, fs_channel, fs_slot, fs_args, fs_first, fs_second;
 	bool board_rpc;
@@ -1280,7 +1282,7 @@ close:
 	return md->fault ? -EUCLEAN : ret;
 }
 
-static int md1_request_set(void *data, u64 value)
+static int md1_run_request(void *data, u64 value, u32 blocks)
 {
 	struct mt6763_md1 *md = data;
 	unsigned int flags;
@@ -1317,6 +1319,8 @@ static int md1_request_set(void *data, u64 value)
 		md->board_rpc = value == MD1_BOARD_RPC;
 		md->rpc_replies = 0;
 		md->rpc_seq = 0;
+		md->disk_blocks = blocks;
+		md->disk_replied = false;
 		md->fs_op = 0;
 		md->fs_data = 0;
 		md->fs_channel = 0;
@@ -1347,7 +1351,22 @@ static int md1_request_set(void *data, u64 value)
 	unlock_system_sleep(flags);
 	return ret;
 }
+
+static int md1_request_set(void *data, u64 value)
+{
+	return md1_run_request(data, value, 0);
+}
 DEFINE_DEBUGFS_ATTRIBUTE(md1_request_fops, NULL, md1_request_set, "%llu\n");
+
+/* Opt in to a single disk reply for this boot only. No path or file I/O. */
+static int md1_disk_boot_set(void *data, u64 blocks)
+{
+	if (!blocks || blocks > MD1_DISK_MAX_BLOCKS)
+		return -EINVAL;
+
+	return md1_run_request(data, MD1_BOARD_RPC, blocks);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_disk_boot_fops, NULL, md1_disk_boot_set, "%llu\n");
 
 static int md1_status_show(struct seq_file *s, void *unused)
 {
@@ -1365,6 +1384,9 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "wake_selector=%#x\n", md->wake_selector);
 	if (md->shutdown_selector)
 		seq_printf(s, "shutdown_selector=%#x\n", md->shutdown_selector);
+	if (md->disk_blocks)
+		seq_printf(s, "disk_blocks=%u disk_replied=%u\n",
+			   md->disk_blocks, md->disk_replied);
 	if (md->fs_op)
 		seq_printf(s, "fs_op=%#x\n", md->fs_op);
 	if (md->fs_channel)
@@ -1619,6 +1641,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
+	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
 	return 0;
 }
 

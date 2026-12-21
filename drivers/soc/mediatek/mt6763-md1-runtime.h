@@ -2,6 +2,7 @@
 #ifndef __MT6763_MD1_RUNTIME_H
 #define __MT6763_MD1_RUNTIME_H
 
+#include "mt6763-md1-disk.h"
 #include "mt6763-md1-rpc-eint.h"
 
 /* Only the transport and debug areas prepared for this short boot exist. */
@@ -43,48 +44,51 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 {
 	enum ccci_handshake state = CCCI_WAIT_HS2;
 	struct ccci_query pkt = {};
+	void __iomem *frame;
 	u32 rd, wr, len, end;
+	u32 offset = queue == 4 && md->disk_replied ? 64 : 0;
 	int used = ccci_fifo_used(rx, &rd, &wr);
 
-	if (used < CCCI_HEADER_SIZE + 16 || rd)
+	if (used < CCCI_HEADER_SIZE + 16 || rd != offset || used > rx->size - rd)
 		return -EPROTO;
+	frame = rx->data + rd;
 	/* Sample the committed producer index before the frame. */
 	rmb();
-	if (readl(rx->data) != CCCI_FRAME_HEAD)
+	if (readl(frame) != CCCI_FRAME_HEAD)
 		return -EPROTO;
-	len = readl(rx->data + 4);
+	len = readl(frame + 4);
 	if (len < CCCI_HEADER_SIZE || len > used - 16U)
 		return -EPROTO;
 	end = 8 + ALIGN(len, 8);
-	if (readl(rx->data + end) != CCCI_FRAME_TAIL ||
-	    readl(rx->data + end + 4) != CCCI_FRAME_TAIL)
+	if (readl(frame + end) != CCCI_FRAME_TAIL ||
+	    readl(frame + end + 4) != CCCI_FRAME_TAIL)
 		return -EPROTO;
-	memcpy_fromio(&pkt, rx->data + 8, CCCI_HEADER_SIZE);
+	memcpy_fromio(&pkt, frame + 8, CCCI_HEADER_SIZE);
 	md->rx_queue = queue;
 	md->rx_channel = le32_to_cpu(pkt.channel) & 0xffff;
 	md->rx_length = len;
 	/* Only collect RPC envelope fields. Never expose argument data. */
 	if (queue == 1 && md->rx_channel == 32 && len >= 28 && len <= SZ_2K &&
 	    le32_to_cpu(pkt.event) == len) {
-		md->rpc_op = readl(rx->data + 24);
-		md->rpc_args = readl(rx->data + 28);
-		md->rpc_length = readl(rx->data + 32);
+		md->rpc_op = readl(frame + 24);
+		md->rpc_args = readl(frame + 28);
+		md->rpc_length = readl(frame + 32);
 		md->rpc_slot = le32_to_cpu(pkt.check);
 	}
 	/* The filesystem port has a four-byte operation ID after CCCI. */
 	if (queue == 4 && md->rx_channel == 14 && len >= 20 && len <= 3476 &&
 	    le32_to_cpu(pkt.event) == len) {
-		md->fs_op = readl(rx->data + 24);
+		md->fs_op = readl(frame + 24);
 		/* GETDISKINFO has two length-prefixed arguments. Skip both values. */
-		if (md->fs_op == 0x100e && len == 44) {
+		if (md->fs_op == MD1_FS_DISK_INFO && len == MD1_DISK_REQUEST && !offset) {
 			md->fs_channel = le32_to_cpu(pkt.channel);
 			md->fs_data = le32_to_cpu(pkt.data);
 			md->fs_slot = le32_to_cpu(pkt.check);
-			md->fs_args = readl(rx->data + 28);
+			md->fs_args = readl(frame + 28);
 			if (md->fs_args == 2 && !(md->fs_data & BIT(31))) {
-				md->fs_first = readl(rx->data + 32);
+				md->fs_first = readl(frame + 32);
 				if (md->fs_first > 4 && md->fs_first <= 8)
-					md->fs_second = readl(rx->data + 44);
+					md->fs_second = readl(frame + 44);
 			}
 		}
 	}
@@ -103,6 +107,8 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 
 	if (md->rpc_replies)
 		expected |= BIT(1);
+	if (md->disk_replied)
+		expected |= BIT(4);
 	md->events = md1_first_events(md);
 	if (atomic_read(&md->wdt_count) || (md->rx_enabled && completion_done(&md->engine.event)))
 		return -EIO;
@@ -118,11 +124,46 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 	return 0;
 }
 
-/*
- * During early boot the 6293 can request board information before HS2.
- * Drain only the RPC ring. Never expose a filesystem packet to this path.
- * One deadline covers the entire exchange including coalesced requests.
- */
+/* Only one fixed-size disk query is supported on the first FS interrupt. */
+static int md1_reply_disk(struct mt6763_md1 *md, struct ccci_ring *fs, unsigned long deadline)
+{
+	__le32 in[MD1_DISK_REQUEST / sizeof(__le32)];
+	__le32 out[MD1_DISK_REPLY / sizeof(__le32)];
+	u32 rd, wr;
+	int ret;
+
+	if (md->rpc_replies != 12 || md->disk_replied || md->rx_channel != 14 ||
+	    md->rx_length != sizeof(in) || md->fs_op != MD1_FS_DISK_INFO ||
+	    atomic_read(&md->channels[4].count) != 1)
+		return -EOPNOTSUPP;
+	if (ccci_fifo_used(&fs->rx, &rd, &wr) != 64 || rd ||
+	    ccci_fifo_used(&fs->tx, &rd, &wr) || rd)
+		return -EPROTO;
+
+	ret = ccci_fifo_pop(&fs->rx, (u8 *)in, sizeof(in));
+	if (ret < 0)
+		return ret;
+	ret = md1_disk_info(in, ret, md->disk_blocks, out);
+	if (ret < 0)
+		return ret;
+	ret = md1_runtime_events(md);
+	if (ret)
+		return ret;
+	if (md->events != (BIT(MD1_HS_SRAM_CH) | BIT(1) | BIT(4)) ||
+	    atomic_read(&md->channels[4].count) != 1)
+		return -ECONNABORTED;
+	if (!time_before(jiffies, deadline))
+		return -ETIMEDOUT;
+	ret = ccci_fifo_push(&fs->tx, (const u8 *)out, sizeof(out));
+	if (ret)
+		return ret;
+	ret = mbox_send_message_sync(md->channels[4].chan, NULL);
+	if (!ret)
+		md->disk_replied = true;
+	return ret;
+}
+
+/* One deadline covers both boot services, including coalesced requests. */
 static int md1_service_boot(struct mt6763_md1 *md, struct ccci_ring *rings)
 {
 	unsigned long deadline = jiffies + msecs_to_jiffies(2000);
@@ -143,10 +184,25 @@ static int md1_service_boot(struct mt6763_md1 *md, struct ccci_ring *rings)
 		if (ret)
 			return ret;
 		other = md->events & (GENMASK(7, 0) & ~BIT(1));
+		if (md->disk_replied) {
+			/* The doorbell mask is cumulative. Inspect the next header only. */
+			other &= ~BIT(4);
+			used = ccci_fifo_used(&rings[4].rx, &rd, &wr);
+			if (used < 0 || rd != 64)
+				return -EPROTO;
+			if (used)
+				return md1_runtime_header(md, &rings[4].rx, 4);
+		}
 		if (other) {
 			if (!is_power_of_2(other))
 				return -EPROTO;
-			return md1_runtime_header(md, &rings[__ffs(other)].rx, __ffs(other));
+			ret = md1_runtime_header(md, &rings[__ffs(other)].rx, __ffs(other));
+			if (ret != -EOPNOTSUPP || other != BIT(4) || !md->disk_blocks)
+				return ret;
+			ret = md1_reply_disk(md, &rings[4], deadline);
+			if (ret)
+				return ret;
+			continue;
 		}
 
 		used = ccci_fifo_used(&rpc->rx, &rd, &wr);
