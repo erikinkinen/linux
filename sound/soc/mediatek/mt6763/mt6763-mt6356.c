@@ -9,6 +9,7 @@
 static const struct snd_soc_dapm_widget mt6763_widgets[] = {
 	SND_SOC_DAPM_HP("Headphones", NULL),
 	SND_SOC_DAPM_MIC("Internal Mic", NULL),
+	SND_SOC_DAPM_MIC("Headset Mic", NULL),
 };
 
 static const char * const mt6763_pcm_names[] = { "DL1", "VUL", "AWB" };
