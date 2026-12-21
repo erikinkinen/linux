@@ -47,6 +47,7 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);
 
 int mt6763_ccci_lock_md1(struct device *dev, struct mt6763_ccci_locks *locks);
 
+int mt6763_ccci_ack_boot_fault(struct device *dev);
 int mt6763_ccci_ap_policy(struct device *dev, struct mt6763_ccci_policy *policy, bool install);
 
 #endif

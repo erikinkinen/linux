@@ -27,6 +27,7 @@ static int ccci_a9_clients(struct mt6763_ccci_policy *policy)
 
 	policy->clients = 0;
 	if (!conn || !mcu || !pool || !of_device_is_available(conn) ||
+	    !of_device_is_available(mcu) || !of_device_is_available(pool) ||
 	    !of_property_read_bool(pool, "no-map") || of_property_read_bool(pool, "reusable"))
 		return -ENODEV;
 

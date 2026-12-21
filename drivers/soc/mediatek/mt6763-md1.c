@@ -553,6 +553,7 @@ enum md1_request {
 	MD1_HS_INVALID,
 	MD1_HS_NO_REPLY,
 	MD1_PROTECT,
+	MD1_BOOT_FAULT,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -992,10 +993,15 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	if (ret)
 		return ret;
 
-	if (request == MD1_LOCKS || request == MD1_AUDIT || request == MD1_PROTECT) {
+	if (request == MD1_LOCKS || request == MD1_AUDIT || request == MD1_PROTECT ||
+	    request == MD1_BOOT_FAULT) {
 		if (!md1_idle(md) || !md1_gated(md))
 			return -EBUSY;
-		if (request == MD1_LOCKS) {
+		if (request == MD1_BOOT_FAULT) {
+			if (md->policy.attempted)
+				return -EBUSY;
+			ret = mt6763_ccci_ack_boot_fault(md->handoff);
+		} else if (request == MD1_LOCKS) {
 			ret = mt6763_ccci_lock_md1(md->handoff, &md->locks);
 		} else {
 			bool install = request == MD1_PROTECT;
@@ -1082,7 +1088,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_PROTECT)
+	if (value < MD1_LOOPBACK || value > MD1_BOOT_FAULT)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;

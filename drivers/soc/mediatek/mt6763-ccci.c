@@ -99,6 +99,10 @@ struct ccci_handoff {
 	u32 image_size;
 	u32 count;
 	u32 lk_size;
+	u32 boot_status;
+	u32 boot_offset;
+	u32 boot_high;
+	bool boot_acked;
 	u32 regions;
 	u32 lock_request;
 	u32 lock_readback;
@@ -350,6 +354,7 @@ static int ccci_handoff_show(struct seq_file *s, void *unused)
 {
 	const struct ccci_handoff *md = s->private;
 
+	seq_printf(s, "EMI status at probe: %#x\n", md->boot_status);
 	seq_printf(s, "LK v2 tags: %u\n", md->count);
 	seq_printf(s, "MD1 image size: %u\n", md->image_size);
 	seq_printf(s, "Firmware: %pr\n", &md->firmware);
@@ -615,6 +620,110 @@ EXPORT_SYMBOL_GPL(mt6763_ccci_lock_md1);
 
 #include "mt6763-ccci-a9.h"
 
+#define A9_EMI_MPUT		0x1f8
+#define A9_EMI_MPUT_HIGH	0x1fc
+#define A9_EMI_ABORT(d)		(0x160 + (d) * 4)
+#define A9_EMI_RANGE(d)		(0x200 + (d) * 4)
+
+/*
+ * The violation latch can predate the modem driver. Preserve its first
+ * sample and never acknowledge a new event or a different master.
+ */
+static void __iomem *ccci_boot_emi(void)
+{
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, "mediatek,mt6763-emi");
+	struct resource regs;
+
+	if (!of_machine_is_compatible("volla,yggdrasil") || !np ||
+	    !of_device_is_available(np) || of_address_to_resource(np, 0, &regs) ||
+	    regs.start != 0x10219000 || resource_size(&regs) < A9_EMI_RANGE(15) + sizeof(u32))
+		return NULL;
+
+	return ioremap(regs.start, resource_size(&regs));
+}
+
+static void ccci_record_boot_fault(struct device *dev, struct ccci_handoff *md)
+{
+	void __iomem *emi = ccci_boot_emi();
+
+	if (!emi)
+		return;
+	md->boot_status = readl(emi + A9_EMI_MPUS);
+	if (md->boot_status) {
+		md->boot_offset = readl(emi + A9_EMI_MPUT);
+		md->boot_high = readl(emi + A9_EMI_MPUT_HIGH);
+		dev_warn(dev, "EMI violation at probe: status %#x offset %#x:%08x\n",
+			 md->boot_status, md->boot_high, md->boot_offset);
+	}
+	iounmap(emi);
+}
+
+static bool ccci_a9_boot_read(const struct ccci_handoff *md)
+{
+	/*
+	 * Both APMCU ports can report a denied read of BL31 before Linux.
+	 * Keep each address paired with its observed port and AXI IDs.
+	 * Only port one has been seen with all four values of MPUS[9:8].
+	 */
+	switch (md->boot_offset) {
+	case 0x14601970:
+		return (md->boot_status & ~(BIT(9) | BIT(8))) == 0x40010821;
+	case 0x14604e30:
+		return md->boot_status == 0x40010920 || md->boot_status == 0x40010a20;
+	default:
+		return false;
+	}
+}
+
+static int ccci_rearm_emi(struct ccci_handoff *md, void __iomem *emi)
+{
+	if (md->boot_acked || md->boot_high || !ccci_a9_boot_read(md) ||
+	    !ccci_a9_match(1, 0x1460, 0x1463, 0x80b6db69, 0x00b6db6d))
+		return -EACCES;
+
+	for (int i = 0; i < 16; i++)
+		if (readl(emi + A9_EMI_ABORT(i)) != (i ? 0 : BIT(1)) ||
+		    readl(emi + A9_EMI_RANGE(i)))
+			return -EBUSY;
+
+	/* Compare the complete transaction ID, including the variable bits. */
+	if (readl(emi + A9_EMI_MPUT_HIGH) != md->boot_high ||
+	    readl(emi + A9_EMI_MPUT) != md->boot_offset ||
+	    readl(emi + A9_EMI_MPUS) != md->boot_status)
+		return -ESTALE;
+
+	/* Acknowledge only the recorded domain bit and its debug latch. */
+	md->boot_acked = true;
+	writel(BIT(1), emi + A9_EMI_ABORT(0));
+	writel(BIT(31), emi + A9_EMI_MPUS);
+	if (readl(emi + A9_EMI_MPUS) || readl(emi + A9_EMI_ABORT(0)))
+		return -EIO;
+	return 0;
+}
+
+int mt6763_ccci_ack_boot_fault(struct device *dev)
+{
+	struct ccci_handoff *md;
+	void __iomem *emi;
+	int ret;
+
+	guard(device)(dev);
+	if (!device_is_bound(dev) || dev->driver != &mt6763_ccci_driver.driver)
+		return -ENODEV;
+
+	md = dev_get_drvdata(dev);
+	emi = ccci_boot_emi();
+	if (!emi)
+		return -ENODEV;
+	ret = ccci_rearm_emi(md, emi);
+	iounmap(emi);
+	if (!ret)
+		dev_info(dev, "Acknowledged recorded AP read fault, EMI monitoring rearmed\n");
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6763_ccci_ack_boot_fault);
+
 static int mt6763_ccci_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -625,6 +734,7 @@ static int mt6763_ccci_probe(struct platform_device *pdev)
 	if (!md)
 		return -ENOMEM;
 
+	ccci_record_boot_fault(dev, md);
 	ret = ccci_get_region(dev->of_node, "firmware", &md->firmware);
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid firmware reservation\n");
