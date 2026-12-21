@@ -12,6 +12,7 @@
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
+#include <linux/soc/mediatek/mt6763-dvfsrc.h>
 #include <linux/soc/mediatek/mt6763-sspm.h>
 
 #define DVFSRC_CONTROL		0x00
@@ -156,6 +157,25 @@ static int mt6763_get_freq(struct device *dev, unsigned long *freq)
 	*freq = mem->rates[min(level, HIGH_RATE)];
 	return 0;
 }
+
+/*
+ * OPP0 and OPP1 share the same nominal DRAM frequency. Modem startup
+ * also needs the highest VCORE level, so check the hardware label.
+ * The caller holds a minimum-frequency request and a supplier link.
+ */
+int mt6763_dvfsrc_wait_opp0(struct device *dev)
+{
+	struct mt6763_mem *mem = dev_get_drvdata(dev);
+	u32 val;
+
+	if (!mem || !of_device_is_compatible(dev->of_node, "mediatek,mt6763-dvfsrc"))
+		return -ENODEV;
+
+	return readl_poll_timeout(mem->base + DVFSRC_LEVEL, val,
+				  !(val & LEVEL_BUSY) && mt6763_ap_level(val) == AP_LEVEL_OPP0,
+				  10, 20000);
+}
+EXPORT_SYMBOL_GPL(mt6763_dvfsrc_wait_opp0);
 
 static void mt6763_request(void __iomem *reg, unsigned int level)
 {
