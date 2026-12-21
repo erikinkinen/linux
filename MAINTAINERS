@@ -30882,6 +30882,7 @@ F:	Documentation/devicetree/bindings/regulator/mediatek,mt6369-vusb.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-btif.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-consys.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-dvfsrc.yaml
+F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-md1.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6763-sspm.yaml
 F:	Documentation/devicetree/bindings/soc/mediatek/mediatek,mt6768-chipid.yaml
 F:	Documentation/devicetree/bindings/sound/mediatek,mt6356-sound.yaml

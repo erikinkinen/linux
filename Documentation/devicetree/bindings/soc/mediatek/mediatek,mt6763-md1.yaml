@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6763-md1.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 integrated 6293 modem
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The application processor controls the modem through CCIF doorbells,
+  shared SRAM and CLDMA. The modem CPU occupies a separate power domain.
+  Its PLL and watchdog are accessible only while this domain is on.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-md1
+
+  reg:
+    items:
+      - description: Always-on CLDMA registers
+      - description: Peripheral CLDMA registers
+      - description: AP CCIF handshake SRAM after the mailbox registers
+      - description: Modem CCIF window on the AP bus
+      - description: Modem boot enable
+      - description: Modem watchdog mode
+      - description: Modem PLL controls
+      - description: Modem clock switch
+
+  reg-names:
+    items:
+      - const: cldma-ao
+      - const: cldma-pd
+      - const: sram
+      - const: ccif-md
+      - const: boot
+      - const: wdt
+      - const: pll
+      - const: mux
+
+  interrupts:
+    items:
+      - description: CLDMA transfer status
+      - description: Modem watchdog
+
+  interrupt-names:
+    items:
+      - const: cldma
+      - const: wdt
+
+  mboxes:
+    description: CCIF data and exception doorbells in channel order (0 through 23)
+    minItems: 24
+    maxItems: 24
+
+  clocks:
+    items:
+      - description: CLDMA bus clock
+      - description: Second CCIF application interface
+      - description: Second CCIF modem interface
+
+  clock-names:
+    items:
+      - const: cldma
+      - const: ccif1-ap
+      - const: ccif1-md
+
+  resets:
+    items:
+      - description: AP to modem CCIF
+      - description: Always-on CLDMA block
+      - description: Peripheral CLDMA block
+
+  reset-names:
+    items:
+      - const: ccif
+      - const: cldma-ao
+      - const: cldma-pd
+
+  mediatek,firmware:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: LK handoff provider with the MD1 firmware and memory layout
+
+  mediatek,dvfsrc:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: VCORE and DRAM resource controller for the startup vote
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Infrastructure syscon providing bus isolation and clock requests
+
+  mediatek,apmixedsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Analog syscon controlling the clock squarer filter
+
+  mediatek,scpsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: System power management syscon for both modem power acknowledgements
+
+  mediatek,topckgen:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Top clock controller with the modem clock mode bits
+
+  vmodem-supply:
+    description: Firmware-managed modem core supply
+
+  mcu:
+    type: object
+    additionalProperties: false
+    properties:
+      power-domains:
+        maxItems: 1
+      power-domain-names:
+        const: md1
+    required:
+      - power-domains
+      - power-domain-names
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - mboxes
+  - clocks
+  - clock-names
+  - resets
+  - reset-names
+  - mediatek,dvfsrc
+  - mediatek,infracfg
+  - mediatek,apmixedsys
+  - mediatek,scpsys
+  - mediatek,topckgen
+  - mcu
+
+if:
+  properties:
+    status:
+      const: okay
+then:
+  required:
+    - mediatek,firmware
+    - vmodem-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/power/mediatek,mt6763-power.h>
+    #include <dt-bindings/reset/mediatek,mt6763-resets.h>
+
+    modem@10014000 {
+        compatible = "mediatek,mt6763-md1";
+        reg = <0x10014000 0x1000>,
+              <0x1021b000 0x1000>,
+              <0x10209100 0x200>,
+              <0x1020a000 0x1000>,
+              <0x20000024 0x4>,
+              <0x200f0100 0x4>,
+              <0x20140000 0x1000>,
+              <0x20150000 0x1000>;
+        reg-names = "cldma-ao", "cldma-pd", "sram", "ccif-md",
+                "boot", "wdt", "pll", "mux";
+        interrupts = <GIC_SPI 165 IRQ_TYPE_LEVEL_HIGH>,
+                 <GIC_SPI 263 IRQ_TYPE_EDGE_FALLING>;
+        interrupt-names = "cldma", "wdt";
+        mboxes = <&ccif 0>, <&ccif 1>, <&ccif 2>, <&ccif 3>,
+             <&ccif 4>, <&ccif 5>, <&ccif 6>, <&ccif 7>,
+             <&ccif 8>, <&ccif 9>, <&ccif 10>, <&ccif 11>,
+             <&ccif 12>, <&ccif 13>, <&ccif 14>, <&ccif 15>,
+             <&ccif 16>, <&ccif 17>, <&ccif 18>, <&ccif 19>,
+             <&ccif 20>, <&ccif 21>, <&ccif 22>, <&ccif 23>;
+        clocks = <&infracfg_ao CLK_INFRACFG_AO_CLDMA_BCLK_CK>,
+             <&infracfg_ao CLK_INFRACFG_AO_CCIF1_AP_CG>,
+             <&infracfg_ao CLK_INFRACFG_AO_CCIF1_MD_CG>;
+        clock-names = "cldma", "ccif1-ap", "ccif1-md";
+        resets = <&infracfg_ao MT6763_INFRA_RST3_AP_MD_CCIF_SWRST>,
+             <&infracfg_ao MT6763_INFRA_RST2_CLDMA_AO_SWRST>,
+             <&infracfg_ao MT6763_INFRA_RST3_CLDMA_PD_SWRST>;
+        reset-names = "ccif", "cldma-ao", "cldma-pd";
+        mediatek,infracfg = <&infracfg_ao>;
+        mediatek,apmixedsys = <&apmixed>;
+        mediatek,scpsys = <&scpsys>;
+        mediatek,dvfsrc = <&dvfsrc>;
+        mediatek,topckgen = <&topckgen>;
+        mediatek,firmware = <&md1_lk>;
+        vmodem-supply = <&mt6356_vmodem>;
+
+        mcu {
+            power-domains = <&spm MT6763_POWER_DOMAIN_MD1>;
+            power-domain-names = "md1";
+        };
+    };
