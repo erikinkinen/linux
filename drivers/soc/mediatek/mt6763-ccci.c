@@ -6,6 +6,7 @@
 #include <linux/ioport.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/seq_file.h>
@@ -17,6 +18,10 @@
 #include "mt6763-emi.h"
 
 #define MD1_IMAGE		BIT(0)
+#define MD1_MPU_AP		31
+#define MD1_MPU_APC0		0x00ba8b68
+#define MD1_MPU_APC1		0x00b6db40
+#define MD1_MPU_COUNT		11
 #define MD1_MPU_MASK		(GENMASK(16, 9) | GENMASK(22, 20))
 #define MD1_MPU_FIRMWARE	20
 #define MD1_MPU_CCB		21
@@ -78,7 +83,7 @@ static const struct {
 	[SHARED_LAYOUT] = { "smem_layout", 40 },
 	[CCB_INFO] = { "ccb_info", 16 },
 	[MPU_COUNT] = { "md_mpu_num", 4 },
-	[MPU_TABLE] = { "md_mpu_inf", 11 * sizeof(struct ccci_mpu) },
+	[MPU_TABLE] = { "md_mpu_inf", MD1_MPU_COUNT * sizeof(struct ccci_mpu) },
 	/* The misspelling is part of the LK ABI. */
 	[CCB_OFFSET] = { "md1_smem_cahce_offset", 4, true },
 	[PHY_CAPTURE] = { "md1_phy_cap", 4, true },
@@ -96,6 +101,7 @@ struct ccci_handoff {
 	u32 regions;
 	u32 lock_request;
 	u32 lock_readback;
+	struct ccci_mpu policy[MD1_MPU_COUNT];
 };
 
 static int ccci_get_region(struct device_node *np, const char *name,
@@ -241,7 +247,7 @@ static int ccci_validate_mpu(struct ccci_handoff *md, const u8 **entry)
 	u32 count = get_unaligned_le32(entry[MPU_COUNT]);
 	u32 seen = 0;
 
-	if (count != hweight32(MD1_MPU_MASK))
+	if (count != hweight32(MD1_MPU_MASK) || count != MD1_MPU_COUNT)
 		return -EINVAL;
 
 	for (u32 i = 0; i < count; i++) {
@@ -281,6 +287,7 @@ static int ccci_validate_mpu(struct ccci_handoff *md, const u8 **entry)
 			return -EACCES;
 	}
 
+	memcpy(md->policy, mpu, sizeof(md->policy));
 	md->regions = seen;
 	return 0;
 }
@@ -359,6 +366,35 @@ DEFINE_SHOW_ATTRIBUTE(ccci_handoff);
 static struct platform_driver mt6763_ccci_driver;
 
 /*
+ * Region 31 is the MT6763 AP fallback below all the carveouts in priority.
+ * The modem handoff alone says nothing about protection of the rest of RAM.
+ * Only accept a single contiguous DRAM bank starting at the EMI origin.
+ */
+static void ccci_check_ap(struct mt6763_ccci_layout *layout)
+{
+	struct device_node *np __free(device_node) = of_find_node_by_type(NULL, "memory");
+	struct device_node *other __free(device_node) =
+		of_find_node_by_type(of_node_get(np), "memory");
+	struct resource ram;
+	u32 start, end, apc0, apc1;
+
+	if (!np || other || of_address_to_resource(np, 0, &ram) ||
+	    of_get_address(np, 1, NULL, NULL) ||
+	    ram.start != SZ_1G || !IS_ALIGNED(ram.end + 1, SZ_64K))
+		return;
+
+	start = mt6763_emi_read(EMI_MPU_SA(MD1_MPU_AP));
+	end = mt6763_emi_read(EMI_MPU_EA(MD1_MPU_AP));
+	apc0 = mt6763_emi_read(EMI_MPU_APC(MD1_MPU_AP, 0));
+	apc1 = mt6763_emi_read(EMI_MPU_APC(MD1_MPU_AP, 1));
+	layout->ap_checked = true;
+	layout->ap_empty = !(start | end | apc0 | apc1);
+	layout->ap_protected = !start && end == (ram.end - ram.start) >> 16 &&
+		(apc0 & ~EMI_MPU_LOCK) == MD1_MPU_APC0 && apc1 == MD1_MPU_APC1;
+	layout->ap_locked = !!(apc0 & EMI_MPU_LOCK);
+}
+
+/*
  * The LK directory is transient. Revalidate it before the first transfer
  * of ownership and return a copy, never a pointer into modem memory.
  * A clear request bit on readback does not establish the lock state.
@@ -381,7 +417,8 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 	if (ret)
 		return ret;
 	if (md.count != saved->count || md.image_size != saved->image_size ||
-	    md.lock_request != saved->lock_request || md.lock_readback != saved->lock_readback)
+	    md.lock_request != saved->lock_request || md.lock_readback != saved->lock_readback ||
+	    memcmp(md.policy, saved->policy, sizeof(md.policy)))
 		return -ESTALE;
 
 	*layout = (struct mt6763_ccci_layout) {
@@ -395,6 +432,7 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 		.lock_request = md.lock_request,
 		.lock_readback = md.lock_readback,
 	};
+	ccci_check_ap(layout);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mt6763_ccci_snapshot);

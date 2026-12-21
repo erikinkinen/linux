@@ -17,6 +17,10 @@ struct mt6763_ccci_layout {
 	u32 image_size;
 	u32 lock_request;
 	u32 lock_readback;
+	bool ap_checked;
+	bool ap_empty;
+	bool ap_protected;
+	bool ap_locked;
 };
 
 int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);
