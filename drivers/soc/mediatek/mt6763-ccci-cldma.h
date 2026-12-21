@@ -7,6 +7,7 @@
 #define CLDMA_TX_COUNT		256
 #define CLDMA_RX_COUNT		512
 #define CLDMA_RX_SIZE		3584
+#define CLDMA_HWO		BIT(0)
 #define CLDMA_IOC		BIT(7)
 #define CLDMA_ADDR_MASK		DMA_BIT_MASK(36)
 

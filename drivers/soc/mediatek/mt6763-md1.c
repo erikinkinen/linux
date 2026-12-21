@@ -28,6 +28,7 @@
 #include "mt6763-ccci-cldma.h"
 #include "mt6763-ccci-ring.h"
 #include "mt6763-ccci-hs.h"
+#include "mt6763-md1-dma.h"
 #include "mt6763-md1-pll.h"
 #include "mt6763-md1-power.h"
 
@@ -38,8 +39,6 @@
 #define MD1_CCIF_TX		0x0c
 #define MD1_CCIF_RX		0x10
 #define MD1_CCIF_ACK		0x14
-#define MD1_CLDMA_TX_ACTIVE	0x028
-#define MD1_CLDMA_RX_ACTIVE	0x414
 #define MD1_CLOCK_MODE		GENMASK(9, 8)
 #define MD1_DRAM_MIN_KHZ	1500000
 
@@ -61,8 +60,8 @@ struct mt6763_md1 {
 	struct md1_rail rail[MD1_PHASES];
 	u32 samples;
 	struct md1_hw hw;
-	void __iomem *ao;
-	void __iomem *peripheral;
+	struct md1_engine engine;
+	struct md1_cldma *quarantine;
 	void __iomem *peer;
 	void __iomem *sram;
 	struct clk_bulk_data clks[3];
@@ -140,8 +139,8 @@ static bool md1_dma_idle(struct mt6763_md1 *md)
 {
 	return md1_matches(md->hw.infra, 0x94, MD1_CCIF1_GATES, 0) &&
 	       md1_matches(md->hw.infra, 0xac, MD1_CLDMA_GATE, 0) &&
-	       !readl(md->ao + MD1_CLDMA_RX_ACTIVE) &&
-	       !readl(md->peripheral + MD1_CLDMA_TX_ACTIVE);
+	       !readl(md->engine.ao + CLDMA_RX_ACTIVE) &&
+	       !readl(md->engine.pd + CLDMA_TX_ACTIVE);
 }
 
 static void md1_rx(struct mbox_client *client, void *data)
@@ -489,8 +488,41 @@ static int md1_prepare_queues(struct device *dev, struct md1_cldma *dma)
 	return 0;
 }
 
-/* Validate the mappings without programming a base address or starting DMA. */
-static int md1_check_queues(struct mt6763_md1 *md)
+/* Validate the mappings independently with MD1_QUEUES. */
+enum md1_request {
+	MD1_LOOPBACK = 1,
+	MD1_IDENTIFY,
+	MD1_PREPARE,
+	MD1_QUEUES,
+	MD1_PREFLIGHT,
+	MD1_EMPTY,
+	MD1_TIMEOUT,
+	MD1_RX_POST,
+};
+
+/* After reset the peer must have left every isolated descriptor untouched. */
+static int md1_verify_queues(struct md1_cldma *dma, unsigned int posted)
+{
+	for (unsigned int i = 0; i < MD1_GPD_COUNT; i++) {
+		bool rx = i < CLDMA_RX_COUNT;
+		unsigned int count = rx ? CLDMA_RX_COUNT : CLDMA_TX_COUNT;
+		unsigned int next = (i + 1) % count ? i + 1 : i + 1 - count;
+		dma_addr_t buffer = rx ? dma->buffers[i].dma : 0;
+		struct cldma_gpd expected;
+		int ret;
+
+		ret = cldma_prepare_gpd(&expected, rx, dma->dma + next * sizeof(expected), buffer);
+		if (ret)
+			return ret;
+		if (i < posted)
+			expected.flags |= CLDMA_HWO;
+		if (memcmp(&expected, &dma->descriptors[i], sizeof(expected)))
+			return -EBADMSG;
+	}
+	return 0;
+}
+
+static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 {
 	struct md1_cldma *dma __free(kfree) = kzalloc_obj(*dma);
 	int ret;
@@ -501,8 +533,40 @@ static int md1_check_queues(struct mt6763_md1 *md)
 	ret = md1_prepare_queues(md->dev, dma);
 	if (!ret) {
 		md->descriptors = MD1_GPD_COUNT;
-		if (!md1_dma_idle(md) || !md1_idle(md))
+		if (!md1_dma_idle(md)) {
 			ret = -EBUSY;
+		} else if (request == MD1_EMPTY) {
+			if (!md1_matches(md->hw.infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND) ||
+			    readl(md->hw.boot))
+				ret = -EBUSY;
+		} else if (!md1_idle(md)) {
+			ret = -EBUSY;
+		}
+	}
+	if (!ret && request != MD1_QUEUES) {
+		struct cldma_gpd *rx = request == MD1_RX_POST ? dma->descriptors : NULL;
+		int stop;
+
+		ret = md1_dma_program(&md->engine, dma->dma);
+		if (!ret)
+			ret = md1_dma_empty(&md->engine, dma->dma, rx,
+					    request == MD1_TIMEOUT);
+
+		stop = md1_dma_stop(&md->engine, &md->resets[1]);
+		if (stop == -EUCLEAN) {
+			/* Preserve mappings if the engine could still fetch them. */
+			md->fault = true;
+			md->quarantine = no_free_ptr(dma);
+			dev_err(md->dev, "CLDMA reset failed, retaining DMA mappings\n");
+			return -EUCLEAN;
+		}
+		if (md1_verify_queues(dma, md->engine.stats.posted) ||
+		    (md->engine.stats.reset_assisted && !md1_idle(md))) {
+			md->fault = true;
+			ret = -EBADMSG;
+		} else if (!ret && stop) {
+			ret = stop;
+		}
 	}
 	md1_free_queues(md->dev, dma);
 	return ret;
@@ -560,14 +624,6 @@ static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
 	return md1_rail_valid(rail);
 }
 
-enum md1_request {
-	MD1_LOOPBACK = 1,
-	MD1_IDENTIFY,
-	MD1_PREPARE,
-	MD1_QUEUES,
-	MD1_PREFLIGHT,
-};
-
 static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 {
 	struct md1_hw *hw = &md->hw;
@@ -600,6 +656,13 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 
 	if (!ret)
 		ret = md1_check_supply(md, MD1_PREPARED);
+	if (!ret && request == MD1_EMPTY) {
+		ret = md1_check_queues(md, request);
+		hw->boot_after = readl(hw->boot);
+		if (hw->boot_after ||
+		    !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND))
+			md->fault = true;
+	}
 	if (!ret && request == MD1_PREFLIGHT) {
 		/* Recheck after power-up with outbound AXI still blocked. */
 		ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
@@ -666,8 +729,8 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		goto disable;
 	}
 
-	if (request == MD1_QUEUES) {
-		ret = md1_check_queues(md);
+	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST) {
+		ret = md1_check_queues(md, request);
 	} else if (request == MD1_LOOPBACK) {
 		ret = md1_check_sram(md);
 		if (!ret)
@@ -697,7 +760,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_PREFLIGHT)
+	if (value < MD1_LOOPBACK || value > MD1_RX_POST)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -710,6 +773,7 @@ static int md1_request_set(void *data, u64 value)
 		md->requests++;
 		md->samples = 0;
 		memset(&md->layout, 0, sizeof(md->layout));
+		memset(&md->engine.stats, 0, sizeof(md->engine.stats));
 		md->frames = 0;
 		md->descriptors = 0;
 		md->replies = 0;
@@ -732,6 +796,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 {
 	struct mt6763_md1 *md = s->private;
 	struct md1_hw *hw = &md->hw;
+	struct md1_dma_stats *stats = &md->engine.stats;
 
 	guard(mutex)(&md->lock);
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
@@ -739,6 +804,24 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "descriptors=%u\n", md->descriptors);
+	if (md->descriptors)
+		seq_printf(s, "irqs=%u tx=%#x rx=%#x pending=%#x posted=%u resets=%u timeouts=%u\n",
+			   stats->irqs, stats->tx, stats->rx, stats->pending, stats->posted,
+			   stats->resets, stats->timeouts);
+	if (md->descriptors)
+		seq_printf(s, "active=%#x mask=%#x busy=%#x cursors=%#x stuck=%#x\n",
+			   stats->active, stats->mask, stats->busy, stats->cursors,
+			   stats->stuck);
+	if (md->descriptors)
+		seq_printf(s, "stop=rx%u busy=%#x->%#x at_head=%u\n",
+			   stats->rx_initial, stats->busy_initial, stats->busy_final,
+			   stats->rx_current);
+	if (md->descriptors)
+		seq_printf(s, "assisted=%u late_tx=%#x late_rx=%#x\n",
+			   stats->reset_assisted, stats->late_tx, stats->late_rx);
+	if (md->descriptors)
+		seq_printf(s, "l3_tx=%#x,%#x l3_rx=%#x,%#x\n",
+			   stats->l3_tx[0], stats->l3_tx[1], stats->l3_rx[0], stats->l3_rx[1]);
 	if (md->layout.image_size) {
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
 			   md->layout.lock_request, md->layout.lock_readback);
@@ -829,8 +912,8 @@ static int md1_map(struct platform_device *pdev, struct mt6763_md1 *md)
 		void __iomem **base;
 		size_t size;
 	} regs[] = {
-		{ "cldma-ao", &md->ao, 0x1000 },
-		{ "cldma-pd", &md->peripheral, 0x1000 },
+		{ "cldma-ao", &md->engine.ao, 0x1000 },
+		{ "cldma-pd", &md->engine.pd, 0x1000 },
 		{ "sram", &md->sram, 0x200 },
 		{ "ccif-md", &md->peer, 0x1000 },
 		{ "boot", &boot, 4 },
@@ -915,6 +998,15 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	ret = md1_attach(md);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot attach modem domain\n");
+
+	md->engine.irq = platform_get_irq_byname(pdev, "cldma");
+	if (md->engine.irq < 0)
+		return md->engine.irq;
+	init_completion(&md->engine.event);
+	ret = devm_request_irq(dev, md->engine.irq, md1_dma_irq, IRQF_NO_AUTOEN,
+			       "mt6763-cldma", &md->engine);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot request CLDMA interrupt\n");
 
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
