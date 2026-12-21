@@ -58,7 +58,21 @@ struct md1_channel {
 	atomic_t count;
 };
 
+enum md1_state {
+	MD1_STATE_OFF,
+	MD1_STATE_PREPARING,
+	MD1_STATE_STARTING,
+	MD1_STATE_HANDSHAKING,
+	MD1_STATE_READY,
+	MD1_STATE_EXCEPTION,
+	MD1_STATE_STOPPING,
+	MD1_STATE_FAILED,
+};
+
 struct mt6763_md1 {
+	enum md1_state state;
+	u32 history;
+	u32 cancel_stage;
 	struct device *dev;
 	struct device *handoff;
 	struct device *dvfs;
@@ -118,6 +132,14 @@ struct mt6763_md1 {
 	int result;
 	bool fault;
 };
+
+/* Record the ordered transitions of the current serialized request. */
+static void md1_transition(struct mt6763_md1 *md, enum md1_state state)
+{
+	lockdep_assert_held(&md->lock);
+	md->history = (md->history << 4) | state;
+	md->state = state;
+}
 
 static bool md1_matches(struct regmap *map, u32 offset, u32 mask, u32 expected)
 {
@@ -1007,7 +1029,9 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (!ret)
 		ret = mt6763_dvfsrc_wait_opp0(md->dvfs);
 	if (!ret)
-		ret = md1_preboot(hw, request != MD1_IDENTIFY);
+		ret = md1_preboot(hw, request != MD1_IDENTIFY && md->cancel_stage != 1);
+	if (!ret && md->cancel_stage == 1)
+		ret = -ECANCELED;
 	if (!ret && (!md1_matches(hw->infra, MD1_SRC_CLK_ENA, MD1_SRC_MASK, MD1_SRC_ON) ||
 		     !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND)))
 		ret = -EIO;
@@ -1016,6 +1040,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 
 	if (!ret)
 		ret = md1_check_supply(md, MD1_PREPARED);
+	if (!ret && md->cancel_stage == 2)
+		ret = -ECANCELED;
 	if (!ret && (request == MD1_EMPTY || request == MD1_PREFLIGHT ||
 		     request == MD1_RAIL || request == MD1_WATCHDOG ||
 		     request == MD1_A9_TURN)) {
@@ -1030,6 +1056,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = -EUCLEAN;
 		}
 	}
+	if (!ret && md->cancel_stage == 3)
+		ret = -ECANCELED;
 	if (!ret && request == MD1_PREFLIGHT) {
 		/* Recheck after power-up with outbound AXI still blocked. */
 		ret = mt6763_ccci_snapshot(md->handoff, &md->layout);
@@ -1044,15 +1072,23 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	}
 
 	if (!ret && md1_live_request(request)) {
+		md1_transition(md, MD1_STATE_STARTING);
 		enable_irq(md->wdt_irq);
 		ret = md1_first_boot(md);
+		if (!ret)
+			md1_transition(md, MD1_STATE_HANDSHAKING);
 		if (!ret && md->live_rx)
 			ret = md1_live_rx_start(md);
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
+		if (!ret && md->hs_stage == CCCI_HS_DONE)
+			md1_transition(md, MD1_STATE_READY);
 		ret = md1_wdt_finish(md, ret);
 	}
 
+	if (ret)
+		md1_transition(md, MD1_STATE_EXCEPTION);
+	md1_transition(md, MD1_STATE_STOPPING);
 	/* Drop temporary clock requests only after both power acks clear. */
 	suspend = pm_runtime_put_sync_suspend(md->pd);
 	if (suspend < 0 || !md1_powered_off(md)) {
@@ -1282,7 +1318,7 @@ close:
 	return md->fault ? -EUCLEAN : ret;
 }
 
-static int md1_run_request(void *data, u64 value, u32 blocks)
+static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel)
 {
 	struct mt6763_md1 *md = data;
 	unsigned int flags;
@@ -1295,9 +1331,11 @@ static int md1_run_request(void *data, u64 value, u32 blocks)
 
 	flags = lock_system_sleep();
 	mutex_lock(&md->lock);
-	if (md->fault) {
+	if (md->fault || md->state != MD1_STATE_OFF) {
 		ret = -EHOSTDOWN;
 	} else {
+		md->history = 0;
+		md->cancel_stage = cancel;
 		md->requests++;
 		md->samples = 0;
 		md->ex_events = 0;
@@ -1343,7 +1381,14 @@ static int md1_run_request(void *data, u64 value, u32 blocks)
 		md->hw.wdt_before = 0;
 		md->hw.wdt_after = 0;
 		md->hw.boot_after = 0;
+		md1_transition(md, MD1_STATE_PREPARING);
 		md->result = md1_run(md, value);
+		if (md->state != MD1_STATE_STOPPING) {
+			if (md->result)
+				md1_transition(md, MD1_STATE_EXCEPTION);
+			md1_transition(md, MD1_STATE_STOPPING);
+		}
+		md1_transition(md, md->fault ? MD1_STATE_FAILED : MD1_STATE_OFF);
 		md->turn_verified = value == MD1_A9_TURN && !md->result && md->bus_stage == 3;
 		ret = md->result;
 	}
@@ -1354,9 +1399,19 @@ static int md1_run_request(void *data, u64 value, u32 blocks)
 
 static int md1_request_set(void *data, u64 value)
 {
-	return md1_run_request(data, value, 0);
+	return md1_run_request(data, value, 0, 0);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_request_fops, NULL, md1_request_set, "%llu\n");
+
+/* Cancel after identification, PLL setup or an isolated DMA interrupt. */
+static int md1_cancel_set(void *data, u64 stage)
+{
+	if (!stage || stage > 3)
+		return -EINVAL;
+
+	return md1_run_request(data, MD1_RAIL, 0, stage);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_cancel_fops, NULL, md1_cancel_set, "%llu\n");
 
 /* Opt in to a single disk reply for this boot only. No path or file I/O. */
 static int md1_disk_boot_set(void *data, u64 blocks)
@@ -1364,7 +1419,7 @@ static int md1_disk_boot_set(void *data, u64 blocks)
 	if (!blocks || blocks > MD1_DISK_MAX_BLOCKS)
 		return -EINVAL;
 
-	return md1_run_request(data, MD1_BOARD_RPC, blocks);
+	return md1_run_request(data, MD1_BOARD_RPC, blocks, 0);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_disk_boot_fops, NULL, md1_disk_boot_set, "%llu\n");
 
@@ -1377,6 +1432,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	guard(mutex)(&md->lock);
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
+	seq_printf(s, "state=%u history=%#x cancel=%u\n",
+		   md->state, md->history, md->cancel_stage);
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
@@ -1641,6 +1698,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
+	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
 	return 0;
 }
