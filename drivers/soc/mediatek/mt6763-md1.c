@@ -42,6 +42,12 @@
 #define MD1_CCIF_TX		0x0c
 #define MD1_CCIF_RX		0x10
 #define MD1_CCIF_ACK		0x14
+#define MD1_EX_INIT		16
+#define MD1_EX_INIT_DONE	17
+#define MD1_EX_CLEAR_DONE	18
+#define MD1_EX_RESET		19
+#define MD1_EX_ACK		16
+#define MD1_EX_CLEAR_ACK	17
 #define MD1_CLOCK_MODE		GENMASK(9, 8)
 #define MD1_DRAM_MIN_KHZ	1500000
 
@@ -77,6 +83,9 @@ struct mt6763_md1 {
 	struct mt6763_ccci_layout layout;
 	struct dentry *debugfs;
 	struct mutex lock; /* Serialize pre-boot and diagnostic requests. */
+	u32 ex_events;
+	u32 ex_acks;
+	bool ex_assisted;
 	unsigned int requests;
 	unsigned int frames;
 	unsigned int descriptors;
@@ -343,6 +352,10 @@ static int md1_check_sram(struct mt6763_md1 *md)
 				ret = -EIO;
 		}
 
+		if (!md1_idle(md) || !md1_dma_idle(md)) {
+			md->fault = true;
+			return -EUCLEAN;
+		}
 		for (unsigned int i = start; i < start + words; i++)
 			writel(saved[i], md->sram + i * sizeof(u32));
 		for (unsigned int i = 0; i < ARRAY_SIZE(saved); i++) {
@@ -365,9 +378,10 @@ static int md1_check_sram(struct mt6763_md1 *md)
 }
 
 /* Save and verify the queue area. Keep the LK directory and CCB untouched. */
-static int md1_loopback(struct mt6763_md1 *md)
+static int md1_shared_queues(struct mt6763_md1 *md, bool fault_only)
 {
-	const size_t span = CCCI_FAULT_END - CCCI_DATA_OFFSET;
+	size_t offset = fault_only ? CCCI_FAULT_OFFSET : CCCI_DATA_OFFSET;
+	size_t span = CCCI_FAULT_END - offset;
 
 	u8 *saved __free(kvfree) = kvmalloc(span, GFP_KERNEL);
 	u8 *check __free(kvfree) = kvmalloc(span, GFP_KERNEL);
@@ -378,15 +392,7 @@ static int md1_loopback(struct mt6763_md1 *md)
 		return -ENOMEM;
 	if (md->layout.shared_size < CCCI_FAULT_END)
 		return -EINVAL;
-	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++) {
-		ret = md1_doorbell(md, i, true);
-		if (!ret)
-			ret = md1_doorbell(md, i, false);
-		if (ret)
-			return ret;
-	}
-
-	base = ioremap_wc(md->layout.shared + CCCI_DATA_OFFSET, span);
+	base = ioremap_wc(md->layout.shared + offset, span);
 	if (!base)
 		return -ENOMEM;
 	memcpy_fromio(saved, base, span);
@@ -395,12 +401,16 @@ static int md1_loopback(struct mt6763_md1 *md)
 	memcpy_fromio(check, base, span);
 	ret = -EBUSY;
 	if (!memcmp(saved, check, span) && md1_idle(md) && md1_dma_idle(md)) {
-		ret = md1_loop_queues(md, base, false);
+		ret = fault_only ? 0 : md1_loop_queues(md, base, false);
 		if (!ret)
-			ret = md1_loop_queues(md, base + CCCI_FAULT_OFFSET - CCCI_DATA_OFFSET,
-					      true);
-		/* Finish the loop before restoring the original bytes. */
+			ret = md1_loop_queues(md, base + (CCCI_FAULT_OFFSET - offset), true);
+		/* A failed doorbell may mean ownership changed during the loop. */
 		mb();
+		if (!md1_idle(md) || !md1_dma_idle(md)) {
+			md->fault = true;
+			ret = -EUCLEAN;
+			goto unmap;
+		}
 		memcpy_toio(base, saved, span);
 		/* Flush the WC stores before verifying the restored bytes. */
 		mb();
@@ -410,8 +420,24 @@ static int md1_loopback(struct mt6763_md1 *md)
 			ret = -EUCLEAN;
 		}
 	}
+unmap:
 	iounmap(base);
 	return ret;
+}
+
+static int md1_loopback(struct mt6763_md1 *md)
+{
+	int ret;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++) {
+		ret = md1_doorbell(md, i, true);
+		if (!ret)
+			ret = md1_doorbell(md, i, false);
+		if (ret)
+			return ret;
+	}
+
+	return md1_shared_queues(md, false);
 }
 
 static int md1_check_packet(void *context, u8 interface, const u8 *data, size_t length)
@@ -511,6 +537,10 @@ enum md1_request {
 	MD1_RAIL,
 	MD1_RX_START,
 	MD1_WATCHDOG,
+	MD1_EXCEPTION,
+	MD1_EX_TIMEOUT,
+	MD1_EX_ORDER,
+	MD1_EX_EARLY,
 };
 
 static irqreturn_t md1_wdt_irq(int irq, void *data)
@@ -567,6 +597,78 @@ static int md1_verify_queues(struct md1_cldma *dma, unsigned int posted)
 	return 0;
 }
 
+/* The mailbox IRQ can acknowledge an early event before the next phase. */
+static int md1_ex_check(struct mt6763_md1 *md, u32 expected)
+{
+	for (unsigned int id = MD1_EX_INIT; id <= MD1_EX_RESET; id++) {
+		int count = atomic_read(&md->channels[id].count);
+
+		if (count > 1)
+			return -EPROTO;
+		if (count)
+			md->ex_events |= BIT(id);
+	}
+
+	return md->ex_events == expected ? 0 : -EPROTO;
+}
+
+/* Drive the peer bank only in isolation. The AP receives real CCIF IRQs. */
+static int md1_ex_receive(struct mt6763_md1 *md, unsigned long send, u32 expected)
+{
+	unsigned long wait = send ?: expected;
+	unsigned int id;
+	u32 value;
+	int ret;
+
+	if (!md1_idle(md) || !md1_ccif_idle(md))
+		return -EBUSY;
+
+	ret = md1_ex_check(md, md->ex_events);
+	if (ret)
+		return ret;
+	for_each_set_bit(id, &send, ARRAY_SIZE(md->channels)) {
+		writel(BIT(id), md->peer + MD1_CCIF_BUSY);
+		writel(id, md->peer + MD1_CCIF_TX);
+	}
+
+	for_each_set_bit(id, &wait, ARRAY_SIZE(md->channels)) {
+		struct md1_channel *ch = &md->channels[id];
+
+		if (!wait_for_completion_timeout(&ch->rx, msecs_to_jiffies(80)))
+			return -ETIMEDOUT;
+	}
+
+	ret = readl_poll_timeout(md->peer + MD1_CCIF_BUSY, value, !value, 5, 10000);
+	if (ret)
+		return ret;
+
+	return md1_ex_check(md, md->ex_events | expected);
+}
+
+/* On 6293 the peer may announce INIT_DONE and CLEARQ_DONE together. */
+static int md1_ex_begin(struct mt6763_md1 *md, enum md1_request request)
+{
+	u32 done = BIT(MD1_EX_INIT_DONE) | BIT(MD1_EX_CLEAR_DONE);
+	int ret;
+
+	ret = md1_ex_receive(md, BIT(MD1_EX_INIT), BIT(MD1_EX_INIT));
+	if (ret)
+		return ret;
+	/* This test only started RX. No TX queue is outstanding at INIT. */
+	ret = md1_doorbell(md, MD1_EX_ACK, false);
+	if (ret)
+		return ret;
+	md->ex_acks |= BIT(MD1_EX_ACK);
+
+	return md1_ex_receive(md, request == MD1_EX_ORDER ? BIT(MD1_EX_RESET) : done, done);
+}
+
+static bool md1_exception_test(enum md1_request request)
+{
+	return request == MD1_EXCEPTION || request == MD1_EX_TIMEOUT ||
+	       request == MD1_EX_ORDER || request == MD1_EX_EARLY;
+}
+
 static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 {
 	struct md1_cldma *dma __free(kfree) = kzalloc_obj(*dma);
@@ -596,11 +698,13 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 		int stop;
 
 		ret = md1_dma_program(&md->engine, dma->dma);
-		if (!ret && request == MD1_RX_START)
+		if (!ret && (request == MD1_RX_START || md1_exception_test(request)))
 			ret = md1_dma_post(&md->engine, dma->descriptors, false);
 		else if (!ret)
 			ret = md1_dma_empty(&md->engine, dma->dma, rx,
 					    request == MD1_TIMEOUT);
+		if (!ret && md1_exception_test(request))
+			ret = md1_ex_begin(md, request);
 		if (!ret && request == MD1_WATCHDOG)
 			ret = md1_inject_watchdog(md);
 
@@ -616,12 +720,47 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 		    (md->engine.stats.reset_assisted && !md1_idle(md))) {
 			md->fault = true;
 			ret = -EBADMSG;
-		} else if (!ret && stop) {
+		} else if (stop) {
 			ret = stop;
 		}
 	}
 	md1_free_queues(md->dev, dma);
 	return ret;
+}
+
+static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
+{
+	struct md1_dma_stats *stats = &md->engine.stats;
+	int ret;
+
+	/* Stop and verify both DMA banks before switching to exception rings. */
+	ret = md1_check_queues(md, request);
+	if (ret)
+		return ret;
+	ret = md1_shared_queues(md, true);
+	if (ret)
+		return ret;
+	if (request == MD1_EX_EARLY) {
+		ret = md1_doorbell(md, MD1_EX_RESET, true);
+		if (ret)
+			return ret;
+	}
+	ret = md1_ex_check(md, md->ex_events);
+	if (ret)
+		return ret;
+	ret = md1_doorbell(md, MD1_EX_CLEAR_ACK, false);
+	if (ret)
+		return ret;
+	md->ex_acks |= BIT(MD1_EX_CLEAR_ACK);
+	ret = md1_ex_receive(md, request == MD1_EX_TIMEOUT ? 0 : BIT(MD1_EX_RESET),
+			     BIT(MD1_EX_RESET));
+	if (ret)
+		return ret;
+
+	/* Verify a fresh empty-queue interrupt only after ALLQ_RESET. */
+	md->ex_assisted = stats->reset_assisted;
+	memset(stats, 0, sizeof(*stats));
+	return md1_check_queues(md, MD1_RX_POST);
 }
 
 static int md1_supply_map(struct mt6763_md1 *md)
@@ -871,10 +1010,14 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT ||
 		   request == MD1_WATCHDOG) {
 		ret = md1_rail_cycle(md, request);
-	} else if (request == MD1_LOOPBACK) {
-		ret = md1_check_sram(md);
-		if (!ret)
-			ret = md1_loopback(md);
+	} else if (request == MD1_LOOPBACK || md1_exception_test(request)) {
+		if (request == MD1_LOOPBACK) {
+			ret = md1_check_sram(md);
+			if (!ret)
+				ret = md1_loopback(md);
+		} else {
+			ret = md1_exception(md, request);
+		}
 		if (ret && md1_idle(md) && reset_control_reset(md->resets[0].rstc))
 			md->fault = true;
 	} else {
@@ -900,7 +1043,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_WATCHDOG)
+	if (value < MD1_LOOPBACK || value > MD1_EX_EARLY)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -912,6 +1055,9 @@ static int md1_request_set(void *data, u64 value)
 	} else {
 		md->requests++;
 		md->samples = 0;
+		md->ex_events = 0;
+		md->ex_acks = 0;
+		md->ex_assisted = false;
 		md->wdt_injected = false;
 		atomic_set(&md->wdt_count, 0);
 		memset(&md->layout, 0, sizeof(md->layout));
@@ -947,6 +1093,9 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "wdt_irqs=%d injected=%u\n", atomic_read(&md->wdt_count),
 		   md->wdt_injected);
+	if (md->ex_events)
+		seq_printf(s, "ex_events=%#x ex_acks=%#x ex_assisted=%u\n",
+			   md->ex_events, md->ex_acks, md->ex_assisted);
 	seq_printf(s, "descriptors=%u\n", md->descriptors);
 	if (md->descriptors)
 		seq_printf(s, "irqs=%u tx=%#x rx=%#x pending=%#x posted=%u resets=%u timeouts=%u\n",
