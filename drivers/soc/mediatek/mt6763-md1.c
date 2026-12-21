@@ -5,6 +5,7 @@
 #include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mailbox_client.h>
@@ -24,6 +25,7 @@
 #include <linux/suspend.h>
 
 #include "mt6763-ccci.h"
+#include "mt6763-ccci-cldma.h"
 #include "mt6763-ccci-ring.h"
 #include "mt6763-ccci-hs.h"
 #include "mt6763-md1-pll.h"
@@ -67,6 +69,7 @@ struct mt6763_md1 {
 	struct mutex lock; /* Serialize pre-boot and diagnostic requests. */
 	unsigned int requests;
 	unsigned int frames;
+	unsigned int descriptors;
 	unsigned int replies;
 	int result;
 	bool fault;
@@ -384,6 +387,106 @@ static int md1_loopback(struct mt6763_md1 *md)
 	return ret;
 }
 
+struct md1_rx_buffer {
+	void *data;
+	dma_addr_t dma;
+};
+
+struct md1_cldma {
+	struct cldma_gpd *descriptors;
+	dma_addr_t dma;
+	unsigned int mapped;
+	struct md1_rx_buffer buffers[CLDMA_RX_COUNT];
+};
+
+#define MD1_GPD_COUNT	(CLDMA_RX_COUNT + CLDMA_TX_RINGS * CLDMA_TX_COUNT)
+#define MD1_GPD_SIZE	(MD1_GPD_COUNT * sizeof(struct cldma_gpd))
+
+static void md1_free_queues(struct device *dev, struct md1_cldma *dma)
+{
+	while (dma->mapped) {
+		struct md1_rx_buffer *buf = &dma->buffers[--dma->mapped];
+
+		dma_unmap_single(dev, buf->dma, CLDMA_RX_SIZE, DMA_FROM_DEVICE);
+		kfree(buf->data);
+	}
+	if (dma->descriptors)
+		dma_free_coherent(dev, MD1_GPD_SIZE, dma->descriptors, dma->dma);
+}
+
+static int md1_prepare_ring(struct device *dev, struct md1_cldma *dma,
+			    unsigned int start, unsigned int count, bool receive)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		unsigned int next = start + (i + 1) % count;
+		dma_addr_t addr = 0;
+		int ret;
+
+		if (receive) {
+			struct md1_rx_buffer *buf = &dma->buffers[i];
+
+			buf->data = kmalloc(CLDMA_RX_SIZE, GFP_KERNEL);
+			if (!buf->data)
+				return -ENOMEM;
+			addr = dma_map_single(dev, buf->data, CLDMA_RX_SIZE, DMA_FROM_DEVICE);
+			if (dma_mapping_error(dev, addr)) {
+				kfree(buf->data);
+				return -EIO;
+			}
+			buf->dma = addr;
+			dma->mapped++;
+		}
+
+		ret = cldma_prepare_gpd(&dma->descriptors[start + i], receive,
+					dma->dma + next * sizeof(struct cldma_gpd), addr);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static int md1_prepare_queues(struct device *dev, struct md1_cldma *dma)
+{
+	int ret;
+
+	static_assert(sizeof(struct cldma_gpd) == 16);
+	dma->descriptors = dma_alloc_coherent(dev, MD1_GPD_SIZE, &dma->dma, GFP_KERNEL);
+	if (!dma->descriptors)
+		return -ENOMEM;
+
+	ret = md1_prepare_ring(dev, dma, 0, CLDMA_RX_COUNT, true);
+	if (ret)
+		return ret;
+
+	for (unsigned int i = 0; i < CLDMA_TX_RINGS; i++) {
+		unsigned int start = CLDMA_RX_COUNT + i * CLDMA_TX_COUNT;
+
+		ret = md1_prepare_ring(dev, dma, start, CLDMA_TX_COUNT, false);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+/* Validate the mappings without programming a base address or starting DMA. */
+static int md1_check_queues(struct mt6763_md1 *md)
+{
+	struct md1_cldma *dma __free(kfree) = kzalloc_obj(*dma);
+	int ret;
+
+	if (!dma)
+		return -ENOMEM;
+
+	ret = md1_prepare_queues(md->dev, dma);
+	if (!ret) {
+		md->descriptors = MD1_GPD_COUNT;
+		if (!md1_dma_idle(md) || !md1_idle(md))
+			ret = -EBUSY;
+	}
+	md1_free_queues(md->dev, dma);
+	return ret;
+}
+
 static int md1_check_supply(struct mt6763_md1 *md)
 {
 	int ret;
@@ -451,6 +554,7 @@ enum md1_request {
 	MD1_LOOPBACK = 1,
 	MD1_IDENTIFY,
 	MD1_PREPARE,
+	MD1_QUEUES,
 };
 
 static int md1_run(struct mt6763_md1 *md, enum md1_request request)
@@ -493,7 +597,9 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 		goto disable;
 	}
 
-	if (request == MD1_LOOPBACK) {
+	if (request == MD1_QUEUES) {
+		ret = md1_check_queues(md);
+	} else if (request == MD1_LOOPBACK) {
 		ret = md1_check_sram(md);
 		if (!ret)
 			ret = md1_loopback(md);
@@ -522,7 +628,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_PREPARE)
+	if (value < MD1_LOOPBACK || value > MD1_QUEUES)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -534,6 +640,7 @@ static int md1_request_set(void *data, u64 value)
 	} else {
 		md->requests++;
 		md->frames = 0;
+		md->descriptors = 0;
 		md->replies = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
@@ -558,6 +665,7 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
+	seq_printf(s, "descriptors=%u\n", md->descriptors);
 	if (md->layout.image_size)
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
 			   md->layout.lock_request, md->layout.lock_readback);
@@ -684,6 +792,10 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md->dvfs = md1_link(dev, "mediatek,dvfsrc");
 	if (IS_ERR(md->dvfs))
 		return dev_err_probe(dev, PTR_ERR(md->dvfs), "no DVFS controller\n");
+
+	ret = dma_set_mask_and_coherent(dev, CLDMA_ADDR_MASK);
+	if (ret)
+		return dev_err_probe(dev, ret, "unsupported CLDMA address mask\n");
 
 	ret = md1_map(pdev, md);
 	if (ret)
