@@ -6,6 +6,7 @@
 
 #define MD1_SW_SPM		BIT(0)
 #define MD1_SRCLKEN		(BIT(1) | BIT(3))
+#define MD1_ON_OP		BIT(8)
 #define MD1_VMODEM_UV		775000
 #define MD1_VMODEM_SEL		0x2c
 #define MD1_BUCK_EN		BIT(0)
@@ -19,9 +20,11 @@
 
 enum md1_rail_phase {
 	MD1_BEFORE,
+	MD1_ARMED,
 	MD1_POWERED,
 	MD1_PREPARED,
 	MD1_AFTER,
+	MD1_RESTORED,
 	MD1_PHASES,
 };
 
@@ -34,7 +37,7 @@ struct md1_rail {
 	int uv;
 };
 
-/* The modem consumes this rail. Linux never votes it off or changes SRCLKEN. */
+/* Leave the shared SW/SPM enable and voltage selector under firmware control. */
 static int md1_rail_valid(const struct md1_rail *rail)
 {
 	u32 active = MD1_BUCK_EN | MD1_BUCK_STABLE | MD1_BUCK_SLEEP | MD1_BUCK_DVS;
@@ -48,6 +51,16 @@ static int md1_rail_valid(const struct md1_rail *rail)
 		return -ERANGE;
 
 	return 0;
+}
+
+static bool md1_rail_matches(const struct md1_rail *rail, const struct md1_rail *initial,
+			     bool armed)
+{
+	u32 expected = armed ? MD1_SRCLKEN : 0;
+
+	return rail->control == initial->control && rail->selector == initial->selector &&
+	       rail->enable == (initial->enable | expected) &&
+	       rail->config == (initial->config | expected);
 }
 
 static bool md1_rail_managed(const struct md1_rail *rail)

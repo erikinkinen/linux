@@ -503,6 +503,8 @@ enum md1_request {
 	MD1_TIMEOUT,
 	MD1_RX_POST,
 	MD1_PACKETS,
+	MD1_RAIL,
+	MD1_RX_START,
 };
 
 /* After reset the peer must have left every isolated descriptor untouched. */
@@ -556,7 +558,9 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 		int stop;
 
 		ret = md1_dma_program(&md->engine, dma->dma);
-		if (!ret)
+		if (!ret && request == MD1_RX_START)
+			ret = md1_dma_post(&md->engine, dma->descriptors, false);
+		else if (!ret)
 			ret = md1_dma_empty(&md->engine, dma->dma, rx,
 					    request == MD1_TIMEOUT);
 
@@ -625,8 +629,8 @@ static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
 		return ret;
 
 	md->samples |= BIT(phase);
-	if (rail->control != initial->control || rail->enable != initial->enable ||
-	    rail->config != initial->config || rail->selector != initial->selector)
+	if (!md1_rail_matches(rail, initial, (md->samples & BIT(MD1_ARMED)) &&
+			      phase != MD1_RESTORED))
 		return -ESTALE;
 
 	return md1_rail_valid(rail);
@@ -664,12 +668,15 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 
 	if (!ret)
 		ret = md1_check_supply(md, MD1_PREPARED);
-	if (!ret && request == MD1_EMPTY) {
-		ret = md1_check_queues(md, request);
+	if (!ret && (request == MD1_EMPTY || request == MD1_PREFLIGHT ||
+		     request == MD1_RAIL)) {
+		ret = md1_check_queues(md, MD1_EMPTY);
 		hw->boot_after = readl(hw->boot);
 		if (hw->boot_after ||
-		    !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND))
+		    !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND)) {
 			md->fault = true;
+			ret = -EUCLEAN;
+		}
 	}
 	if (!ret && request == MD1_PREFLIGHT) {
 		/* Recheck after power-up with outbound AXI still blocked. */
@@ -690,6 +697,49 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (md1_check_supply(md, MD1_AFTER) || restore ||
 	    !md1_matches(hw->mixed, 0, MD1_CLKSQ_FILTER, mixed & MD1_CLKSQ_FILTER) ||
 	    !md1_matches(md->spm, 0x320, U32_MAX, 0x112)) {
+		md->fault = true;
+		return -EUCLEAN;
+	}
+
+	return ret;
+}
+
+/*
+ * The MT6356 uses the same bit for SW and SPM. Only borrow the two
+ * initially unused SRCLKEN inputs. Select low-power control before
+ * enabling either input so neither can ever switch the rail off.
+ */
+static int md1_rail_cycle(struct mt6763_md1 *md, enum md1_request request)
+{
+	const struct md1_rail *initial = &md->rail[MD1_BEFORE];
+	u32 value;
+	int ret;
+
+	if (md1_rail_managed(initial))
+		return md1_power_cycle(md, request);
+
+	if (initial->enable != MD1_SW_SPM || initial->config != MD1_ON_OP)
+		return -EBUSY;
+
+	ret = regmap_write(md->pmic, MT6356_BUCK_VMODEM_OP_CFG_SET, MD1_SRCLKEN);
+	if (!ret)
+		ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_OP_CFG, &value);
+	if (!ret && value != (initial->config | MD1_SRCLKEN))
+		ret = -EIO;
+	if (!ret)
+		ret = regmap_write(md->pmic, MT6356_BUCK_VMODEM_OP_EN_SET, MD1_SRCLKEN);
+	if (!ret)
+		ret = md1_check_supply(md, MD1_ARMED);
+	if (!ret)
+		ret = md1_power_cycle(md, request);
+
+	/* Never restore on/off control while the corresponding request is enabled. */
+	if (!md1_powered_off(md) ||
+	    regmap_write(md->pmic, MT6356_BUCK_VMODEM_OP_EN_CLR, MD1_SRCLKEN) ||
+	    regmap_read(md->pmic, MT6356_BUCK_VMODEM_OP_EN, &value) ||
+	    value != initial->enable ||
+	    regmap_write(md->pmic, MT6356_BUCK_VMODEM_OP_CFG_CLR, MD1_SRCLKEN) ||
+	    md1_check_supply(md, MD1_RESTORED)) {
 		md->fault = true;
 		return -EUCLEAN;
 	}
@@ -738,8 +788,10 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	}
 
 	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
-	    request == MD1_PACKETS) {
+	    request == MD1_PACKETS || request == MD1_RX_START) {
 		ret = md1_check_queues(md, request);
+	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT) {
+		ret = md1_rail_cycle(md, request);
 	} else if (request == MD1_LOOPBACK) {
 		ret = md1_check_sram(md);
 		if (!ret)
@@ -769,7 +821,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_PACKETS)
+	if (value < MD1_LOOPBACK || value > MD1_RX_START)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
