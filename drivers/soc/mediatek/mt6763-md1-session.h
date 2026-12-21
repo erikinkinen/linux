@@ -12,9 +12,11 @@ struct md1_session {
 	struct socket *socket;
 	unsigned long deadline;
 	unsigned long ready;
+	unsigned long next_poll;
+	u8 matched;
 	u32 serial;
 	u16 tx_seq[69];
-	u16 rx_seq[69];
+	u16 rx_seq[176];
 	__le32 token;
 	__le32 frame[MD1_FS_MAX / 4];
 };
@@ -248,6 +250,81 @@ static int md1_filesystem(struct mt6763_md1 *md, struct ccci_ring *ring, int byt
 	return -ELOOP;
 }
 
+/* No users own these stock character ports in a SIM-free boot. */
+static bool md1_unclaimed_port(u32 q, u32 channel)
+{
+	switch (q) {
+	case 0:
+		return channel == 4; /* PCM notification */
+	case 1:
+		return channel == 6 || channel == 34 || channel == 38 ||
+		       channel == 60 || channel == 94 || channel == 167 ||
+		       channel == 169 || channel == 171 || channel == 173 || channel == 175;
+	case 2:
+		return channel == 42; /* diagnostic log */
+	case 3:
+		return channel == 165;
+	case 6:
+		return channel == 53 || channel == 55 || channel == 57 ||
+		       channel == 59 || channel == 102;
+	default:
+		return false;
+	}
+}
+
+/*
+ * The stock status poller depends on a running modem logger. Instead
+ * check the command port with a fixed, parameterless attention command.
+ * No general command interface or serial data is exposed to userspace.
+ */
+static int md1_attention(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_session *s = md->session;
+	__le32 frame[] = {
+		0, cpu_to_le32(CCCI_HEADER_SIZE + 3),
+		cpu_to_le32(BIT(31) | (s->tx_seq[12] << 16) | 12), 0, 0,
+	};
+	int ret;
+
+	if (md->polls != md->responses)
+		return -ETIMEDOUT;
+	memcpy(&frame[4], "AT\r", 3);
+	ret = md1_session_publish(md, ring, 5, frame, CCCI_HEADER_SIZE + 3);
+	if (!ret) {
+		s->matched = 0;
+		md->polls++;
+		s->next_poll = jiffies + msecs_to_jiffies(15000);
+	}
+	return ret;
+}
+
+static int md1_attention_reply(struct mt6763_md1 *md, int bytes)
+{
+	static const u8 ok[] = "\r\nOK\r\n";
+	struct md1_session *s = md->session;
+	const u8 *data = (const u8 *)s->frame;
+
+	if (s->frame[0] || le32_to_cpu(s->frame[1]) != bytes || bytes <= CCCI_HEADER_SIZE)
+		return -EPROTO;
+
+	/* Match a complete line across frames. Never log the serial stream. */
+	if (md->polls > md->responses) {
+		for (int i = CCCI_HEADER_SIZE; i < bytes; i++) {
+			if (data[i] == ok[s->matched])
+				s->matched++;
+			else
+				s->matched = data[i] == ok[0];
+			if (s->matched == sizeof(ok) - 1) {
+				md->responses++;
+				s->matched = 0;
+				return 0;
+			}
+		}
+	}
+	md->unclaimed++;
+	return 0;
+}
+
 static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u32 q, int bytes)
 {
 	struct md1_session *s = md->session;
@@ -284,6 +361,15 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 			md->rpc_replies++;
 		return ret;
 	}
+	if (md->hs_stage == CCCI_HS_DONE && q == 5 && rx == 10)
+		return md1_attention_reply(md, bytes);
+	if (md->hs_stage == CCCI_HS_DONE && md1_unclaimed_port(q, rx)) {
+		if (le32_to_cpu(buf[0]) == U32_MAX ? bytes != CCCI_HEADER_SIZE :
+		    le32_to_cpu(buf[1]) != bytes)
+			return -EPROTO;
+		md->unclaimed++;
+		return 0;
+	}
 	if (!q && rx == 2) {
 		if (bytes != CCCI_HEADER_SIZE || le32_to_cpu(buf[0]) != U32_MAX)
 			return -EPROTO;
@@ -302,6 +388,7 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 	if (!q && !rx) {
 		enum ccci_handshake state = md->hs_stage;
 		struct ccci_query control = {};
+		u32 hold_ms;
 
 		if (bytes != CCCI_HEADER_SIZE)
 			return -EPROTO;
@@ -328,9 +415,12 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		ret = md1_get_response(md);
 		if (ret < 0)
 			return ret;
-		if (ret != 8 || le32_to_cpu(buf[3]) > 60000)
+		hold_ms = le32_to_cpu(buf[3]);
+		if (ret != 8 || hold_ms < 1000 || hold_ms > 60000)
 			return -EPROTO;
-		s->deadline = s->ready + msecs_to_jiffies(le32_to_cpu(buf[3]));
+		s->deadline = s->ready + msecs_to_jiffies(hold_ms);
+		/* Give the post-HS2 calibration reads time to run before polling. */
+		s->next_poll = s->ready + msecs_to_jiffies(hold_ms >= 6000 ? 3000 : 500);
 		return 0;
 	}
 	return -EOPNOTSUPP;
@@ -352,7 +442,8 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 		bool work = false;
 
 		ret = md1_session_check(md);
-		if (ret == -ETIMEDOUT && md->hs_stage == CCCI_HS_DONE) {
+		if (ret == -ETIMEDOUT && md->hs_stage == CCCI_HS_DONE &&
+		    md->polls && md->responses == md->polls) {
 			md->ready_ms = jiffies_to_msecs(jiffies - s->ready);
 			return 0;
 		}
@@ -370,6 +461,11 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 				return -ELOOP;
 			work = true;
 			ret = md1_native_dispatch(md, &rings[q], q, ret);
+			if (ret)
+				return ret;
+		}
+		if (md->hs_stage == CCCI_HS_DONE && time_after_eq(jiffies, s->next_poll)) {
+			ret = md1_attention(md, &rings[5]);
 			if (ret)
 				return ret;
 		}

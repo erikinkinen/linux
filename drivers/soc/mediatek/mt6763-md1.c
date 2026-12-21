@@ -77,6 +77,9 @@ struct mt6763_md1 {
 	bool restart;
 	u32 fs_replies;
 	u32 drains;
+	u32 polls;
+	u32 responses;
+	u32 unclaimed;
 	u32 received;
 	u32 ready_ms;
 	enum md1_state state;
@@ -1356,6 +1359,9 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 		md->restart = session && md->restartable;
 		md->fs_replies = 0;
 		md->drains = 0;
+		md->polls = 0;
+		md->responses = 0;
+		md->unclaimed = 0;
 		md->received = 0;
 		md->ready_ms = 0;
 		md->cancel_stage = cancel;
@@ -1495,6 +1501,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	seq_printf(s, "restart=%u restartable=%u received=%u fs_replies=%u ready_ms=%u\n",
 		   md->restart, md->restartable, md->received, md->fs_replies, md->ready_ms);
 	seq_printf(s, "fragment_drains=%u\n", md->drains);
+	seq_printf(s, "polls=%u responses=%u unclaimed=%u\n",
+		   md->polls, md->responses, md->unclaimed);
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
