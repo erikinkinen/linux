@@ -25,6 +25,7 @@
 
 #include "mt6763-ccci.h"
 #include "mt6763-ccci-ring.h"
+#include "mt6763-ccci-hs.h"
 #include "mt6763-md1-pll.h"
 
 #define MD1_CCIF_GATES		(BIT(23) | BIT(26))
@@ -66,6 +67,7 @@ struct mt6763_md1 {
 	struct mutex lock; /* Serialize pre-boot and diagnostic requests. */
 	unsigned int requests;
 	unsigned int frames;
+	unsigned int replies;
 	int result;
 	bool fault;
 };
@@ -268,6 +270,70 @@ static int md1_loop_queues(struct mt6763_md1 *md, void __iomem *base, bool excep
 	return 0;
 }
 
+/* Check the AP half of CCIF SRAM against synthetic v2 and v2.1 requests. */
+static int md1_check_sram(struct mt6763_md1 *md)
+{
+	struct ccci_query query = {
+		.data = cpu_to_le32(U32_MAX),
+		.check = cpu_to_le32(CCCI_BOOT_CHECK),
+		.head = cpu_to_le32(CCCI_QUERY_MARK),
+		.tail = cpu_to_le32(CCCI_QUERY_MARK),
+	};
+	struct ccci_query hs2 = { .data = cpu_to_le32(U32_MAX) };
+	__le32 reply[CCCI_V2_SIZE / sizeof(u32)];
+	const size_t start = CCCI_QUERY_SIZE / sizeof(u32);
+	u32 saved[CCCI_SRAM_SIZE / sizeof(u32)];
+
+	static_assert(sizeof(query) == CCCI_QUERY_SIZE);
+	static_assert(CCCI_QUERY_SIZE + CCCI_V2_SIZE <= CCCI_SRAM_SIZE);
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(saved); i++)
+		saved[i] = readl(md->sram + i * sizeof(u32));
+
+	for (unsigned int mode = 0; mode < 2; mode++) {
+		enum ccci_handshake state = CCCI_WAIT_HS1;
+		unsigned int words;
+		int len, ret = 0;
+
+		query.feature[CCCI_MULTI_MD_MPU] = mode ? 2 : 0;
+		len = ccci_hs1(&state, &md->layout, &query, sizeof(query), reply, sizeof(reply));
+		if (len < 0)
+			return len;
+		if (!md1_idle(md) || !md1_ccif_idle(md))
+			return -EBUSY;
+
+		words = len / sizeof(u32);
+		for (unsigned int i = 0; i < words; i++)
+			writel(le32_to_cpu(reply[i]), md->sram + (start + i) * sizeof(u32));
+
+		for (unsigned int i = 0; i < ARRAY_SIZE(saved); i++) {
+			u32 expected = saved[i];
+
+			if (i >= start && i < start + words)
+				expected = le32_to_cpu(reply[i - start]);
+			if (readl(md->sram + i * sizeof(u32)) != expected)
+				ret = -EIO;
+		}
+
+		for (unsigned int i = start; i < start + words; i++)
+			writel(saved[i], md->sram + i * sizeof(u32));
+		for (unsigned int i = 0; i < ARRAY_SIZE(saved); i++) {
+			if (readl(md->sram + i * sizeof(u32)) != saved[i]) {
+				md->fault = true;
+				return -EUCLEAN;
+			}
+		}
+
+		if (ret)
+			return ret;
+		ret = ccci_hs2(&state, &hs2, CCCI_HEADER_SIZE);
+		if (ret)
+			return ret;
+		md->replies++;
+	}
+	return 0;
+}
+
 /* Save and verify the queue area. Keep the LK directory and CCB untouched. */
 static int md1_loopback(struct mt6763_md1 *md)
 {
@@ -428,7 +494,9 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	}
 
 	if (request == MD1_LOOPBACK) {
-		ret = md1_loopback(md);
+		ret = md1_check_sram(md);
+		if (!ret)
+			ret = md1_loopback(md);
 		if (ret && md1_idle(md) && reset_control_reset(md->resets[0].rstc))
 			md->fault = true;
 	} else {
@@ -466,6 +534,7 @@ static int md1_request_set(void *data, u64 value)
 	} else {
 		md->requests++;
 		md->frames = 0;
+		md->replies = 0;
 		md->hw.stage = 0;
 		md->hw.switch_status = 0;
 		md->hw.wdt_before = 0;
@@ -488,8 +557,10 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	guard(mutex)(&md->lock);
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
-	seq_printf(s, "frames=%u stage=%u lock_request=%#x lock_readback=%#x\n",
-		   md->frames, hw->stage, md->layout.lock_request, md->layout.lock_readback);
+	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
+	if (md->layout.image_size)
+		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
+			   md->layout.lock_request, md->layout.lock_readback);
 	if (hw->stage >= 3)
 		seq_printf(s, "pll=%#x status=%#x wdt=%#x->%#x boot=%#x->%#x\n",
 			   hw->version, hw->switch_status, hw->wdt_before, hw->wdt_after,
