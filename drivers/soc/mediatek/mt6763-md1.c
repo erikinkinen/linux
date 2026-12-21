@@ -8,6 +8,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/irq.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -63,6 +64,10 @@ struct mt6763_md1 {
 	u32 samples;
 	struct md1_hw hw;
 	struct md1_engine engine;
+	int wdt_irq;
+	struct completion wdt_event;
+	atomic_t wdt_count;
+	bool wdt_injected;
 	struct md1_cldma *quarantine;
 	void __iomem *peer;
 	void __iomem *sram;
@@ -505,7 +510,40 @@ enum md1_request {
 	MD1_PACKETS,
 	MD1_RAIL,
 	MD1_RX_START,
+	MD1_WATCHDOG,
 };
+
+static irqreturn_t md1_wdt_irq(int irq, void *data)
+{
+	struct mt6763_md1 *md = data;
+
+	atomic_inc(&md->wdt_count);
+	complete(&md->wdt_event);
+	return IRQ_HANDLED;
+}
+
+/* Exercise the AP interrupt path without starting MD1 or its timer. */
+static int md1_inject_watchdog(struct mt6763_md1 *md)
+{
+	bool pending;
+	int ret;
+
+	if (atomic_read(&md->wdt_count) || readl(md->hw.boot) ||
+	    !md1_matches(md->hw.infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND))
+		return -EBUSY;
+
+	ret = irq_get_irqchip_state(md->wdt_irq, IRQCHIP_STATE_PENDING, &pending);
+	if (ret || pending)
+		return ret ?: -EBUSY;
+	ret = irq_set_irqchip_state(md->wdt_irq, IRQCHIP_STATE_PENDING, true);
+	if (ret)
+		return ret;
+	md->wdt_injected = true;
+	if (!wait_for_completion_timeout(&md->wdt_event, msecs_to_jiffies(80)))
+		return -ETIMEDOUT;
+
+	return 0;
+}
 
 /* After reset the peer must have left every isolated descriptor untouched. */
 static int md1_verify_queues(struct md1_cldma *dma, unsigned int posted)
@@ -543,7 +581,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 		md->descriptors = MD1_GPD_COUNT;
 		if (!md1_dma_idle(md)) {
 			ret = -EBUSY;
-		} else if (request == MD1_EMPTY) {
+		} else if (request == MD1_EMPTY || request == MD1_WATCHDOG) {
 			if (!md1_matches(md->hw.infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND) ||
 			    readl(md->hw.boot))
 				ret = -EBUSY;
@@ -563,6 +601,8 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 		else if (!ret)
 			ret = md1_dma_empty(&md->engine, dma->dma, rx,
 					    request == MD1_TIMEOUT);
+		if (!ret && request == MD1_WATCHDOG)
+			ret = md1_inject_watchdog(md);
 
 		stop = md1_dma_stop(&md->engine, &md->resets[1]);
 		if (stop == -EUCLEAN) {
@@ -636,12 +676,46 @@ static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
 	return md1_rail_valid(rail);
 }
 
+/* A masked watchdog edge must never carry over to another power cycle. */
+static int md1_wdt_quiet(struct mt6763_md1 *md)
+{
+	bool pending;
+
+	if (irq_get_irqchip_state(md->wdt_irq, IRQCHIP_STATE_PENDING, &pending) || pending) {
+		md->fault = true;
+		return -EUCLEAN;
+	}
+
+	return 0;
+}
+
+static int md1_wdt_finish(struct mt6763_md1 *md, int ret)
+{
+	int count;
+
+	disable_irq(md->wdt_irq);
+	count = atomic_read(&md->wdt_count);
+	if (md1_wdt_quiet(md))
+		return -EUCLEAN;
+	if (md->wdt_injected && count != 1) {
+		md->fault = true;
+		return -EUCLEAN;
+	}
+	if (!md->wdt_injected && count)
+		return -EIO;
+
+	return ret ?: (count ? -EIO : 0);
+}
+
 static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 {
 	struct md1_hw *hw = &md->hw;
 	int ret, suspend, restore;
 	u32 mixed;
 
+	ret = md1_wdt_quiet(md);
+	if (ret)
+		return ret;
 	ret = regmap_read(hw->mixed, 0, &mixed);
 	if (ret)
 		return ret;
@@ -669,8 +743,11 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (!ret)
 		ret = md1_check_supply(md, MD1_PREPARED);
 	if (!ret && (request == MD1_EMPTY || request == MD1_PREFLIGHT ||
-		     request == MD1_RAIL)) {
-		ret = md1_check_queues(md, MD1_EMPTY);
+		     request == MD1_RAIL || request == MD1_WATCHDOG)) {
+		reinit_completion(&md->wdt_event);
+		enable_irq(md->wdt_irq);
+		ret = md1_check_queues(md, request == MD1_WATCHDOG ? request : MD1_EMPTY);
+		ret = md1_wdt_finish(md, ret);
 		hw->boot_after = readl(hw->boot);
 		if (hw->boot_after ||
 		    !md1_matches(hw->infra, MD1_BUS_ACK, MD1_OUTBOUND, MD1_OUTBOUND)) {
@@ -701,7 +778,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 		return -EUCLEAN;
 	}
 
-	return ret;
+	/* Cover the interval between masking the interrupt and powering off. */
+	return md1_wdt_quiet(md) ?: ret;
 }
 
 /*
@@ -790,7 +868,8 @@ static int md1_run(struct mt6763_md1 *md, enum md1_request request)
 	if (request == MD1_QUEUES || request == MD1_TIMEOUT || request == MD1_RX_POST ||
 	    request == MD1_PACKETS || request == MD1_RX_START) {
 		ret = md1_check_queues(md, request);
-	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT) {
+	} else if (request == MD1_RAIL || request == MD1_PREFLIGHT ||
+		   request == MD1_WATCHDOG) {
 		ret = md1_rail_cycle(md, request);
 	} else if (request == MD1_LOOPBACK) {
 		ret = md1_check_sram(md);
@@ -821,7 +900,7 @@ static int md1_request_set(void *data, u64 value)
 	unsigned int flags;
 	int ret;
 
-	if (value < MD1_LOOPBACK || value > MD1_RX_START)
+	if (value < MD1_LOOPBACK || value > MD1_WATCHDOG)
 		return -EINVAL;
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
@@ -833,6 +912,8 @@ static int md1_request_set(void *data, u64 value)
 	} else {
 		md->requests++;
 		md->samples = 0;
+		md->wdt_injected = false;
+		atomic_set(&md->wdt_count, 0);
 		memset(&md->layout, 0, sizeof(md->layout));
 		memset(&md->engine.stats, 0, sizeof(md->engine.stats));
 		md->frames = 0;
@@ -864,6 +945,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
+	seq_printf(s, "wdt_irqs=%d injected=%u\n", atomic_read(&md->wdt_count),
+		   md->wdt_injected);
 	seq_printf(s, "descriptors=%u\n", md->descriptors);
 	if (md->descriptors)
 		seq_printf(s, "irqs=%u tx=%#x rx=%#x pending=%#x posted=%u resets=%u timeouts=%u\n",
@@ -1070,6 +1153,15 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 			       "mt6763-cldma", &md->engine);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request CLDMA interrupt\n");
+
+	md->wdt_irq = platform_get_irq_byname(pdev, "wdt");
+	if (md->wdt_irq < 0)
+		return md->wdt_irq;
+	init_completion(&md->wdt_event);
+	ret = devm_request_irq(dev, md->wdt_irq, md1_wdt_irq, IRQF_NO_AUTOEN,
+			       "mt6763-md1-wdt", md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot request modem watchdog interrupt\n");
 
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
