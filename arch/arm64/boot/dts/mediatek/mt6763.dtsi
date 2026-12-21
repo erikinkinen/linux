@@ -429,6 +429,48 @@
 			status = "disabled";
 		};
 
+		md1: modem@10014000 {
+			compatible = "mediatek,mt6763-md1";
+			reg = <0 0x10014000 0 0x1000>,
+			      <0 0x1021b000 0 0x1000>,
+			      <0 0x10209100 0 0x200>,
+			      <0 0x1020a000 0 0x1000>,
+			      <0 0x20000024 0 0x4>,
+			      <0 0x200f0100 0 0x4>,
+			      <0 0x20140000 0 0x1000>,
+			      <0 0x20150000 0 0x1000>;
+			reg-names = "cldma-ao", "cldma-pd", "sram", "ccif-md",
+				    "boot", "wdt", "pll", "mux";
+			interrupts = <GIC_SPI 165 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 263 IRQ_TYPE_EDGE_FALLING>;
+			interrupt-names = "cldma", "wdt";
+			mboxes = <&ccif 0>, <&ccif 1>, <&ccif 2>, <&ccif 3>,
+				 <&ccif 4>, <&ccif 5>, <&ccif 6>, <&ccif 7>,
+				 <&ccif 8>, <&ccif 9>, <&ccif 10>, <&ccif 11>,
+				 <&ccif 12>, <&ccif 13>, <&ccif 14>, <&ccif 15>,
+				 <&ccif 16>, <&ccif 17>, <&ccif 18>, <&ccif 19>,
+				 <&ccif 20>, <&ccif 21>, <&ccif 22>, <&ccif 23>;
+			clocks = <&infracfg_ao CLK_INFRACFG_AO_CLDMA_BCLK_CK>,
+				 <&infracfg_ao CLK_INFRACFG_AO_CCIF1_AP_CG>,
+				 <&infracfg_ao CLK_INFRACFG_AO_CCIF1_MD_CG>;
+			clock-names = "cldma", "ccif1-ap", "ccif1-md";
+			resets = <&infracfg_ao MT6763_INFRA_RST3_AP_MD_CCIF_SWRST>,
+				 <&infracfg_ao MT6763_INFRA_RST2_CLDMA_AO_SWRST>,
+				 <&infracfg_ao MT6763_INFRA_RST3_CLDMA_PD_SWRST>;
+			reset-names = "ccif", "cldma-ao", "cldma-pd";
+			mediatek,infracfg = <&infracfg_ao>;
+			mediatek,apmixedsys = <&apmixed>;
+			mediatek,scpsys = <&scpsys>;
+			mediatek,dvfsrc = <&dvfsrc>;
+			mediatek,topckgen = <&topckgen>;
+			status = "disabled";
+
+			mcu {
+				power-domains = <&spm MT6763_POWER_DOMAIN_MD1>;
+				power-domain-names = "md1";
+			};
+		};
+
 		systimer: timer@10017000 {
 			compatible = "mediatek,mt6763-timer", "mediatek,mt6765-timer";
 			reg = <0 0x10017000 0 0x1000>;

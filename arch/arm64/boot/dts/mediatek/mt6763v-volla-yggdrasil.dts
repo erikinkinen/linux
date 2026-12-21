@@ -75,7 +75,7 @@
 			mediatek,apmixedsys = <&apmixed>;
 		};
 
-		modem {
+		md1_lk: modem {
 			compatible = "mediatek,mt6763-ccci-lk";
 			memory-region = <&md1_fw>, <&md1_shared>, <&md1_ccb>;
 			memory-region-names = "firmware", "shared", "ccb";
@@ -672,6 +672,12 @@
 };
 
 &power_domain_isp {
+	status = "okay";
+};
+
+&md1 {
+	mediatek,firmware = <&md1_lk>;
+	vmodem-supply = <&mt6356_vmodem>;
 	status = "okay";
 };
 
