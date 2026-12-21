@@ -21,6 +21,12 @@ struct mt6763_ccci_layout {
 	bool ap_empty;
 	bool ap_protected;
 	bool ap_locked;
+	/* One bit per EMI region. An incomplete audit cannot authorize MD1. */
+	u32 emi_active;
+	u32 emi_invalid;
+	u32 emi_grants;
+	u32 emi_overlaps;
+	bool emi_checked;
 };
 
 int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout);

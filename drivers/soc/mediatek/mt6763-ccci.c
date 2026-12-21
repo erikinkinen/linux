@@ -365,33 +365,115 @@ DEFINE_SHOW_ATTRIBUTE(ccci_handoff);
 
 static struct platform_driver mt6763_ccci_driver;
 
+struct ccci_emi_region {
+	u32 start;
+	u32 end;
+	u32 apc0;
+	u32 apc1;
+};
+
+static void ccci_read_emi(u32 id, struct ccci_emi_region *region)
+{
+	region->start = mt6763_emi_read(EMI_MPU_SA(id));
+	region->end = mt6763_emi_read(EMI_MPU_EA(id));
+	region->apc0 = mt6763_emi_read(EMI_MPU_APC(id, 0));
+	region->apc1 = mt6763_emi_read(EMI_MPU_APC(id, 1));
+}
+
+/* Each group contains eight three-bit permissions. Encoding 7 is reserved. */
+static bool ccci_apc_valid(u32 apc)
+{
+	if (apc & GENMASK(31, 24))
+		return false;
+
+	for (; apc; apc >>= 3)
+		if ((apc & 7) == 7)
+			return false;
+
+	return true;
+}
+
 /*
- * Region 31 is the MT6763 AP fallback below all the carveouts in priority.
- * The modem handoff alone says nothing about protection of the rest of RAM.
- * Only accept a single contiguous DRAM bank starting at the EMI origin.
+ * The LK handoff covers only the MD1 carveouts. Even with the AP fallback
+ * in region 31, another slot could grant access elsewhere or override a
+ * carveout. Do not rely on priority to resolve such conflicts.
  */
-static void ccci_check_ap(struct mt6763_ccci_layout *layout)
+static void ccci_audit_emi(const struct ccci_handoff *md, struct mt6763_ccci_layout *layout)
 {
 	struct device_node *np __free(device_node) = of_find_node_by_type(NULL, "memory");
 	struct device_node *other __free(device_node) =
 		of_find_node_by_type(of_node_get(np), "memory");
+	struct ccci_emi_region slots[32];
 	struct resource ram;
-	u32 start, end, apc0, apc1;
+	u32 last;
 
 	if (!np || other || of_address_to_resource(np, 0, &ram) ||
 	    of_get_address(np, 1, NULL, NULL) ||
-	    ram.start != SZ_1G || !IS_ALIGNED(ram.end + 1, SZ_64K))
+	    ram.start != SZ_1G || ram.end < ram.start || ram.end >> 16 > GENMASK(23, 0) ||
+	    !IS_ALIGNED(ram.end + 1, SZ_64K) || md->firmware.end > ram.end ||
+	    md->shared.end > ram.end || md->ccb.end > ram.end || md->regions != MD1_MPU_MASK)
 		return;
 
-	start = mt6763_emi_read(EMI_MPU_SA(MD1_MPU_AP));
-	end = mt6763_emi_read(EMI_MPU_EA(MD1_MPU_AP));
-	apc0 = mt6763_emi_read(EMI_MPU_APC(MD1_MPU_AP, 0));
-	apc1 = mt6763_emi_read(EMI_MPU_APC(MD1_MPU_AP, 1));
-	layout->ap_checked = true;
-	layout->ap_empty = !(start | end | apc0 | apc1);
-	layout->ap_protected = !start && end == (ram.end - ram.start) >> 16 &&
-		(apc0 & ~EMI_MPU_LOCK) == MD1_MPU_APC0 && apc1 == MD1_MPU_APC1;
-	layout->ap_locked = !!(apc0 & EMI_MPU_LOCK);
+	/* Reuse the values just verified by ccci_validate_mpu(), including
+	 * the lock bit actually returned by firmware, not the LK request.
+	 */
+	last = (ram.end - ram.start) >> 16;
+	for (int i = 0; i < MD1_MPU_COUNT; i++) {
+		const struct ccci_mpu *mpu = &md->policy[i];
+		u32 id = le32_to_cpu(mpu->region);
+
+		slots[id].start = (le32_to_cpu(mpu->start) - SZ_1G) >> 16;
+		slots[id].end = (le32_to_cpu(mpu->end) - SZ_1G) >> 16;
+		slots[id].apc0 = le32_to_cpu(mpu->apc[0]) & ~EMI_MPU_LOCK;
+		if (md->lock_readback & BIT(id))
+			slots[id].apc0 |= EMI_MPU_LOCK;
+		slots[id].apc1 = le32_to_cpu(mpu->apc[1]);
+	}
+	for (u32 id = 0; id < ARRAY_SIZE(slots); id++)
+		if (!(md->regions & BIT(id)))
+			ccci_read_emi(id, &slots[id]);
+
+	for (u32 id = 0; id < ARRAY_SIZE(slots); id++) {
+		const struct ccci_emi_region *r = &slots[id];
+		struct ccci_emi_region sample;
+		struct resource range;
+		u32 apc = r->apc0 & ~EMI_MPU_LOCK;
+		bool empty = !(r->start | r->end | r->apc0 | r->apc1);
+
+		/* Reject changes during the scan, including newly occupied slots. */
+		ccci_read_emi(id, &sample);
+		if (memcmp(r, &sample, sizeof(sample)))
+			layout->emi_invalid |= BIT(id);
+
+		if (id == MD1_MPU_AP) {
+			layout->ap_checked = true;
+			layout->ap_empty = empty;
+			layout->ap_protected = !r->start && r->end == last &&
+				apc == MD1_MPU_APC0 && r->apc1 == MD1_MPU_APC1;
+			layout->ap_locked = !!(r->apc0 & EMI_MPU_LOCK);
+		}
+		if (empty)
+			continue;
+		layout->emi_active |= BIT(id);
+		if (r->start > r->end || r->end > last ||
+		    !ccci_apc_valid(apc) || !ccci_apc_valid(r->apc1))
+			layout->emi_invalid |= BIT(id);
+		if (md->regions & BIT(id))
+			continue;
+
+		/* Both MD (domain 1) and MDHW (domain 7) must be FORBIDDEN. */
+		if (((apc >> 3) & 7) != 5 || ((apc >> 21) & 7) != 5)
+			layout->emi_grants |= BIT(id);
+		if (id == MD1_MPU_AP)
+			continue;
+
+		range.start = ram.start + ((u64)r->start << 16);
+		range.end = ram.start + ((u64)r->end << 16) + SZ_64K - 1;
+		if (resource_overlaps(&range, &md->firmware) ||
+		    resource_overlaps(&range, &md->shared) || resource_overlaps(&range, &md->ccb))
+			layout->emi_overlaps |= BIT(id);
+	}
+	layout->emi_checked = true;
 }
 
 /*
@@ -432,7 +514,7 @@ int mt6763_ccci_snapshot(struct device *dev, struct mt6763_ccci_layout *layout)
 		.lock_request = md.lock_request,
 		.lock_readback = md.lock_readback,
 	};
-	ccci_check_ap(layout);
+	ccci_audit_emi(&md, layout);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mt6763_ccci_snapshot);

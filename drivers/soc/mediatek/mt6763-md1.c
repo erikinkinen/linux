@@ -1126,6 +1126,10 @@ static int md1_status_show(struct seq_file *s, void *unused)
 			   md->layout.ap_locked);
 		seq_printf(s, "ap_checked=%u ap_empty=%u\n",
 			   md->layout.ap_checked, md->layout.ap_empty);
+		seq_printf(s, "emi_checked=%u active_regions=%#x invalid_regions=%#x\n",
+			   md->layout.emi_checked, md->layout.emi_active, md->layout.emi_invalid);
+		seq_printf(s, "other_grants=%#x overlaps=%#x\n",
+			   md->layout.emi_grants, md->layout.emi_overlaps);
 	}
 	for (int i = 0; i < MD1_PHASES; i++) {
 		const struct md1_rail *rail = &md->rail[i];

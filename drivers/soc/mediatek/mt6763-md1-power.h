@@ -74,7 +74,9 @@ static int md1_access_check(const struct mt6763_ccci_layout *layout, const struc
 	u32 locks = layout->lock_request | MD1_REQUIRED_LOCKS;
 
 	if ((layout->lock_request & MD1_REQUIRED_LOCKS) != MD1_REQUIRED_LOCKS ||
-	    (layout->lock_readback & locks) != locks || !layout->ap_protected || !layout->ap_locked)
+	    (layout->lock_readback & locks) != locks || !layout->ap_protected ||
+	    !layout->ap_locked || !layout->emi_checked || layout->emi_invalid ||
+	    layout->emi_grants || layout->emi_overlaps)
 		return -EACCES;
 
 	if (!md1_rail_managed(rail))
