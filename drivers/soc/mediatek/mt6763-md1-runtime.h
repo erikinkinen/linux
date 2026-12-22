@@ -28,13 +28,14 @@ static int md1_runtime_build(struct mt6763_md1 *md, struct ccci_query *query,
 
 	/* Only the radio session owns an IP interface. */
 	query->feature[CCCI_CCISM_MEMORY] = CCCI_UNSUPPORTED;
-	if (!md->wwan)
+	if (!md->wwan) {
 		query->feature[CCCI_CCMNI_MTU] = CCCI_UNSUPPORTED;
-	query->feature[CCCI_AUDIO_MEMORY] = CCCI_UNSUPPORTED;
+		query->feature[CCCI_AUDIO_MEMORY] = CCCI_UNSUPPORTED;
+	}
 	len = ccci_hs1(&state, &md->layout, query, sizeof(*query), reply, CCCI_V2_SIZE, rt);
 	if (len < 0)
 		return len;
-	if (len != (rt->multi ? CCCI_V21_SIZE : CCCI_V2_SIZE) || rt->used != (md->wwan ? 556 : 552))
+	if (len != (rt->multi ? CCCI_V21_SIZE : CCCI_V2_SIZE) || rt->used != (md->wwan ? 564 : 552))
 		return -EPROTO;
 
 	return 0;
@@ -276,7 +277,8 @@ static int md1_service_boot(struct mt6763_md1 *md, struct ccci_ring *rings)
 	return -ETIMEDOUT;
 }
 
-static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings);
+static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings,
+			   void __iomem *audio);
 
 static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 				struct ccci_runtime *rt)
@@ -296,6 +298,8 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	ret = md1_runtime_build(md, &sram.query, reply, rt);
 	if (ret)
 		return ret;
+	if (md->wwan && !md1_speech_valid(base + CCCI_AUDIO_OFFSET))
+		return -EUCLEAN;
 	reply_size = rt->multi ? CCCI_V21_SIZE : CCCI_V2_SIZE;
 	ret = mt6763_ccci_ap_policy(md->handoff, &md->policy, false);
 	if (ret)
@@ -336,8 +340,12 @@ static int md1_runtime_exchange(struct mt6763_md1 *md, void __iomem *base,
 	ret = md1_runtime_events(md);
 	if (ret)
 		return ret;
-	if (md->session)
-		return md1_native_loop(md, data);
+	if (md->session) {
+		ret = md1_native_loop(md, data, base + CCCI_AUDIO_OFFSET);
+		if (md->wwan && !md1_speech_valid(base + CCCI_AUDIO_OFFSET))
+			return ret ?: -EUCLEAN;
+		return ret;
+	}
 	events = md->events & GENMASK(7, 0);
 	if (!is_power_of_2(events))
 		return -EPROTO;

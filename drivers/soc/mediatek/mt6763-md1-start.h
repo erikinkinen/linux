@@ -71,7 +71,8 @@ static int md1_switch_bus(struct mt6763_md1 *md)
 /*
  * The modem debug area initially contains the LK directory. Give it
  * up only after committing the validated handoff to private AP storage.
- * Preserve CCB control, audio and everything beyond the exception rings.
+ * Preserve CCB control and everything beyond the exception rings. Only a
+ * radio session owns the audio window between CCB control and CCIF.
  */
 static int md1_first_memory(struct mt6763_md1 *md)
 {
@@ -110,6 +111,8 @@ static int md1_first_memory(struct mt6763_md1 *md)
 
 	memset_io(base, 0, 96 * SZ_1K);
 	memset_io(base + 100 * SZ_1K, 0, SZ_8K);
+	if (md->wwan)
+		md1_speech_format(base + CCCI_AUDIO_OFFSET);
 	for (int i = 0; i < CCCI_RING_COUNT; i++) {
 		ccci_ring_init(&data[i]);
 		ccci_ring_init(&fault[i]);

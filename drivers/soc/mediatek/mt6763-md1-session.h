@@ -10,6 +10,7 @@
 
 struct md1_session {
 	struct socket *socket;
+	void __iomem *audio;
 	struct md1_wwan *wwan;
 	unsigned long deadline;
 	unsigned long ready;
@@ -393,6 +394,273 @@ static int md1_command_send(struct mt6763_md1 *md, struct ccci_ring *ring)
 	return ret;
 }
 
+static int md1_speech_mailbox(struct mt6763_md1 *md, struct ccci_ring *ring, u16 id, u16 arg)
+{
+	u32 seq = md->session->tx_seq[MD1_SPH_TX];
+	__le32 frame[] = {
+		cpu_to_le32(U32_MAX), cpu_to_le32(((u32)id << 16) | arg),
+		cpu_to_le32(BIT(31) | (seq << 16) | MD1_SPH_TX), 0,
+	};
+	int ret;
+
+	ret = md1_session_publish(md, ring, 0, frame, sizeof(frame));
+	if (!ret) {
+		guard(mutex)(&md->speech.lock);
+		md->speech.tx++;
+	}
+	return ret;
+}
+
+/* Only the session worker touches the live shared mapping. */
+static int md1_speech_parameters(struct md1_speech *sp, void __iomem *base, u16 *index)
+{
+	const u32 capacity = md1_sph_regions[0].capacity;
+	void __iomem *params = base + md1_sph_regions[0].offset;
+	u32 rd, wr, split, free;
+	int ret = 0;
+
+	if (!md1_speech_valid(base))
+		return -EUCLEAN;
+	writel(BIT(0) | BIT(1), base + 0x20);
+	/* Publish AP busy before sampling the peer's busy bit. */
+	mb();
+	if (readl(base + 0x24) & BIT(1)) {
+		ret = -EBUSY;
+		goto out;
+	}
+	rd = readl(base + 0x30);
+	wr = readl(base + 0x34);
+	if (rd >= capacity || wr >= capacity || wr != sp->published) {
+		ret = -EPROTO;
+		goto out;
+	}
+	free = wr >= rd ? capacity - (wr - rd) : rd - wr;
+	if (free < MD1_SPH_PARAMS + 16) {
+		ret = -ENOSPC;
+		goto out;
+	}
+	split = min_t(u32, MD1_SPH_PARAMS, capacity - wr);
+	memcpy_toio(params + wr, sp->config.data, split);
+	if (split < MD1_SPH_PARAMS)
+		memcpy_toio(params, sp->config.data + split, MD1_SPH_PARAMS - split);
+	/* Publish both halves of a wrapped profile before advancing the index. */
+	wmb();
+	*index = wr;
+	sp->published = (wr + MD1_SPH_PARAMS) % capacity;
+	writel(sp->published, base + 0x34);
+out:
+	/* Finish updating the descriptor before clearing AP busy. */
+	wmb();
+	writel(BIT(0), base + 0x20);
+	return ret;
+}
+
+static int md1_speech_payload(struct mt6763_md1 *md, struct ccci_ring *ring, u16 id)
+{
+	struct md1_speech *sp = &md->speech;
+	u32 seq = md->session->tx_seq[MD1_SPH_TX];
+	/* CCCI, six-byte AP payload header and a 128-byte speech configuration. */
+	__le32 frame[38] = {
+		0, cpu_to_le32(150), cpu_to_le32(BIT(31) | (seq << 16) | MD1_SPH_TX),
+		cpu_to_le32(((u32)id << 16) | 134), cpu_to_le32(0x0019a2a2),
+		cpu_to_le32(128),
+	};
+	u8 *info = (u8 *)frame + 22;
+	u16 index;
+	int ret;
+
+	scoped_guard(mutex, &sp->lock) {
+		ret = md1_speech_parameters(sp, md->session->audio, &index);
+		if (ret)
+			return ret;
+		/* Normal circuit-switched application, no BT or AP DSP. */
+		info[2] = le32_to_cpu(sp->config.rate) == 16000;
+		info[4] = 1; /* CCCI external memory */
+		info[5] = 1; /* parameter block valid */
+		put_unaligned_le16(MD1_SPH_PARAMS, info + 6);
+		put_unaligned_le16(index, info + 8);
+		if ((sp->config.data[16] & 15) == 1)
+			put_unaligned_le16(6, info + 10); /* wired headset */
+		put_unaligned_le16(2, info + 18); /* baseline enhancement mask */
+	}
+	ret = md1_session_publish(md, ring, 0, frame, 150);
+	if (!ret) {
+		guard(mutex)(&sp->lock);
+		sp->tx++;
+	}
+	return ret;
+}
+
+static int md1_speech_send(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_speech *sp = &md->speech;
+	u16 id, arg;
+	int ret;
+
+	scoped_guard(mutex, &sp->lock) {
+		id = sp->pending;
+		if (!id)
+			return 0;
+		arg = sp->param;
+		sp->pending = 0;
+		sp->expected = id | MD1_SPH_FROM_MD;
+	}
+	if (id == MD1_SPH_ON || id == MD1_SPH_CHANGE) {
+		ret = md1_speech_payload(md, ring, id);
+		if (ret != -EBUSY)
+			return ret;
+		/* No data published. Retry while the original writer is waiting. */
+		guard(mutex)(&sp->lock);
+		if (sp->expected) {
+			sp->expected = 0;
+			sp->pending = id;
+		}
+		return 0;
+	}
+	ret = md1_speech_mailbox(md, ring, id, arg);
+	if (!ret && (id == MD1_SPH_DL_GAIN || id == MD1_SPH_UL_GAIN)) {
+		/* Gain messages complete on publication, never count a modem ACK. */
+		guard(mutex)(&sp->lock);
+		sp->expected = 0;
+		sp->result = 0;
+		complete(&sp->done);
+	}
+	return ret;
+}
+
+/* Expose only recognized rates from the two fixed-width codec properties. */
+static u32 md1_speech_codec_rate(const char *codec)
+{
+	const char *hd = codec + 92;
+
+	if (strnlen(codec, 92) == 92 || strnlen(hd, 92) == 92)
+		return 0;
+	if (!strcmp(codec, "AMR-WB") || !strcmp(codec, "AMR_WB") ||
+	    !strcmp(codec, "AMRWB") || !strcmp(hd, "1"))
+		return 16000;
+	if (!strcmp(codec, "AMR-NB") || !strcmp(codec, "AMR_NB") ||
+	    !strcmp(codec, "AMR") || !strcmp(hd, "0"))
+		return 8000;
+	return 0;
+}
+
+/* Both transports carry a ten-byte header and two codec properties. */
+static bool md1_speech_codec_valid(const u8 *data)
+{
+	return get_unaligned_le16(data) == 0x1234 &&
+	       get_unaligned_le16(data + 2) == 20 &&
+	       get_unaligned_le16(data + 4) == MD1_SPH_CODEC_SIZE - 10 &&
+	       get_unaligned_le16(data + 6) == get_unaligned_le16(data + 8);
+}
+
+/* A Gen93 mailbox names a record in the MD-to-AP data ring. Never
+ * reposition the consumer to a peer-supplied index or skip other data.
+ */
+static bool md1_speech_shared_codec(void __iomem *base, u16 len, u32 index, u32 *rate)
+{
+	const u32 size = md1_sph_regions[2].capacity;
+	void __iomem *data = base + md1_sph_regions[2].offset;
+	u8 record[MD1_SPH_CODEC_SIZE];
+	u32 rd, wr, split;
+
+	if (len != sizeof(record) || !md1_speech_valid(base))
+		return false;
+	rd = readl(base + 0x50);
+	wr = readl(base + 0x54);
+	if (rd != index || rd >= size || wr >= size ||
+	    (wr >= rd ? wr - rd : size - rd + wr) < len)
+		return false;
+
+	/* Read only the published record, including a possible wrap. */
+	rmb();
+	split = min_t(u32, len, size - rd);
+	memcpy_fromio(record, data + rd, split);
+	if (split < len)
+		memcpy_fromio(record + split, data, len - split);
+	if (!md1_speech_codec_valid(record) || readl(base + 0x50) != rd)
+		return false;
+
+	*rate = md1_speech_codec_rate((const char *)record + 10);
+	/* Finish reading both halves before returning space to the modem. */
+	mb();
+	writel((rd + len) % size, base + 0x50);
+	return true;
+}
+
+static int md1_speech_receive(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
+{
+	struct md1_speech *sp = &md->speech;
+	const __le32 *buf = md->session->frame;
+	bool mailbox = le32_to_cpu(buf[0]) == U32_MAX;
+	u16 id;
+
+	if (mailbox) {
+		if (bytes != CCCI_HEADER_SIZE)
+			return -EPROTO;
+		id = le32_to_cpu(buf[1]) >> 16;
+	} else {
+		/* MD payloads add a six-byte header and two fragment indices. */
+		if (bytes < 26 || le32_to_cpu(buf[1]) != bytes ||
+		    (le32_to_cpu(buf[4]) & 0xffff) != 0x1234 ||
+		    (le32_to_cpu(buf[5]) & 0xffff) != bytes - 26)
+			return -EPROTO;
+		id = le32_to_cpu(buf[3]) >> 16;
+	}
+	scoped_guard(mutex, &sp->lock) {
+		sp->rx++;
+		sp->last = id;
+		if (mailbox && sp->expected && id == sp->expected) {
+			sp->consumed = readl(md->session->audio + 0x30);
+			if (id == (MD1_SPH_ON | MD1_SPH_FROM_MD))
+				sp->active = true;
+			if (id == (MD1_SPH_OFF | MD1_SPH_FROM_MD)) {
+				sp->active = false;
+				sp->codec_rate = 0;
+			}
+			sp->last_ack = id;
+			sp->acks++;
+			sp->expected = 0;
+			sp->result = 0;
+			complete(&sp->done);
+			return 0;
+		}
+		switch (id) {
+		case MD1_SPH_NOTIFY:
+			return 0;
+		case MD1_SPH_ALIVE:
+			if (!mailbox)
+				return -EPROTO;
+			sp->alive++;
+			break;
+		case MD1_SPH_NETWORK:
+			sp->codec_rate = 0;
+			if (mailbox) {
+				if (md1_speech_shared_codec(md->session->audio,
+							    le32_to_cpu(buf[1]) & 0xffff,
+							    le32_to_cpu(buf[3]), &sp->codec_rate))
+					sp->network_shared++;
+				else
+					sp->network_missed++;
+			} else {
+				if (bytes != CCCI_HEADER_SIZE + MD1_SPH_CODEC_SIZE ||
+				    !md1_speech_codec_valid((const u8 *)buf + CCCI_HEADER_SIZE))
+					return -EPROTO;
+				sp->codec_rate = md1_speech_codec_rate((const char *)buf + 26);
+			}
+			sp->network++;
+			break;
+		case MD1_SPH_EPOF:
+			if (!mailbox)
+				return -EPROTO;
+			break;
+		default:
+			sp->unknown++;
+			return 0;
+		}
+	}
+	return md1_speech_mailbox(md, ring, id & ~MD1_SPH_FROM_MD, 0);
+}
+
 static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u32 q, int bytes)
 {
 	struct md1_session *s = md->session;
@@ -425,6 +693,8 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		return 0;
 	}
 	s->rx_seq[rx] = seq;
+	if (md->wwan && !q && rx == MD1_SPH_RX && md->hs_stage == CCCI_HS_DONE)
+		return md1_speech_receive(md, ring, bytes);
 	if (q == 4 && rx == 14)
 		return md1_filesystem(md, ring, bytes);
 	if (q == 1 && rx == 32 && bytes >= 28 && bytes <= MD1_RPC_MAX) {
@@ -505,7 +775,10 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		if (md->wwan) {
 			if (ret != 8 || hold_ms)
 				return -EPROTO;
-			return md1_wwan_attach(md);
+			ret = md1_wwan_attach(md);
+			if (!ret)
+				md1_speech_online(&md->speech);
+			return ret;
 		}
 		if (ret != 8 || hold_ms < 1000 || hold_ms > 60000)
 			return -EPROTO;
@@ -517,7 +790,8 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 	return -EOPNOTSUPP;
 }
 
-static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
+static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings,
+			   void __iomem *audio)
 {
 	struct md1_session *s = md->session;
 	int ret;
@@ -525,6 +799,7 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 	if (!of_machine_is_compatible("volla,yggdrasil") || !md->released || !md->rx_enabled ||
 	    md->hs_stage != CCCI_WAIT_HS2 || !md->board_rpc || md->disk_blocks)
 		return -EACCES;
+	s->audio = audio;
 	memset(s->rx_seq, 0xff, sizeof(s->rx_seq));
 	/* SRAM HS1 already consumed the first control sequence. */
 	s->rx_seq[0] = 0;
@@ -564,6 +839,9 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 				return ret;
 		}
 		if (md->wwan && md->wwan->port) {
+			ret = md1_speech_send(md, &rings[0]);
+			if (ret)
+				return ret;
 			ret = md1_wwan_dma(md);
 			if (ret)
 				return ret;

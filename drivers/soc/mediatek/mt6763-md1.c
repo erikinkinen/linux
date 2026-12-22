@@ -38,6 +38,7 @@
 #include "mt6763-ccci-cldma.h"
 #include "mt6763-ccci-ring.h"
 #include "mt6763-ccci-hs.h"
+#include "mt6763-md1-speech.h"
 #include "mt6763-md1-dma.h"
 #include "mt6763-md1-pll.h"
 #include "mt6763-md1-power.h"
@@ -80,6 +81,7 @@ enum md1_state {
 struct mt6763_md1 {
 	struct md1_session *session;
 	struct md1_wwan *wwan;
+	struct md1_speech speech;
 	struct rfkill *rfkill;
 	struct notifier_block pm;
 	bool suspending;
@@ -1109,8 +1111,10 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_live_rx_start(md);
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
-		if (md->wwan)
+		if (md->wwan) {
+			md1_speech_offline(&md->speech);
 			md1_wwan_detach(md->wwan);
+		}
 		if (ret == -ERFKILL && md->session && md->hs_stage == CCCI_HS_DONE) {
 			md->ready_ms = jiffies_to_msecs(jiffies - md->session->ready);
 			ret = 0;
@@ -1826,6 +1830,9 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	md->dev = dev;
 	mutex_init(&md->lock);
+	mutex_init(&md->speech.lock);
+	mutex_init(&md->speech.writer);
+	init_completion(&md->speech.done);
 	md->handoff = md1_link(dev, "mediatek,firmware");
 	if (IS_ERR(md->handoff))
 		return dev_err_probe(dev, PTR_ERR(md->handoff), "no firmware handoff\n");
@@ -1908,6 +1915,17 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
 	debugfs_create_file("radio", 0200, md->debugfs, md, &md1_radio_fops);
+	debugfs_create_file("speech", 0400, md->debugfs, &md->speech, &md1_speech_fops);
+	debugfs_create_file("speech_config", 0200, md->debugfs, &md->speech,
+			    &md1_speech_config_fops);
+	debugfs_create_file("speech_mute", 0200, md->debugfs, &md->speech,
+			    &md1_speech_mute_fops);
+	debugfs_create_file("speech_dl_mute", 0200, md->debugfs, &md->speech,
+			    &md1_speech_dl_mute_fops);
+	debugfs_create_file("speech_attenuation", 0200, md->debugfs, &md->speech,
+			    &md1_speech_attenuation_fops);
+	debugfs_create_file("speech_ul_gain", 0200, md->debugfs, &md->speech,
+			    &md1_speech_ul_gain_fops);
 	debugfs_create_file("session", 0200, md->debugfs, md, &md1_session_fops);
 	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);

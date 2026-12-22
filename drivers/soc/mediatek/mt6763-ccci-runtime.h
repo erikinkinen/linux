@@ -5,6 +5,8 @@
 /* The AP and modem each have a 2 KiB runtime area in bank 4. */
 #define CCCI_RUNTIME_SIZE	(2 * SZ_1K)
 #define CCCI_FEATURE_COUNT	64
+#define CCCI_AUDIO_OFFSET	(108 * SZ_1K)
+#define CCCI_AUDIO_SIZE		(CCCI_DATA_OFFSET - CCCI_AUDIO_OFFSET)
 
 enum ccci_feature_id {
 	CCCI_BOOT_INFO = 0,
@@ -64,7 +66,7 @@ static inline int ccci_feature_data(const struct mt6763_ccci_layout *layout,
 		end = CCCI_FAULT_END;
 		break;
 	case CCCI_AUDIO_MEMORY:
-		start = 108 * SZ_1K;
+		start = CCCI_AUDIO_OFFSET;
 		end = CCCI_DATA_OFFSET;
 		break;
 	case CCCI_CCMNI_MTU:

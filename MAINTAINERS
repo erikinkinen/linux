@@ -31011,6 +31011,7 @@ F:	drivers/soc/mediatek/mt6763-md1-queue.h
 F:	drivers/soc/mediatek/mt6763-md1-rpc-eint.h
 F:	drivers/soc/mediatek/mt6763-md1-runtime.h
 F:	drivers/soc/mediatek/mt6763-md1-session.h
+F:	drivers/soc/mediatek/mt6763-md1-speech.h
 F:	drivers/soc/mediatek/mt6763-md1-start.h
 F:	drivers/soc/mediatek/mt6763-md1-wwan.h
 F:	drivers/soc/mediatek/mt6763-md1.c
