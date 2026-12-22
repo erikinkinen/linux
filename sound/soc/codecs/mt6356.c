@@ -44,6 +44,8 @@
 #define MT6356_AUDDEC_ANA_CON0		0x1646
 #define MT6356_AUDDEC_ANA_CON1		0x1648
 #define MT6356_AUDDEC_ANA_CON2		0x164a
+#define MT6356_AUDDEC_ANA_CON6		0x1652
+#define MT6356_AUDDEC_ANA_CON7		0x1654
 #define MT6356_AUDDEC_ANA_CON9		0x1658
 #define MT6356_AUDDEC_ANA_CON10		0x165a
 #define MT6356_AUDDEC_ANA_CON11		0x165c
@@ -52,7 +54,9 @@
 #define MT6356_AUDDEC_ANA_CON14		0x1662
 #define MT6356_AUDDEC_ANA_CON15		0x1664
 #define MT6356_ZCD_CON0			0x1686
+#define MT6356_ZCD_CON1			0x1688
 #define MT6356_ZCD_CON2			0x168a
+#define MT6356_ZCD_CON3			0x168c
 
 #define MT6356_AUD_CKPDN		0x0066
 #define MT6356_MTKAIF_GPIO		0x0249
@@ -65,12 +69,20 @@
 #define MT6356_HP_AUX_GAIN		GENMASK(15, 12)
 #define MT6356_HP_LDO			0x1055
 #define MT6356_MIC_LDO			0x2500
+#define MT6356_HP_PULLDOWN		BIT(3)
+#define MT6356_EAR_PULLDOWN		BIT(5)
+#define MT6356_LO_PULLDOWN		BIT(7)
+#define MT6356_PULLDOWN_ALL		(MT6356_HP_PULLDOWN | MT6356_EAR_PULLDOWN | \
+					 MT6356_LO_PULLDOWN)
 
 struct mt6356_priv {
 	struct regmap *regmap;
 	bool powered;
 	unsigned int hp_steps;
 	unsigned int hp_gain;
+	unsigned int ear_gain;
+	unsigned int lineout_gain;
+	u16 mono_driver;
 };
 
 struct mt6356_step {
@@ -196,13 +208,14 @@ static int mt6356_mic_event(struct snd_soc_dapm_widget *w,
 	return ret;
 }
 
-static const struct mt6356_step mt6356_dac_on[] = {
+static const struct mt6356_step mt6356_dl_prepare[] = {
 	{ MT6356_GPIO_MODE2, 0x0fff, MT6356_MTKAIF_GPIO },
-	/* Discharge the headphone common-mode feedback node. */
+	/* Close the headphone feedback switch and discharge all outputs. */
 	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
-	{ MT6356_AUDDEC_ANA_CON10, 0xffff, 0x00a8 },
-	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0 },
-	{ MT6356_AUDDEC_ANA_CON10, 0xffff, 0x00a0 },
+	{ MT6356_AUDDEC_ANA_CON10, 0xffff, MT6356_PULLDOWN_ALL },
+};
+
+static const struct mt6356_step mt6356_dl_on[] = {
 	{ MT6356_AUDIO_TOP_CON0, 0x00c4, 0, 250 },
 	{ MT6356_AFE_AUD_PAD_TOP, 0x00ff, 0x0031 },
 	/* Reset, clock and release the downlink sigma-delta modulator. */
@@ -213,6 +226,32 @@ static const struct mt6356_step mt6356_dac_on[] = {
 	{ MT6356_AFE_UL_DL_CON0, BIT(0), BIT(0) },
 	{ MT6356_AFE_DL_SRC2_CON0_L, 0xffff, 1 },
 	{ MT6356_AFE_TOP_CON0, 0xffff, 0 },
+};
+
+static int mt6356_dl_start(struct mt6356_priv *priv, u16 release)
+{
+	int ret;
+
+	ret = mt6356_apply(priv, mt6356_dl_prepare, ARRAY_SIZE(mt6356_dl_prepare), true);
+	if (ret)
+		return ret;
+
+	/* Keep the headphone feedback switch closed for both mono outputs. */
+	if (release == MT6356_HP_PULLDOWN) {
+		ret = regmap_write(priv->regmap, MT6356_AUDDEC_ANA_CON9, 0);
+		if (ret)
+			return ret;
+	}
+
+	ret = regmap_write(priv->regmap, MT6356_AUDDEC_ANA_CON10,
+			   MT6356_PULLDOWN_ALL & ~release);
+	if (ret)
+		return ret;
+
+	return mt6356_apply(priv, mt6356_dl_on, ARRAY_SIZE(mt6356_dl_on), true);
+}
+
+static const struct mt6356_step mt6356_dac_on[] = {
 	/* Hold both outputs low at -40 dB with short-circuit protection on. */
 	{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0x8000 },
 	{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0 },
@@ -274,12 +313,15 @@ static const struct mt6356_step mt6356_dac_off[] = {
 	{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
 	{ MT6356_AUDDEC_ANA_CON1, 0x0030, 0 },
 	{ MT6356_AUDDEC_ANA_CON1, 0x000c, 0 },
-	{ MT6356_AUDDEC_ANA_CON10, 0x00ff, 0x00a8 },
+	{ MT6356_AUDDEC_ANA_CON10, 0x00ff, MT6356_PULLDOWN_ALL },
 	{ MT6356_AUDDEC_ANA_CON12, BIT(8), BIT(8) },
 	{ MT6356_AUDDEC_ANA_CON15, BIT(0), 0 },
 	{ MT6356_AUDDEC_ANA_CON14, MT6356_HP_LDO, 0 },
 	{ MT6356_AUDNCP_CLKDIV_CON3, BIT(0), BIT(0) },
 	{ MT6356_AUDDEC_ANA_CON2, BIT(15), 0 },
+};
+
+static const struct mt6356_step mt6356_dl_off[] = {
 	{ MT6356_AFE_DL_SRC2_CON0_L, 0xffff, 0 },
 	{ MT6356_AFUNC_AUD_CON2, 0xffff, 0 },
 	{ MT6356_AFUNC_AUD_CON0, 0xffff, 0xcba0 },
@@ -343,7 +385,11 @@ static int mt6356_dac_event(struct snd_soc_dapm_widget *w,
 	if (event == SND_SOC_DAPM_PRE_PMU) {
 		if (!priv->powered)
 			return -EIO;
-		ret = mt6356_apply(priv, mt6356_dac_on, ARRAY_SIZE(mt6356_dac_on), true);
+		if (priv->mono_driver)
+			return -EBUSY;
+		ret = mt6356_dl_start(priv, MT6356_HP_PULLDOWN);
+		if (!ret)
+			ret = mt6356_apply(priv, mt6356_dac_on, ARRAY_SIZE(mt6356_dac_on), true);
 		if (!ret)
 			ret = mt6356_hp_ramp(priv, true);
 		if (!ret)
@@ -362,45 +408,142 @@ static int mt6356_dac_event(struct snd_soc_dapm_widget *w,
 	}
 
 	err = mt6356_apply(priv, mt6356_dac_off, ARRAY_SIZE(mt6356_dac_off), false);
+	ret = ret ?: err;
+	err = mt6356_apply(priv, mt6356_dl_off, ARRAY_SIZE(mt6356_dl_off), false);
+	return ret ?: err;
+}
+
+/*
+ * The receiver and line output share the left DAC and negative charge
+ * pump with the headphones. The output demux powers the old path down first. Keep
+ * short-circuit protection enabled and connect the mux only after bias.
+ */
+static int mt6356_mono_event(struct snd_soc_dapm_widget *w,
+			    struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	bool lineout = w->shift;
+	u16 release = lineout ? MT6356_LO_PULLDOWN : MT6356_EAR_PULLDOWN;
+	u16 reg = lineout ? MT6356_AUDDEC_ANA_CON7 : MT6356_AUDDEC_ANA_CON6;
+	u16 bias = lineout ? BIT(8) : BIT(7);
+	u16 level = lineout ? MT6356_ZCD_CON1 : MT6356_ZCD_CON3;
+	u16 mask = lineout ? MT6356_HP_GAIN_MASK : 0x001f;
+	u16 gain = lineout ? (priv->lineout_gain ? MT6356_HP_GAIN_MAX : MT6356_HP_GAIN_MIN) :
+			     (priv->ear_gain ? 0x12 : 0x1f);
+	const struct mt6356_step mono_on[] = {
+		{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0 },
+		{ reg, 0xffff, 0 },
+		{ MT6356_AUDDEC_ANA_CON2, 0xffff, 0xc000 },
+		{ level, mask, mask },
+		{ MT6356_AUDNCP_CLKDIV_CON1, 0xffff, 1 },
+		{ MT6356_AUDNCP_CLKDIV_CON2, 0xffff, 0x002c },
+		{ MT6356_AUDNCP_CLKDIV_CON0, 0xffff, 1 },
+		{ MT6356_AUDNCP_CLKDIV_CON4, 0xffff, 3 },
+		{ MT6356_AUDNCP_CLKDIV_CON3, 0xffff, 0, 250 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_HP_LDO, MT6356_HP_LDO },
+		{ MT6356_AUDDEC_ANA_CON15, BIT(0), BIT(0), 100 },
+		{ MT6356_AUDDEC_ANA_CON12, 0xffff, 0x0055 },
+		{ MT6356_AUDDEC_ANA_CON11, 0xffff, 0x4900 },
+		{ reg, 0xffff, bias },
+		{ reg, 0xffff, bias | BIT(1) },
+		{ reg, 0xffff, bias | 0x3 },
+		{ level, mask, gain, 200 },
+		{ MT6356_AUDDEC_ANA_CON13, BIT(0), BIT(0) },
+		{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x0009 },
+		{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0201, 100 },
+		{ reg, 0xffff, bias | 0xb },
+	};
+	const struct mt6356_step mono_off[] = {
+		{ reg, 0x000c, 0 },
+		{ MT6356_AUDDEC_ANA_CON0, 0x000f, 0 },
+		{ MT6356_AUDDEC_ANA_CON13, BIT(0), 0 },
+		{ level, mask, mask },
+		{ reg, BIT(0), 0 },
+		{ reg, BIT(1), 0 },
+		{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0200 },
+		{ MT6356_AUDDEC_ANA_CON10, 0x00ff, MT6356_PULLDOWN_ALL },
+		{ MT6356_AUDDEC_ANA_CON12, BIT(8), BIT(8) },
+		{ MT6356_AUDDEC_ANA_CON15, BIT(0), 0 },
+		{ MT6356_AUDDEC_ANA_CON14, MT6356_HP_LDO, 0 },
+		{ MT6356_AUDNCP_CLKDIV_CON3, BIT(0), BIT(0) },
+		{ MT6356_AUDDEC_ANA_CON2, BIT(15), 0 },
+	};
+	int ret = 0, err;
+
+	if (event == SND_SOC_DAPM_PRE_PMU) {
+		if (!priv->powered || priv->hp_steps || priv->mono_driver)
+			return -EBUSY;
+		ret = mt6356_dl_start(priv, release);
+		if (!ret)
+			ret = mt6356_apply(priv, mono_on, ARRAY_SIZE(mono_on), true);
+		if (!ret) {
+			priv->mono_driver = reg;
+			return 0;
+		}
+	} else if (priv->mono_driver != reg) {
+		return 0;
+	}
+
+	err = mt6356_apply(priv, mono_off, ARRAY_SIZE(mono_off), false);
+	ret = ret ?: err;
+	err = mt6356_apply(priv, mt6356_dl_off, ARRAY_SIZE(mt6356_dl_off), false);
+	priv->mono_driver = 0;
+
 	return ret ?: err;
 }
 
 static const DECLARE_TLV_DB_SCALE(mt6356_mic_gain, 0, 600, 0);
 
-static const char * const mt6356_hp_gain_text[] = { "-40 dB", "-10 dB" };
-static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_hp_gain_text);
+static const char * const mt6356_gain_text[] = { "-40 dB", "-10 dB" };
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_gain_text);
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_ear_gain, mt6356_gain_text);
 
-static int mt6356_hp_gain_get(struct snd_kcontrol *kcontrol,
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_lineout_gain, mt6356_gain_text);
+
+static unsigned int *mt6356_gain_setting(struct mt6356_priv *priv,
+					 struct snd_kcontrol *kcontrol)
+{
+	if (kcontrol->private_value == (unsigned long)&mt6356_lineout_gain)
+		return &priv->lineout_gain;
+	if (kcontrol->private_value == (unsigned long)&mt6356_ear_gain)
+		return &priv->ear_gain;
+	return &priv->hp_gain;
+}
+
+static int mt6356_gain_get(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	unsigned int *setting = mt6356_gain_setting(priv, kcontrol);
 
 	snd_soc_dapm_mutex_lock(component->card);
-	ucontrol->value.enumerated.item[0] = priv->hp_gain;
+	ucontrol->value.enumerated.item[0] = *setting;
 	snd_soc_dapm_mutex_unlock(component->card);
 
 	return 0;
 }
 
-static int mt6356_hp_gain_put(struct snd_kcontrol *kcontrol,
+static int mt6356_gain_put(struct snd_kcontrol *kcontrol,
 			      struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	unsigned int *setting = mt6356_gain_setting(priv, kcontrol);
 	unsigned int gain = ucontrol->value.enumerated.item[0];
 	int ret = 0;
 
-	if (gain >= ARRAY_SIZE(mt6356_hp_gain_text))
+	if (gain >= ARRAY_SIZE(mt6356_gain_text))
 		return -EINVAL;
 
 	/* Only switch the 30 dB step with the outputs pulled down. */
 	snd_soc_dapm_mutex_lock(component->card);
-	if (gain != priv->hp_gain) {
-		if (priv->hp_steps) {
+	if (gain != *setting) {
+		if (priv->mono_driver || priv->hp_steps) {
 			ret = -EBUSY;
 		} else {
-			priv->hp_gain = gain;
+			*setting = gain;
 			ret = 1;
 		}
 	}
@@ -411,13 +554,22 @@ static int mt6356_hp_gain_put(struct snd_kcontrol *kcontrol,
 
 static const struct snd_kcontrol_new mt6356_controls[] = {
 	SOC_ENUM_EXT("Headphone Playback Gain", mt6356_hp_gain,
-		     mt6356_hp_gain_get, mt6356_hp_gain_put),
+		     mt6356_gain_get, mt6356_gain_put),
+	SOC_ENUM_EXT("Earpiece Playback Gain", mt6356_ear_gain,
+		     mt6356_gain_get, mt6356_gain_put),
+	SOC_ENUM_EXT("Lineout Playback Gain", mt6356_lineout_gain,
+		     mt6356_gain_get, mt6356_gain_put),
 	SOC_SINGLE_TLV("Mic Capture Volume", MT6356_AUDENC_ANA_CON0,
 		       8, 5, 0, mt6356_mic_gain),
 };
 
 static const struct snd_kcontrol_new mt6356_hp_switch =
 	SOC_DAPM_SINGLE_VIRT("Switch", 1);
+
+static const char * const mt6356_outputs[] = { "Headphones", "Earpiece", "Lineout" };
+static SOC_ENUM_SINGLE_VIRT_DECL(mt6356_output_mux, mt6356_outputs);
+static const struct snd_kcontrol_new mt6356_output =
+	SOC_DAPM_ENUM("Playback Output", mt6356_output_mux);
 
 static const char * const mt6356_mic_inputs[] = { "AIN0", "AIN1" };
 static SOC_ENUM_SINGLE_VIRT_DECL(mt6356_mic_mux, mt6356_mic_inputs);
@@ -427,8 +579,15 @@ static const struct snd_kcontrol_new mt6356_mic_source =
 static const struct snd_soc_dapm_widget mt6356_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("MT6356 Bias", SND_SOC_NOPM, 0, 0, mt6356_power_event,
 			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
-	SND_SOC_DAPM_DAC_E("Headphone DAC", "MT6356 Playback", SND_SOC_NOPM,
-			   0, 0, mt6356_dac_event,
+	SND_SOC_DAPM_DAC("MT6356 DAC", "MT6356 Playback", SND_SOC_NOPM, 0, 0),
+	SND_SOC_DAPM_DEMUX("Playback Output", SND_SOC_NOPM, 0, 0, &mt6356_output),
+	SND_SOC_DAPM_PGA_E("Earpiece Driver", SND_SOC_NOPM, 0, 0, NULL, 0, mt6356_mono_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_OUTPUT("EAR"),
+	SND_SOC_DAPM_PGA_E("Lineout Driver", SND_SOC_NOPM, 1, 0, NULL, 0, mt6356_mono_event,
+			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_OUTPUT("LOL"),
+	SND_SOC_DAPM_PGA_E("Headphone Driver", SND_SOC_NOPM, 0, 0, NULL, 0, mt6356_dac_event,
 			   SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_SWITCH("Headphone Playback", SND_SOC_NOPM, 0, 0, &mt6356_hp_switch),
 	SND_SOC_DAPM_OUTPUT("HPL"),
@@ -445,8 +604,14 @@ static const struct snd_soc_dapm_widget mt6356_widgets[] = {
 };
 
 static const struct snd_soc_dapm_route mt6356_routes[] = {
-	{ "Headphone DAC", NULL, "MT6356 Bias" },
-	{ "Headphone Playback", "Switch", "Headphone DAC" },
+	{ "MT6356 DAC", NULL, "MT6356 Bias" },
+	{ "Playback Output", NULL, "MT6356 DAC" },
+	{ "Earpiece Driver", "Earpiece", "Playback Output" },
+	{ "EAR", NULL, "Earpiece Driver" },
+	{ "Lineout Driver", "Lineout", "Playback Output" },
+	{ "LOL", NULL, "Lineout Driver" },
+	{ "Headphone Driver", "Headphones", "Playback Output" },
+	{ "Headphone Playback", "Switch", "Headphone Driver" },
 	{ "HPL", NULL, "Headphone Playback" },
 	{ "HPR", NULL, "Headphone Playback" },
 	{ "AIN0 PGA", NULL, "MT6356 Bias" },
@@ -496,14 +661,14 @@ static struct snd_soc_dai_driver mt6356_dai = {
 		.stream_name = "MT6356 Playback",
 		.channels_min = 2,
 		.channels_max = 2,
-		.rates = SNDRV_PCM_RATE_48000,
+		.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000,
 		.formats = SNDRV_PCM_FMTBIT_S16_LE,
 	},
 	.capture = {
 		.stream_name = "MT6356 Capture",
 		.channels_min = 1,
 		.channels_max = 1,
-		.rates = SNDRV_PCM_RATE_48000,
+		.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 | SNDRV_PCM_RATE_48000,
 		.formats = SNDRV_PCM_FMTBIT_S16_LE,
 	},
 };
