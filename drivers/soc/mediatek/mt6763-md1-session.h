@@ -17,7 +17,7 @@ struct md1_session {
 	unsigned long next_poll;
 	u8 matched;
 	u32 serial;
-	u16 tx_seq[69];
+	u16 tx_seq[MD1_IMSM_TX + 1];
 	u16 rx_seq[176];
 	__le32 token;
 	__le32 frame[MD1_FS_MAX / 4];
@@ -357,6 +357,55 @@ static int md1_attention_reply(struct mt6763_md1 *md, int bytes)
 		}
 	}
 	md->unclaimed++;
+	return 0;
+}
+
+static int md1_imsm_send(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_imsm *m = &md->ims.imsm;
+	u16 *seq = &md->session->tx_seq[MD1_IMSM_TX];
+	__le32 frame[8] = {};
+	int ret;
+
+	switch (READ_ONCE(m->query)) {
+	case IMSM_PENDING:
+		if (time_after_eq(jiffies, m->deadline)) {
+			guard(mutex)(&md->ims.lock);
+			m->query = IMSM_TIMEOUT;
+		}
+		return 0;
+	case IMSM_QUEUED:
+		break;
+	default:
+		return 0;
+	}
+	if (m->failed || m->have || m->version) {
+		guard(mutex)(&md->ims.lock);
+		m->query = IMSM_BAD_REPLY;
+		return 0;
+	}
+
+	/* Gen93 sends the envelope and ILM in separate CCCI frames.
+	 * The four-byte local header counts towards the local length
+	 * but is omitted on TX. Leave both process pointers zero.
+	 */
+	frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + 8);
+	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
+	frame[4] = cpu_to_le32(0x10002454);
+	frame[5] = cpu_to_le32(4);
+	ret = md1_session_publish(md, ring, 1, frame, CCCI_HEADER_SIZE + 8);
+	if (ret)
+		return ret;
+	frame[1] = cpu_to_le32(sizeof(frame));
+	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
+	frame[4] = 0;
+	frame[5] = cpu_to_le32(MD1_IMSM_GET_VERSION << 16);
+	ret = md1_session_publish(md, ring, 1, frame, sizeof(frame));
+	if (ret)
+		return ret;
+	guard(mutex)(&md->ims.lock);
+	m->deadline = jiffies + 2 * HZ;
+	m->query = IMSM_PENDING;
 	return 0;
 }
 
@@ -892,6 +941,9 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings,
 			if (ret)
 				return ret;
 			ret = md1_command_send(md, &rings[5]);
+			if (ret)
+				return ret;
+			ret = md1_imsm_send(md, &rings[1]);
 			if (ret)
 				return ret;
 			ret = md1_ims_send(md, &rings[6]);

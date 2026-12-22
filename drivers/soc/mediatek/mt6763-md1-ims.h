@@ -9,6 +9,10 @@
 #define MD1_IMC_RX		55
 #define MD1_IMSA_RX		57
 #define MD1_IMSM_RX		169
+#define MD1_IMSM_TX		170
+#define MD1_IMSM_GET_VERSION	0x0402
+#define MD1_IMSM_VERSION_CNF	0x8402
+#define MD1_IMSM_VERSION	4
 #define MD1_IMC_MTU		3456
 #define MD1_IMC_HEADER		64
 #define MD1_IMC_SIM_READY	0x186a9
@@ -25,6 +29,16 @@ struct md1_imc_header {
 	u8 pad[40];
 };
 
+enum md1_imsm_query {
+	IMSM_IDLE,
+	IMSM_QUEUED,
+	IMSM_PENDING,
+	IMSM_COMPATIBLE,
+	IMSM_INCOMPATIBLE,
+	IMSM_BAD_REPLY,
+	IMSM_TIMEOUT,
+};
+
 /*
  * IMSM is a byte stream. An eight-byte envelope precedes the 16-byte
  * inter-layer message (ILM) header and up to two length-delimited bodies.
@@ -32,6 +46,9 @@ struct md1_imc_header {
  */
 struct md1_imsm {
 	u8 header[24];
+	u8 reply[12];
+	enum md1_imsm_query query;
+	unsigned long deadline;
 	unsigned int have;
 	unsigned int skip;
 	bool failed;
@@ -47,6 +64,9 @@ struct md1_imsm {
 	u32 usim;
 	u32 isim;
 	u32 pdn;
+	u32 pdn_info;
+	u32 pdn_change;
+	u32 at_command;
 	u32 apn_lock;
 	u32 version;
 	u32 route;
@@ -89,6 +109,7 @@ static void md1_ims_offline(struct md1_ims *ims)
 	guard(mutex)(&ims->lock);
 	ims->online = false;
 	ims->queued = false;
+	ims->imsm.query = IMSM_IDLE;
 }
 
 /*
@@ -103,6 +124,27 @@ static bool md1_ims_usim_matches(const struct md1_ims *ims)
 	return !ims->invalid && !m->failed && !m->have && !m->isim &&
 	       m->usim == 1 && m->wire[0].usim == 1 && !m->wire[1].usim;
 }
+
+static int md1_imsm_version_set(void *data, u64 value)
+{
+	struct md1_ims *ims = data;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	if (value != 1)
+		return -EINVAL;
+
+	guard(mutex)(&ims->lock);
+	if (!ims->online)
+		return -ENODEV;
+	if (ims->imsm.failed || ims->imsm.have)
+		return -EPROTO;
+	if (ims->imsm.query != IMSM_IDLE || ims->imsm.version)
+		return -EALREADY;
+	WRITE_ONCE(ims->imsm.query, IMSM_QUEUED);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_imsm_version_fops, NULL, md1_imsm_version_set, "%llu\n");
 
 /*
  * Only userspace can establish that the selected USIM is ready.
@@ -148,6 +190,14 @@ static void md1_imc_usim_frame(__le32 *frame, u16 seq)
 	*((u8 *)(hdr + 1)) = 1;
 }
 
+static bool md1_imsm_version_reply(const struct md1_imsm *m)
+{
+	return m->query == IMSM_PENDING &&
+	       get_unaligned_le16(m->header + 14) == MD1_IMSM_VERSION_CNF &&
+	       !m->header[2] && get_unaligned_le16(m->header + 4) == sizeof(m->reply) &&
+	       !get_unaligned_le16(m->header + 6);
+}
+
 static void md1_imsm_count(struct md1_imsm *m)
 {
 	u8 index = m->header[2];
@@ -172,11 +222,32 @@ static void md1_imsm_count(struct md1_imsm *m)
 	case 0x8301:
 		m->pdn++;
 		break;
+	case 0x8303:
+		m->pdn_change++;
+		break;
 	case 0x8304:
 		m->apn_lock++;
 		break;
-	case 0x8402:
+	case 0x8307:
+		m->pdn_info++;
+		break;
+	case MD1_IMSM_VERSION_CNF:
 		m->version++;
+		if (m->query != IMSM_PENDING)
+			break;
+		if (time_after_eq(jiffies, m->deadline))
+			m->query = IMSM_TIMEOUT;
+		else if (!md1_imsm_version_reply(m) ||
+			 get_unaligned_le16(m->reply + 2) != sizeof(m->reply))
+			m->query = IMSM_BAD_REPLY;
+		else if (get_unaligned_le32(m->reply + 8) == MD1_IMSM_VERSION)
+			m->query = IMSM_COMPATIBLE;
+		else
+			m->query = IMSM_INCOMPATIBLE;
+		memset(m->reply, 0, sizeof(m->reply));
+		break;
+	case 0x8601:
+		m->at_command++;
 		break;
 	case 0x8801:
 		m->route++;
@@ -187,7 +258,7 @@ static void md1_imsm_count(struct md1_imsm *m)
 	}
 }
 
-/* Skip bodies in place. Never search for a new header inside SIM data. */
+/* Skip all but the requested version. Never resync inside SIM data. */
 static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int len)
 {
 	if (m->failed)
@@ -210,6 +281,8 @@ static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int le
 				  get_unaligned_le16(m->header + 6);
 		} else {
 			n = min(len, m->skip);
+			if (md1_imsm_version_reply(m))
+				memcpy(m->reply + sizeof(m->reply) - m->skip, data, n);
 			m->skip -= n;
 		}
 		if (!m->skip) {
@@ -260,6 +333,15 @@ invalid:
 
 static int md1_ims_show(struct seq_file *s, void *unused)
 {
+	static const char * const states[] = {
+		[IMSM_IDLE] = "idle",
+		[IMSM_QUEUED] = "queued",
+		[IMSM_PENDING] = "pending",
+		[IMSM_COMPATIBLE] = "compatible",
+		[IMSM_INCOMPATIBLE] = "incompatible",
+		[IMSM_BAD_REPLY] = "invalid",
+		[IMSM_TIMEOUT] = "timeout",
+	};
 	struct md1_ims *ims = s->private;
 	const struct md1_imsm *m = &ims->imsm;
 	unsigned int i;
@@ -277,6 +359,8 @@ static int md1_ims_show(struct seq_file *s, void *unused)
 			   i, m->wire[i].usim, i, m->wire[i].isim);
 	seq_printf(s, "pdn=%u apn_lock=%u version=%u route=%u other=%u\n",
 		   m->pdn, m->apn_lock, m->version, m->route, m->other);
+	seq_printf(s, "pdn_info=%u pdn_change=%u at_command=%u protocol=%s\n",
+		   m->pdn_info, m->pdn_change, m->at_command, states[m->query]);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(md1_ims);
