@@ -81,6 +81,7 @@ struct md1_imsm {
 	u8 retry_flag;
 	u8 retry_timer[4];
 	bool profile_retry;
+	u16 reject_code;
 	enum md1_imsm_query query;
 	enum md1_imsm_activation activation;
 	enum md1_imsm_result result;
@@ -287,7 +288,7 @@ static bool md1_imsm_confirmation(const struct md1_imsm *m)
  * 4 hold the response for an additional event. Only the failure
  * variant has a rejection code in the alternate layout.
  */
-static enum md1_imsm_result md1_imsm_result(const struct md1_imsm *m)
+static enum md1_imsm_result md1_imsm_result(struct md1_imsm *m)
 {
 	switch (get_unaligned_le32(m->disposition)) {
 	case 0:
@@ -300,7 +301,11 @@ static enum md1_imsm_result md1_imsm_result(const struct md1_imsm *m)
 	case 4:
 		return IMSM_DEFERRED;
 	case U32_MAX:
-		switch (get_unaligned_le16(m->cause)) {
+		/* Preserve the Gen93 code only for a validated rejection.
+		 * It need not be a network ESM cause.
+		 */
+		m->reject_code = get_unaligned_le16(m->cause);
+		switch (m->reject_code) {
 		case 129:
 			return IMSM_REJECT_29;
 		case 133:
@@ -570,6 +575,9 @@ static int md1_ims_show(struct seq_file *s, void *unused)
 		   activation[m->activation], m->confirmations, m->aborts,
 		   m->indications, m->pdn_response);
 	seq_printf(s, "activation_result=%s\n", results[m->result]);
+	if (m->result == IMSM_REJECT_29 || m->result == IMSM_REJECT_33 ||
+	    m->result == IMSM_REJECT_OTHER)
+		seq_printf(s, "reject_code=%u\n", m->reject_code);
 	seq_printf(s, "profile_retry=%u\n", m->profile_retry);
 	return 0;
 }
