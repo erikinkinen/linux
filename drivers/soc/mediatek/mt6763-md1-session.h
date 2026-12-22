@@ -364,20 +364,49 @@ static int md1_ims_send(struct mt6763_md1 *md, struct ccci_ring *ring)
 {
 	struct md1_session *s = md->session;
 	struct md1_ims *ims = &md->ims;
+	const u32 bytes = CCCI_HEADER_SIZE + MD1_IMC_MTU;
+	u32 rd, wr;
 	int ret;
 
-	static_assert(sizeof(s->frame) >= CCCI_HEADER_SIZE + MD1_IMC_MTU);
+	/* Queue 6 has a single AP producer. A matching consumer index
+	 * confirms transport delivery only, not an IMC response.
+	 */
+	if (ims->sent) {
+		if (ims->consumed || ims->timed_out)
+			return 0;
+		ret = ccci_fifo_used(&ring->tx, &rd, &wr);
+		if (ret < 0 || wr != ims->tx_end)
+			return -EPROTO;
+		guard(mutex)(&ims->lock);
+		if (time_after_eq(jiffies, ims->deadline))
+			ims->timed_out = true;
+		else if (rd == ims->tx_end)
+			ims->consumed = true;
+		return 0;
+	}
 	if (!READ_ONCE(ims->queued))
 		return 0;
+
+	/* A detection can arrive after userspace has queued the request. */
+	if (!md1_ims_usim_matches(ims)) {
+		guard(mutex)(&ims->lock);
+		ims->queued = false;
+		return 0;
+	}
 
 	/* Only the session thread can publish or take the service offline.
 	 * Leave queued set through publication to reject duplicate writes.
 	 */
+	static_assert(sizeof(s->frame) >= CCCI_HEADER_SIZE + MD1_IMC_MTU);
+	if (ccci_fifo_used(&ring->tx, &rd, &wr))
+		return -EPROTO;
 	md1_imc_usim_frame(s->frame, s->tx_seq[MD1_IMC_TX]);
-	ret = md1_session_publish(md, ring, 6, s->frame, CCCI_HEADER_SIZE + MD1_IMC_MTU);
+	ret = md1_session_publish(md, ring, 6, s->frame, bytes);
 	if (ret)
 		return ret;
 	guard(mutex)(&ims->lock);
+	ims->tx_end = (wr + 16 + ALIGN(bytes, 8)) % ring->tx.size;
+	ims->deadline = jiffies + HZ;
 	ims->queued = false;
 	ims->sent = true;
 	return 0;

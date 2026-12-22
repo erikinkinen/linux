@@ -25,11 +25,44 @@ struct md1_imc_header {
 	u8 pad[40];
 };
 
+/*
+ * IMSM is a byte stream. An eight-byte envelope precedes the 16-byte
+ * inter-layer message (ILM) header and up to two length-delimited bodies.
+ * The modem can split a message across CCCI frames.
+ */
+struct md1_imsm {
+	u8 header[24];
+	unsigned int have;
+	unsigned int skip;
+	bool failed;
+	/* Gen93 envelope index. Physical tray mapping is board-specific. */
+	struct {
+		u32 state;
+		u32 insert;
+		u32 usim;
+		u32 isim;
+	} wire[2];
+	u32 state;
+	u32 insert;
+	u32 usim;
+	u32 isim;
+	u32 pdn;
+	u32 apn_lock;
+	u32 version;
+	u32 route;
+	u32 other;
+};
+
 struct md1_ims {
 	struct mutex lock;
 	bool online;
 	bool queued;
 	bool sent;
+	bool consumed;
+	bool timed_out;
+	unsigned long deadline;
+	u32 tx_end;
+	struct md1_imsm imsm;
 	u32 management;
 	u32 audio;
 	u32 control;
@@ -41,6 +74,9 @@ static void md1_ims_online(struct md1_ims *ims)
 	guard(mutex)(&ims->lock);
 	ims->queued = false;
 	ims->sent = false;
+	ims->consumed = false;
+	ims->timed_out = false;
+	ims->imsm = (struct md1_imsm){};
 	ims->management = 0;
 	ims->audio = 0;
 	ims->control = 0;
@@ -55,8 +91,22 @@ static void md1_ims_offline(struct md1_ims *ims)
 	ims->queued = false;
 }
 
-/* Only the supervisor can establish that slot 1 contains a ready USIM.
- * Never infer this from HS2, or disclose SIM state on an ordinary boot.
+/*
+ * The IMC and IMSM request builders address subscription zero. An event
+ * on the other subscription also increments the aggregate USIM count.
+ * The caller still needs to check that the selected card is ready.
+ */
+static bool md1_ims_usim_matches(const struct md1_ims *ims)
+{
+	const struct md1_imsm *m = &ims->imsm;
+
+	return !ims->invalid && !m->failed && !m->have && !m->isim &&
+	       m->usim == 1 && m->wire[0].usim == 1 && !m->wire[1].usim;
+}
+
+/*
+ * Only userspace can establish that the selected USIM is ready.
+ * Never infer this from HS2 or send a notification on an ordinary boot.
  */
 static int md1_ims_ready_set(void *data, u64 value)
 {
@@ -72,6 +122,8 @@ static int md1_ims_ready_set(void *data, u64 value)
 		return -ENODEV;
 	if (ims->queued || ims->sent)
 		return -EALREADY;
+	if (!md1_ims_usim_matches(ims))
+		return -EPROTO;
 	WRITE_ONCE(ims->queued, true);
 	return 0;
 }
@@ -96,6 +148,79 @@ static void md1_imc_usim_frame(__le32 *frame, u16 seq)
 	*((u8 *)(hdr + 1)) = 1;
 }
 
+static void md1_imsm_count(struct md1_imsm *m)
+{
+	u8 index = m->header[2];
+
+	switch (get_unaligned_le16(m->header + 8 + 6)) {
+	case 0x8101:
+		m->wire[index].state++;
+		m->state++;
+		break;
+	case 0x8102:
+		m->wire[index].insert++;
+		m->insert++;
+		break;
+	case 0x8103:
+		m->wire[index].usim++;
+		m->usim++;
+		break;
+	case 0x8104:
+		m->wire[index].isim++;
+		m->isim++;
+		break;
+	case 0x8301:
+		m->pdn++;
+		break;
+	case 0x8304:
+		m->apn_lock++;
+		break;
+	case 0x8402:
+		m->version++;
+		break;
+	case 0x8801:
+		m->route++;
+		break;
+	default:
+		m->other++;
+		break;
+	}
+}
+
+/* Skip bodies in place. Never search for a new header inside SIM data. */
+static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int len)
+{
+	if (m->failed)
+		return;
+	while (len) {
+		unsigned int n;
+
+		if (m->have < sizeof(m->header)) {
+			n = min_t(unsigned int, len, sizeof(m->header) - m->have);
+			memcpy(m->header + m->have, data, n);
+			m->have += n;
+			if (m->have < sizeof(m->header))
+				return;
+			if (get_unaligned_le16(m->header) != 0x2454 ||
+			    m->header[2] >= ARRAY_SIZE(m->wire) || m->header[3] != 16) {
+				m->failed = true;
+				return;
+			}
+			m->skip = get_unaligned_le16(m->header + 4) +
+				  get_unaligned_le16(m->header + 6);
+		} else {
+			n = min(len, m->skip);
+			m->skip -= n;
+		}
+		if (!m->skip) {
+			md1_imsm_count(m);
+			m->have = 0;
+		}
+		len -= n;
+		data += n;
+	}
+}
+
 /* Retain counters only. A control packet is not an IMS registration. */
 static void md1_ims_receive(struct md1_ims *ims, u32 channel, const __le32 *buf, int bytes)
 {
@@ -105,6 +230,11 @@ static void md1_ims_receive(struct md1_ims *ims, u32 channel, const __le32 *buf,
 	guard(mutex)(&ims->lock);
 	if (channel == MD1_IMSM_RX) {
 		ims->management++;
+		if (bytes <= CCCI_HEADER_SIZE || buf[0])
+			ims->imsm.failed = true;
+		else
+			md1_imsm_receive(&ims->imsm, (const u8 *)(buf + 4),
+					 bytes - CCCI_HEADER_SIZE);
 		return;
 	}
 	if (channel == MD1_IMSA_RX) {
@@ -131,11 +261,22 @@ invalid:
 static int md1_ims_show(struct seq_file *s, void *unused)
 {
 	struct md1_ims *ims = s->private;
+	const struct md1_imsm *m = &ims->imsm;
+	unsigned int i;
 
 	guard(mutex)(&ims->lock);
 	seq_printf(s, "online=%u queued=%u sent=%u\n", ims->online, ims->queued, ims->sent);
 	seq_printf(s, "management=%u audio=%u control=%u invalid=%u\n",
 		   ims->management, ims->audio, ims->control, ims->invalid);
+	seq_printf(s, "consumed=%u timed_out=%u\n", ims->consumed, ims->timed_out);
+	seq_printf(s, "partial=%u malformed=%u state=%u insert=%u usim=%u isim=%u\n",
+		   !!m->have, m->failed, m->state, m->insert, m->usim, m->isim);
+	for (i = 0; i < ARRAY_SIZE(m->wire); i++)
+		seq_printf(s, "wire%u_state=%u wire%u_insert=%u wire%u_usim=%u wire%u_isim=%u\n",
+			   i, m->wire[i].state, i, m->wire[i].insert,
+			   i, m->wire[i].usim, i, m->wire[i].isim);
+	seq_printf(s, "pdn=%u apn_lock=%u version=%u route=%u other=%u\n",
+		   m->pdn, m->apn_lock, m->version, m->route, m->other);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(md1_ims);
