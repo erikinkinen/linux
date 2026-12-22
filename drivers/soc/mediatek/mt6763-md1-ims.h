@@ -78,6 +78,9 @@ struct md1_imsm {
 	u8 prefix[8];
 	u8 disposition[4];
 	u8 cause[2];
+	u8 retry_flag;
+	u8 retry_timer[4];
+	bool profile_retry;
 	enum md1_imsm_query query;
 	enum md1_imsm_activation activation;
 	enum md1_imsm_result result;
@@ -322,8 +325,18 @@ static void md1_imsm_confirm(struct md1_imsm *m, bool abort)
 		m->activation = IMSM_ABORT_REPLY;
 	else {
 		m->result = md1_imsm_result(m);
+		/*
+		 * Gen93 can reject a normal request locally when the IMS
+		 * profile lookup returns no APN index. Report the marker
+		 * consumed by the AP client, without scheduling a retry.
+		 */
+		m->profile_retry = get_unaligned_le32(m->disposition) == U32_MAX &&
+				   m->retry_flag == 1 &&
+				   get_unaligned_le32(m->retry_timer) == 0xf0f0f0f0;
 		m->activation = IMSM_ACT_REPLY;
 	}
+	m->retry_flag = 0;
+	memset(m->retry_timer, 0, sizeof(m->retry_timer));
 	memset(m->disposition, 0, sizeof(m->disposition));
 	memset(m->cause, 0, sizeof(m->cause));
 	memset(m->prefix, 0, sizeof(m->prefix));
@@ -450,6 +463,9 @@ static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int le
 						       0x31c, data, off, n);
 					md1_imsm_field(m->cause, sizeof(m->cause), 0xd9c,
 						       data, off, n);
+					md1_imsm_field(&m->retry_flag, 1, 0x18c4, data, off, n);
+					md1_imsm_field(m->retry_timer, sizeof(m->retry_timer),
+						       0x18c8, data, off, n);
 				}
 			}
 			m->skip -= n;
@@ -554,6 +570,7 @@ static int md1_ims_show(struct seq_file *s, void *unused)
 		   activation[m->activation], m->confirmations, m->aborts,
 		   m->indications, m->pdn_response);
 	seq_printf(s, "activation_result=%s\n", results[m->result]);
+	seq_printf(s, "profile_retry=%u\n", m->profile_retry);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(md1_ims);
