@@ -192,6 +192,9 @@ static int md1_tx_done(struct md1_packets *packets, unsigned int q)
 		    (gpd->tx.high & 0xf) != upper_32_bits(buf->dma))
 			return -EBADMSG;
 		md1_tx_free(packets->dev, buf);
+		/* Return the unowned slot to its original state for the shutdown audit. */
+		cldma_prepare_gpd(gpd, false, md1_tx_base(packets->dma->dma, q) +
+				  ((tx->head + 1) % CLDMA_TX_COUNT) * sizeof(*gpd), 0);
 		tx->head = (tx->head + 1) % CLDMA_TX_COUNT;
 		tx->count--;
 		done++;

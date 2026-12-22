@@ -144,7 +144,7 @@ config MTK_MT6763_CONSYS
 
 config MTK_MT6763_MD1
 	tristate "MediaTek MT6763 modem controller"
-	depends on UNIX && RFKILL
+	depends on UNIX && RFKILL && WWAN
 	depends on MTK_MT6763_CCCI && MTK_CCIF_MBOX && ARM_MT6763_DVFSRC
 	depends on PM_GENERIC_DOMAINS_OF && RESET_CONTROLLER && REGULATOR
 	select MFD_SYSCON
@@ -153,6 +153,7 @@ config MTK_MT6763_MD1
 	  MT6763. MD1 stays off at probe. Privileged diagnostics can test
 	  isolated preparation and start the LK-loaded firmware with a
 	  native service connected over a local sequenced packet socket.
+	  The radio session provides an AT port and a raw IP data link.
 
 	  If built as a module, it will be called mt6763-md1.
 

@@ -26,14 +26,15 @@ static int md1_runtime_build(struct mt6763_md1 *md, struct ccci_query *query,
 			return -EOPNOTSUPP;
 	}
 
-	/* Do not offer SCP, CLDMA or audio services during the handshake. */
+	/* Only the radio session owns an IP interface. */
 	query->feature[CCCI_CCISM_MEMORY] = CCCI_UNSUPPORTED;
-	query->feature[CCCI_CCMNI_MTU] = CCCI_UNSUPPORTED;
+	if (!md->wwan)
+		query->feature[CCCI_CCMNI_MTU] = CCCI_UNSUPPORTED;
 	query->feature[CCCI_AUDIO_MEMORY] = CCCI_UNSUPPORTED;
 	len = ccci_hs1(&state, &md->layout, query, sizeof(*query), reply, CCCI_V2_SIZE, rt);
 	if (len < 0)
 		return len;
-	if (len != (rt->multi ? CCCI_V21_SIZE : CCCI_V2_SIZE) || rt->used != 552)
+	if (len != (rt->multi ? CCCI_V21_SIZE : CCCI_V2_SIZE) || rt->used != (md->wwan ? 556 : 552))
 		return -EPROTO;
 
 	return 0;
@@ -110,7 +111,8 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 	if (md->disk_replied)
 		expected |= BIT(4);
 	md->events = md1_first_events(md);
-	if (atomic_read(&md->wdt_count) || (md->rx_enabled && completion_done(&md->engine.event)))
+	if (atomic_read(&md->wdt_count) ||
+	    (!md->wwan && md->rx_enabled && completion_done(&md->engine.event)))
 		return -EIO;
 	if (md->events & GENMASK(23, 16))
 		return -ECONNABORTED;

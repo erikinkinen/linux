@@ -31012,6 +31012,7 @@ F:	drivers/soc/mediatek/mt6763-md1-rpc-eint.h
 F:	drivers/soc/mediatek/mt6763-md1-runtime.h
 F:	drivers/soc/mediatek/mt6763-md1-session.h
 F:	drivers/soc/mediatek/mt6763-md1-start.h
+F:	drivers/soc/mediatek/mt6763-md1-wwan.h
 F:	drivers/soc/mediatek/mt6763-md1.c
 F:	drivers/soc/mediatek/mt6763-mmsys.h
 F:	drivers/soc/mediatek/mt6763-sspm-protocol.h

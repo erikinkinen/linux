@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
+#include <linux/if_arp.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
@@ -14,6 +15,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/net.h>
+#include <linux/netdevice.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
@@ -23,11 +25,14 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/rfkill.h>
+#include <linux/rtnetlink.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mt6763-dvfsrc.h>
 #include <linux/suspend.h>
 #include <linux/unaligned.h>
+#include <linux/wwan.h>
+#include <net/sock.h>
 
 #include "mt6763-ccci.h"
 #include "mt6763-ccci-cldma.h"
@@ -74,7 +79,10 @@ enum md1_state {
 
 struct mt6763_md1 {
 	struct md1_session *session;
+	struct md1_wwan *wwan;
 	struct rfkill *rfkill;
+	struct notifier_block pm;
+	bool suspending;
 	bool blocked;
 	bool restartable;
 	bool restart;
@@ -83,6 +91,8 @@ struct mt6763_md1 {
 	u32 polls;
 	u32 responses;
 	u32 unclaimed;
+	u32 ipc_seq_drops;
+	u32 ipc_initial_seq_drops;
 	u32 received;
 	u32 ready_ms;
 	enum md1_state state;
@@ -131,6 +141,7 @@ struct mt6763_md1 {
 	u32 wake_selector;
 	struct md1_rail baseline;
 	u32 rpc_replies, rpc_seq;
+	u32 lhif_requests, lhif_interface, lhif_queue;
 	u32 disk_blocks;
 	bool disk_replied;
 	u32 fs_op;
@@ -812,6 +823,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 
 #include "mt6763-md1-handshake.h"
 #include "mt6763-md1-start.h"
+#include "mt6763-md1-wwan.h"
 #include "mt6763-md1-live-rx.h"
 #include "mt6763-md1-runtime.h"
 #include "mt6763-md1-session.h"
@@ -1097,6 +1109,8 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 			ret = md1_live_rx_start(md);
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
+		if (md->wwan)
+			md1_wwan_detach(md->wwan);
 		if (ret == -ERFKILL && md->session && md->hs_stage == CCCI_HS_DONE) {
 			md->ready_ms = jiffies_to_msecs(jiffies - md->session->ready);
 			ret = 0;
@@ -1348,7 +1362,8 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 			   struct md1_session *session)
 {
 	struct mt6763_md1 *md = data;
-	unsigned int flags;
+	bool radio = session && session->wwan;
+	unsigned int flags = 0;
 	int ret;
 
 	if (value < MD1_LOOPBACK || value > MD1_BOARD_RPC)
@@ -1356,19 +1371,27 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 	if (!capable(CAP_SYS_RAWIO))
 		return -EPERM;
 
-	flags = lock_system_sleep();
-	mutex_lock(&md->lock);
-	if (md->fault || md->state != MD1_STATE_OFF) {
+	/* The PM notifier drains a persistent owner before the freezer runs. */
+	if (!radio)
+		flags = lock_system_sleep();
+	if (!mutex_trylock(&md->lock)) {
+		ret = -EBUSY;
+		goto out;
+	}
+	if (READ_ONCE(md->suspending) || md->fault || md->state != MD1_STATE_OFF) {
 		ret = -EHOSTDOWN;
 	} else {
 		md->history = 0;
 		md->session = session;
+		md->wwan = session ? session->wwan : NULL;
 		md->restart = session && md->restartable;
 		md->fs_replies = 0;
 		md->drains = 0;
 		md->polls = 0;
 		md->responses = 0;
 		md->unclaimed = 0;
+		md->ipc_seq_drops = 0;
+		md->ipc_initial_seq_drops = 0;
 		md->received = 0;
 		md->ready_ms = 0;
 		md->cancel_stage = cancel;
@@ -1393,6 +1416,7 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 		md->board_rpc = value == MD1_BOARD_RPC;
 		md->rpc_replies = 0;
 		md->rpc_seq = 0;
+		md->lhif_requests = 0;
 		md->disk_blocks = blocks;
 		md->disk_replied = false;
 		md->fs_op = 0;
@@ -1428,12 +1452,20 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 			md1_transition(md, MD1_STATE_STOPPING);
 		}
 		md1_transition(md, md->fault ? MD1_STATE_FAILED : MD1_STATE_OFF);
+		if (md->wwan && md->live_rx) {
+			/* Retain the transmit mappings with the quarantined RX ring. */
+			session->wwan = NULL;
+		} else {
+			md->wwan = NULL;
+		}
 		md->session = NULL;
 		md->turn_verified = value == MD1_A9_TURN && !md->result && md->bus_stage == 3;
 		ret = md->result;
 	}
 	mutex_unlock(&md->lock);
-	unlock_system_sleep(flags);
+out:
+	if (!radio)
+		unlock_system_sleep(flags);
 	return ret;
 }
 
@@ -1464,7 +1496,7 @@ static int md1_disk_boot_set(void *data, u64 blocks)
 DEFINE_DEBUGFS_ATTRIBUTE(md1_disk_boot_fops, NULL, md1_disk_boot_set, "%llu\n");
 
 /* Hold the connected local endpoint only for this synchronous power cycle. */
-static int md1_session_set(void *data, u64 fd)
+static int md1_session_run(void *data, u64 fd, bool radio)
 {
 	struct md1_session *session;
 	struct sockaddr_storage peer;
@@ -1488,12 +1520,40 @@ static int md1_session_set(void *data, u64 fd)
 		ret = -ENOMEM;
 		goto out;
 	}
+	if (radio) {
+		struct net_device *net;
+
+		net = alloc_netdev(sizeof(struct md1_wwan), "ccmni%d", NET_NAME_ENUM,
+				   md1_net_setup);
+		if (!net) {
+			kfree(session);
+			ret = -ENOMEM;
+			goto out;
+		}
+		session->wwan = netdev_priv(net);
+		session->wwan->net = net;
+		skb_queue_head_init(&session->wwan->commands);
+		skb_queue_head_init(&session->wwan->data);
+	}
 	session->socket = sock;
 	ret = md1_run_request(data, MD1_BOARD_RPC, 0, 0, session);
+	if (session->wwan)
+		free_netdev(session->wwan->net);
 	kfree_sensitive(session);
 out:
 	sockfd_put(sock);
 	return ret;
+}
+
+static int md1_radio_set(void *data, u64 fd)
+{
+	return md1_session_run(data, fd, true);
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_radio_fops, NULL, md1_radio_set, "%llu\n");
+
+static int md1_session_set(void *data, u64 fd)
+{
+	return md1_session_run(data, fd, false);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_session_fops, NULL, md1_session_set, "%llu\n");
 
@@ -1503,17 +1563,22 @@ static int md1_status_show(struct seq_file *s, void *unused)
 	struct md1_hw *hw = &md->hw;
 	struct md1_dma_stats *stats = &md->engine.stats;
 
-	guard(mutex)(&md->lock);
+	ACQUIRE(mutex_try, held)(&md->lock);
+	if (ACQUIRE_ERR(mutex_try, &held))
+		return -EBUSY;
 	seq_printf(s, "requests=%u result=%d fault=%u isolated=%u gated=%u\n",
 		   md->requests, md->result, md->fault, md1_idle(md), md1_gated(md));
 	seq_printf(s, "state=%u history=%#x cancel=%u\n",
 		   md->state, md->history, md->cancel_stage);
 	seq_printf(s, "restart=%u restartable=%u received=%u fs_replies=%u ready_ms=%u\n",
 		   md->restart, md->restartable, md->received, md->fs_replies, md->ready_ms);
+	seq_printf(s, "packets_tx=%u packets_rx=%u\n", stats->sent, stats->received);
 	seq_printf(s, "fragment_drains=%u\n", md->drains);
 	seq_printf(s, "blocked=%u\n", READ_ONCE(md->blocked));
 	seq_printf(s, "polls=%u responses=%u unclaimed=%u\n",
 		   md->polls, md->responses, md->unclaimed);
+	seq_printf(s, "ipc_seq_drops=%u\n", md->ipc_seq_drops);
+	seq_printf(s, "ipc_initial_seq_drops=%u\n", md->ipc_initial_seq_drops);
 	seq_printf(s, "frames=%u stage=%u replies=%u\n", md->frames, hw->stage, md->replies);
 	seq_printf(s, "runtime_bytes=%u\n", md->runtime_bytes);
 	seq_printf(s, "a9_confirmed=%#x bus_stage=%u\n", md->confirmed, md->bus_stage);
@@ -1532,6 +1597,9 @@ static int md1_status_show(struct seq_file *s, void *unused)
 			   md->fs_first, md->fs_second);
 	if (md->board_rpc)
 		seq_printf(s, "rpc_replies=%u rpc_seq=%u\n", md->rpc_replies, md->rpc_seq);
+	if (md->lhif_requests)
+		seq_printf(s, "lhif_requests=%u interface=%u queue=%u\n",
+			   md->lhif_requests, md->lhif_interface, md->lhif_queue);
 	if (md->rpc_op)
 		seq_printf(s, "rpc_op=%#x rpc_args=%u first_arg=%u slot=%u\n",
 			   md->rpc_op, md->rpc_args, md->rpc_length, md->rpc_slot);
@@ -1568,7 +1636,8 @@ static int md1_status_show(struct seq_file *s, void *unused)
 		seq_printf(s, "l3_tx=%#x,%#x l3_rx=%#x,%#x\n",
 			   stats->l3_tx[0], stats->l3_tx[1], stats->l3_rx[0], stats->l3_rx[1]);
 	if (stats->sent || stats->received)
-		seq_printf(s, "packets=synthetic tx=%u rx=%u\n", stats->sent, stats->received);
+		seq_printf(s, "packets=%s tx=%u rx=%u\n", md->lhif_requests ? "ccmni" : "synthetic",
+			   stats->sent, stats->received);
 	if (md->layout.image_size) {
 		seq_printf(s, "lock_request=%#x lock_readback=%#x\n",
 			   md->layout.lock_request, md->layout.lock_readback);
@@ -1720,6 +1789,32 @@ static const struct rfkill_ops md1_rfkill_ops = {
 	.set_block = md1_set_block,
 };
 
+static int md1_pm_notify(struct notifier_block *nb, unsigned long event, void *unused)
+{
+	struct mt6763_md1 *md = container_of(nb, struct mt6763_md1, pm);
+
+	switch (event) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+	case PM_RESTORE_PREPARE:
+		WRITE_ONCE(md->suspending, true);
+		mutex_lock(&md->lock);
+		if (md->fault || !md1_idle(md) || !md1_gated(md)) {
+			WRITE_ONCE(md->suspending, false);
+			mutex_unlock(&md->lock);
+			return NOTIFY_BAD;
+		}
+		mutex_unlock(&md->lock);
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		WRITE_ONCE(md->suspending, false);
+		break;
+	}
+	return NOTIFY_OK;
+}
+
 static int mt6763_md1_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1800,10 +1895,19 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "cannot register WWAN switch\n");
 	}
 
+	md->pm.notifier_call = md1_pm_notify;
+	ret = register_pm_notifier(&md->pm);
+	if (ret) {
+		rfkill_unregister(md->rfkill);
+		rfkill_destroy(md->rfkill);
+		return ret;
+	}
+
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
+	debugfs_create_file("radio", 0200, md->debugfs, md, &md1_radio_fops);
 	debugfs_create_file("session", 0200, md->debugfs, md, &md1_session_fops);
 	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
@@ -1814,7 +1918,9 @@ static void mt6763_md1_remove(struct platform_device *pdev)
 {
 	struct mt6763_md1 *md = platform_get_drvdata(pdev);
 
+	WRITE_ONCE(md->blocked, true);
 	debugfs_remove_recursive(md->debugfs);
+	unregister_pm_notifier(&md->pm);
 	rfkill_unregister(md->rfkill);
 	rfkill_destroy(md->rfkill);
 }

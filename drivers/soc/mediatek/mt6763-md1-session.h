@@ -10,6 +10,7 @@
 
 struct md1_session {
 	struct socket *socket;
+	struct md1_wwan *wwan;
 	unsigned long deadline;
 	unsigned long ready;
 	unsigned long next_poll;
@@ -28,7 +29,7 @@ static int md1_session_check(struct mt6763_md1 *md)
 
 	if (ret)
 		return ret;
-	if (READ_ONCE(md->blocked))
+	if (READ_ONCE(md->blocked) || READ_ONCE(md->suspending))
 		return -ERFKILL;
 	if (signal_pending(current))
 		return -EINTR;
@@ -128,6 +129,47 @@ static int md1_get_response(struct mt6763_md1 *md)
 	}
 }
 
+/*
+ * The MT6293 assigns a fresh CCMNI number on each activation. The single
+ * Linux interface follows only normal data mappings while it is down.
+ * A running interface must never be rebound to another PDN.
+ */
+static int md1_map_uplink(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
+{
+	struct md1_session *s = md->session;
+	struct md1_wwan *radio = md->wwan;
+	__le32 *buf = s->frame;
+	int status = -2; /* FS_PARAM_ERROR */
+
+	if (!radio || !radio->port || md->hs_stage != CCCI_HS_DONE)
+		return -EOPNOTSUPP;
+	if (bytes != 36 || md->rpc_args != 1 || md->rpc_length != 8)
+		return -EPROTO;
+
+	md->lhif_interface = le32_to_cpu(buf[7]);
+	md->lhif_queue = le32_to_cpu(buf[8]);
+	md->lhif_requests++;
+	/* Stock LHIF 2 is CLDMA TX0. LHIF 3 is the separate IMS queue. */
+	if (md->lhif_interface < 21 && md->lhif_queue == 2) {
+		rtnl_lock();
+		if (!netif_running(radio->net) || radio->interface == md->lhif_interface) {
+			WRITE_ONCE(radio->interface, md->lhif_interface);
+			status = 0;
+		}
+		rtnl_unlock();
+	}
+
+	buf[1] = cpu_to_le32(40);
+	buf[2] = cpu_to_le32(BIT(31) | (s->tx_seq[33] << 16) | 33);
+	buf[4] = cpu_to_le32(0xffff400d);
+	buf[5] = cpu_to_le32(2);
+	buf[6] = cpu_to_le32(4);
+	buf[7] = cpu_to_le32(status);
+	buf[8] = cpu_to_le32(4);
+	buf[9] = cpu_to_le32(status);
+	return md1_session_publish(md, ring, 1, buf, 40);
+}
+
 /* Only the fixed, non-secure MT6293 board queries can reach the peer. */
 static int md1_board_query(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
 {
@@ -149,6 +191,8 @@ static int md1_board_query(struct mt6763_md1 *md, struct ccci_ring *ring, int by
 	case 0x400e: /* board attributes */
 	case 0x400f: /* AP property */
 		break;
+	case 0x400d: /* LHIF queue mapping */
+		return md1_map_uplink(md, ring, bytes);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -252,7 +296,7 @@ static int md1_filesystem(struct mt6763_md1 *md, struct ccci_ring *ring, int byt
 	return -ELOOP;
 }
 
-/* No users own these stock character ports in a SIM-free boot. */
+/* Stock character ports without a native client or handled by IMS below. */
 static bool md1_unclaimed_port(u32 q, u32 channel)
 {
 	switch (q) {
@@ -327,6 +371,28 @@ static int md1_attention_reply(struct mt6763_md1 *md, int bytes)
 	return 0;
 }
 
+static int md1_command_send(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_session *s = md->session;
+	struct md1_wwan *radio = md->wwan;
+	struct sk_buff *skb;
+	int ret;
+
+	skb = skb_dequeue(&radio->commands);
+	if (!skb)
+		return 0;
+	wwan_port_txon(radio->port);
+	s->frame[0] = 0;
+	s->frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + skb->len);
+	s->frame[2] = cpu_to_le32(BIT(31) | (s->tx_seq[12] << 16) | 12);
+	s->frame[3] = 0;
+	ret = skb_copy_bits(skb, 0, s->frame + 4, skb->len);
+	if (!ret)
+		ret = md1_session_publish(md, ring, 5, s->frame, CCCI_HEADER_SIZE + skb->len);
+	consume_skb(skb);
+	return ret;
+}
+
 static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u32 q, int bytes)
 {
 	struct md1_session *s = md->session;
@@ -341,8 +407,23 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 	md->rx_length = bytes;
 	if (rx >= ARRAY_SIZE(s->rx_seq))
 		return -EOPNOTSUPP;
-	if ((channel & BIT(31)) && s->rx_seq[rx] && seq != ((s->rx_seq[rx] + 1) & 0x7fff))
-		return -EPROTO;
+	if ((channel & BIT(31)) && s->rx_seq[rx] && seq != ((s->rx_seq[rx] + 1) & 0x7fff)) {
+		/*
+		 * Several modem tasks share IPC RX. A change of radio mode
+		 * can skip sequence numbers even on the first frame after
+		 * boot. Discard a well-formed gap on the unclaimed port
+		 * and use its sequence only for the next IPC RX check.
+		 */
+		if (!md->wwan || md->hs_stage != CCCI_HS_DONE || q != 1 || rx != 34 ||
+		    !md1_unclaimed_port(q, rx) || le32_to_cpu(buf[0]) == U32_MAX ||
+		    bytes <= CCCI_HEADER_SIZE || le32_to_cpu(buf[1]) != bytes)
+			return -EPROTO;
+		if (s->rx_seq[rx] == U16_MAX)
+			md->ipc_initial_seq_drops++;
+		s->rx_seq[rx] = seq;
+		md->ipc_seq_drops++;
+		return 0;
+	}
 	s->rx_seq[rx] = seq;
 	if (q == 4 && rx == 14)
 		return md1_filesystem(md, ring, bytes);
@@ -363,8 +444,11 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 			md->rpc_replies++;
 		return ret;
 	}
-	if (md->hs_stage == CCCI_HS_DONE && q == 5 && rx == 10)
+	if (md->hs_stage == CCCI_HS_DONE && q == 5 && rx == 10) {
+		if (md->wwan)
+			return md1_port_rx(md->wwan, buf, bytes);
 		return md1_attention_reply(md, bytes);
+	}
 	if (md->hs_stage == CCCI_HS_DONE && md1_unclaimed_port(q, rx)) {
 		if (le32_to_cpu(buf[0]) == U32_MAX ? bytes != CCCI_HEADER_SIZE :
 		    le32_to_cpu(buf[1]) != bytes)
@@ -418,6 +502,11 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		if (ret < 0)
 			return ret;
 		hold_ms = le32_to_cpu(buf[3]);
+		if (md->wwan) {
+			if (ret != 8 || hold_ms)
+				return -EPROTO;
+			return md1_wwan_attach(md);
+		}
 		if (ret != 8 || hold_ms < 1000 || hold_ms > 60000)
 			return -EPROTO;
 		s->deadline = s->ready + msecs_to_jiffies(hold_ms);
@@ -443,6 +532,14 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 	for (;;) {
 		bool work = false;
 
+		if (md->wwan && md->wwan->port) {
+			/* Bound individual operations while the supervisor owns the session. */
+			if (READ_ONCE(s->socket->sk->sk_shutdown) & RCV_SHUTDOWN) {
+				md->ready_ms = jiffies_to_msecs(jiffies - s->ready);
+				return 0;
+			}
+			s->deadline = jiffies + msecs_to_jiffies(5000);
+		}
 		ret = md1_session_check(md);
 		if (ret == -ETIMEDOUT && md->hs_stage == CCCI_HS_DONE &&
 		    md->polls && md->responses == md->polls) {
@@ -459,12 +556,23 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings)
 				continue;
 			if (ret < 0)
 				return ret;
-			if (++md->received > MD1_SESSION_LIMIT)
+			if (++md->received > MD1_SESSION_LIMIT && !md->wwan)
 				return -ELOOP;
 			work = true;
 			ret = md1_native_dispatch(md, &rings[q], q, ret);
 			if (ret)
 				return ret;
+		}
+		if (md->wwan && md->wwan->port) {
+			ret = md1_wwan_dma(md);
+			if (ret)
+				return ret;
+			ret = md1_command_send(md, &rings[5]);
+			if (ret)
+				return ret;
+			if (!work)
+				usleep_range(500, 1000);
+			continue;
 		}
 		if (md->hs_stage == CCCI_HS_DONE && time_after_eq(jiffies, s->next_poll)) {
 			ret = md1_attention(md, &rings[5]);

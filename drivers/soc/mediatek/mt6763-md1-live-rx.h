@@ -51,18 +51,13 @@ static int md1_live_rx_start(struct mt6763_md1 *md)
 
 	md->rx_enabled = true;
 	enable_irq(engine->irq);
-	for (int i = 0; i < CLDMA_L3_BANKS; i++) {
-		writel(~0U, engine->pd + CLDMA_L3_TX_UNMASK(i));
-		writel(~0U, engine->pd + CLDMA_L3_RX_UNMASK(i));
-	}
-	md1_mask_rx(engine, false);
-	writel(CLDMA_TX_EVENTS, engine->pd + CLDMA_TX_UNMASK);
+	md1_dma_unmask(engine);
 	return 0;
 }
 
 /*
- * This boot stage expects only CCIF traffic. Any payload or engine event
- * ends the experiment. Keep mappings through domain isolation and until
+ * The diagnostic session expects only CCIF traffic. The WWAN session
+ * also owns TX mappings. Keep both through domain isolation and until
  * every active bit, base and cursor has been checked after hardware reset.
  */
 static int md1_live_rx_finish(struct mt6763_md1 *md)
@@ -86,8 +81,15 @@ static int md1_live_rx_finish(struct mt6763_md1 *md)
 		md->rx_programmed = false;
 		/* Observe final device writes only after the engine has stopped. */
 		dma_rmb();
+		if (md->wwan && md->wwan->tx_started) {
+			struct md1_packets *packets = &md->wwan->packets;
+
+			if (md1_tx_done(packets, 0) < 0 || packets->tx[0].count)
+				ret = -EIO;
+			md1_cancel_packets(packets);
+		}
 		if (md1_verify_queues(dma, engine->stats.posted) ||
-		    engine->stats.irqs || engine->stats.late_rx)
+		    (!md->wwan && engine->stats.irqs) || engine->stats.late_rx)
 			ret = -EIO;
 	}
 

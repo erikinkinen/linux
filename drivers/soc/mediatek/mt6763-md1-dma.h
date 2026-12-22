@@ -341,6 +341,7 @@ static int md1_dma_stop(struct md1_engine *engine, struct reset_control_bulk_dat
 	void __iomem *ao = engine->ao;
 	void __iomem *pd = engine->pd;
 	u32 value, rx;
+	u64 cursor;
 	int ret, tx, busy;
 	bool late_error;
 
@@ -358,8 +359,10 @@ static int md1_dma_stop(struct md1_engine *engine, struct reset_control_bulk_dat
 	stats->busy_final = value;
 	rx = readl(ao + CLDMA_RX_ACTIVE);
 	stats->stuck |= rx << 8;
-	stats->rx_current = readl(ao + CLDMA_RX_CURRENT) == readl(ao + CLDMA_RX_BASE) &&
-			    readl(ao + CLDMA_RX_CURRENT_HIGH) == readl(ao + CLDMA_RX_HIGH);
+	cursor = ((u64)readl(ao + CLDMA_RX_HIGH) << 32) | readl(ao + CLDMA_RX_BASE);
+	cursor += (stats->received % CLDMA_RX_COUNT) * sizeof(struct cldma_gpd);
+	stats->rx_current = readl(ao + CLDMA_RX_CURRENT) == lower_32_bits(cursor) &&
+			    readl(ao + CLDMA_RX_CURRENT_HIGH) == upper_32_bits(cursor);
 	stats->late_tx = readl(pd + CLDMA_TX_STATUS);
 	stats->late_rx = readl(pd + CLDMA_RX_STATUS);
 	late_error = md1_ack_l3(engine, false);
