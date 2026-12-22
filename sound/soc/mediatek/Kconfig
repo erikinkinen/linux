@@ -88,11 +88,13 @@ config SND_SOC_MT6763_MT6356
 	tristate "ASoC support for MT6763 with MT6356 codec"
 	depends on SND_SOC_MT6763
 	depends on MFD_MT6397 || COMPILE_TEST
+	select SND_SOC_AW8738
 	select SND_SOC_MT6356
 	help
 	  Enable the sound card on MT6763 boards using the MT6356 PMIC
-	  codec for headphone playback and microphone capture. The card
-	  also offers a separate PCM for digital playback monitoring.
+	  codec, including the earpiece, headphones, microphone inputs and
+	  optional one-wire loudspeaker amplifier. The card also supports
+	  PCM2 modem voice and digital playback monitoring.
 
 	  If built as a module, it will be called mt6763-mt6356.
 

@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -46,6 +47,7 @@
 #define  DL_RATE			GENMASK(31, 28)
 #define  DL_UPSAMPLE_X8			GENMASK(25, 24)
 #define  DL_UNMUTE			GENMASK(12, 11)
+#define  DL_VOICE			BIT(5)
 #define  DL_GAIN_EN			BIT(1)
 #define AFE_ADDA_DL_SRC2_CON1		0x10c
 #define  DL_GAIN_MINUS_0_3_DB		0xf74f0000
@@ -73,6 +75,14 @@
 #define  VUL_NORMAL_MODE		BIT(21)
 #define AFE_CONN9			0x440
 #define AFE_CONN10			0x444
+#define AFE_CONN17			0x460
+#define AFE_CONN18			0x464
+#define AFE_CONN_RS			0x494
+#define PCM2_INTF_CON			0x53c
+#define  PCM2_ASYNC_FIFO		BIT(6)
+#define  PCM2_WB			BIT(3)
+#define  PCM2_MODE_B			GENMASK(2, 1)
+#define  PCM2_EN			BIT(0)
 #define AFE_DL1_BASE_MSB		0xb00
 #define AFE_DL1_CUR_MSB			0xb04
 #define AFE_DL1_END_MSB			0xb08
@@ -111,6 +121,11 @@ struct mt6763_afe {
 	struct mtk_base_afe_memif memif[MT6763_MEMIF_NUM];
 	struct mtk_base_afe_irq irqs[MT6763_MEMIF_NUM];
 	struct clk_bulk_data clks[ARRAY_SIZE(mt6763_afe_clks)];
+	/* The ADDA converters are shared by media and hostless voice. */
+	struct mutex path_lock;
+	unsigned int media_users;
+	unsigned int speech;
+	bool tx_enabled;
 	int irq;
 };
 
@@ -248,11 +263,233 @@ static irqreturn_t mt6763_afe_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * MD1 is the clock master on PCM2. The modem and AFE share a crystal, so
+ * the slave side uses the asynchronous FIFO, 16-bit samples and PCM mode B.
+ * No AP DMA ring or recording interface participates in this path.
+ */
+static int mt6763_speech_config(struct regmap *map, bool wide)
+{
+	unsigned int ul = wide ? MTK_AFE_ADDA_UL_RATE_16K : MTK_AFE_ADDA_UL_RATE_8K;
+	unsigned int dl = wide ? MTK_AFE_ADDA_DL_RATE_16K : MTK_AFE_ADDA_DL_RATE_8K;
+	const struct reg_sequence config[] = {
+		{ PCM2_INTF_CON, PCM2_ASYNC_FIFO | PCM2_MODE_B | (wide ? PCM2_WB : 0) },
+		/* Route I14 to both DAC inputs. Leave both TX slots muted. */
+		{ AFE_CONN3, BIT(14) },
+		{ AFE_CONN4, BIT(14) },
+		{ AFE_CONN17, 0 },
+		{ AFE_CONN18, 0 },
+		{ AFE_AUD_PAD_TOP_CFG, PAD_FIFO_EN },
+		{ AFE_ADDA_UL_SRC_CON0, FIELD_PREP(UL_RATE, ul) | SRC_ON },
+		{ AFE_ADDA_DL_SRC2_CON0, FIELD_PREP(DL_RATE, dl) | DL_UPSAMPLE_X8 |
+		  DL_UNMUTE | DL_VOICE | DL_GAIN_EN | SRC_ON },
+		{ AFE_ADDA_UL_DL_CON0, ADDA_ON },
+	};
+	int ret;
+
+	ret = regmap_clear_bits(map, AFE_CONN_24BIT, BIT(17) | BIT(18));
+	if (ret)
+		return ret;
+
+	return regmap_multi_reg_write(map, config, ARRAY_SIZE(config));
+}
+
+static int mt6763_speech_restore(struct regmap *map)
+{
+	int err, ret;
+
+	ret = regmap_clear_bits(map, PCM2_INTF_CON, PCM2_EN);
+	err = regmap_write(map, AFE_CONN17, 0);
+	ret = ret ?: err;
+	err = regmap_write(map, AFE_CONN18, 0);
+	ret = ret ?: err;
+	err = regmap_write(map, AFE_ADDA_UL_SRC_CON0,
+			   FIELD_PREP(UL_RATE, MTK_AFE_ADDA_UL_RATE_48K));
+	ret = ret ?: err;
+	err = regmap_write(map, AFE_ADDA_DL_SRC2_CON0,
+			   FIELD_PREP(DL_RATE, MTK_AFE_ADDA_DL_RATE_48K) |
+			   DL_UPSAMPLE_X8 | DL_UNMUTE | DL_GAIN_EN);
+	ret = ret ?: err;
+	err = regmap_clear_bits(map, AFE_ADDA_UL_DL_CON0, ADDA_ON);
+	ret = ret ?: err;
+	usleep_range(125, 150);
+	err = regmap_write(map, AFE_CONN3, BIT(5));
+	ret = ret ?: err;
+	err = regmap_write(map, AFE_CONN4, BIT(6));
+	return ret ?: err;
+}
+
+static int mt6763_speech_pins(struct snd_soc_component *component, bool enable)
+{
+	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
+	int ret, err;
+
+	snd_soc_dapm_mutex_lock(component->card);
+	if (enable) {
+		ret = snd_soc_dapm_enable_pin_unlocked(dapm, "MD1 RX");
+		err = snd_soc_dapm_enable_pin_unlocked(dapm, "MD1 TX");
+	} else {
+		ret = snd_soc_dapm_disable_pin_unlocked(dapm, "MD1 TX");
+		err = snd_soc_dapm_disable_pin_unlocked(dapm, "MD1 RX");
+	}
+	ret = ret ?: err;
+	err = snd_soc_dapm_sync_unlocked(dapm);
+	snd_soc_dapm_mutex_unlock(component->card);
+
+	return ret ?: err;
+}
+
+static const char * const mt6763_speech_rates[] = { "Off", "8000", "16000" };
+static SOC_ENUM_SINGLE_EXT_DECL(mt6763_speech_enum, mt6763_speech_rates);
+
+static int mt6763_speech_get(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+
+	guard(mutex)(&priv->path_lock);
+	value->value.enumerated.item[0] = priv->speech;
+	return 0;
+}
+
+static int mt6763_speech_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+	unsigned int mode = value->value.enumerated.item[0];
+	int ret, err;
+
+	if (mode >= ARRAY_SIZE(mt6763_speech_rates))
+		return -EINVAL;
+
+	guard(mutex)(&priv->path_lock);
+	if (mode == priv->speech)
+		return 0;
+
+	if (mode) {
+		if (priv->media_users || priv->speech)
+			return -EBUSY;
+		ret = pm_runtime_resume_and_get(afe->dev);
+		if (ret < 0)
+			return ret;
+		ret = mt6763_speech_config(afe->regmap, mode == 2);
+		if (!ret)
+			ret = mt6763_speech_pins(component, true);
+		if (!ret)
+			ret = regmap_set_bits(afe->regmap, PCM2_INTF_CON, PCM2_EN);
+		if (!ret) {
+			priv->speech = mode;
+			return 1;
+		}
+	} else {
+		ret = 0;
+	}
+
+	err = mt6763_speech_restore(afe->regmap);
+	ret = ret ?: err;
+	err = mt6763_speech_pins(component, false);
+	priv->speech = 0;
+	priv->tx_enabled = false;
+	pm_runtime_put_sync(afe->dev);
+
+	return ret ?: err ?: 1;
+}
+
+static int mt6763_tx_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+
+	guard(mutex)(&priv->path_lock);
+	value->value.integer.value[0] = priv->tx_enabled;
+	return 0;
+}
+
+static int mt6763_tx_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+	bool enable = !!value->value.integer.value[0];
+	int ret, err;
+
+	guard(mutex)(&priv->path_lock);
+	if (priv->tx_enabled == enable)
+		return 0;
+	if (!priv->speech)
+		return -ENODEV;
+
+	/* I3 is the selected microphone. Keep the unused second slot silent. */
+	ret = regmap_write(afe->regmap, AFE_CONN17, enable ? BIT(3) : 0);
+	err = regmap_write(afe->regmap, AFE_CONN18, 0);
+	if (ret || err) {
+		regmap_write(afe->regmap, AFE_CONN17, 0);
+		priv->tx_enabled = false;
+		return ret ?: err;
+	}
+	priv->tx_enabled = enable;
+	return 1;
+}
+
+static const struct snd_kcontrol_new mt6763_controls[] = {
+	SOC_ENUM_EXT("MD1 Speech Rate", mt6763_speech_enum, mt6763_speech_get, mt6763_speech_put),
+	SOC_SINGLE_BOOL_EXT("MD1 Capture Switch", 0, mt6763_tx_get, mt6763_tx_put),
+};
+
+static int mt6763_mono_mix_event(struct snd_soc_dapm_widget *w,
+				 struct snd_kcontrol *kcontrol, int event)
+{
+	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct regmap *map = afe->regmap;
+	unsigned int inputs;
+	int ret;
+
+	/* PCM2 already feeds both DACs with the same mono speech signal. */
+	ret = regmap_read(map, AFE_CONN3, &inputs);
+	if (ret || !(inputs & BIT(5)))
+		return ret;
+
+	/*
+	 * Only O3 reaches the line output. Shift the sum right by one
+	 * before connecting I6 so even two full-scale inputs fit.
+	 */
+	if (event == SND_SOC_DAPM_PRE_PMU) {
+		ret = regmap_set_bits(map, AFE_CONN_RS, BIT(3));
+		if (ret)
+			return ret;
+		ret = regmap_set_bits(map, AFE_CONN3, BIT(6));
+		if (ret)
+			regmap_clear_bits(map, AFE_CONN_RS, BIT(3));
+		return ret;
+	}
+
+	ret = regmap_clear_bits(map, AFE_CONN3, BIT(6));
+	if (ret)
+		return ret;
+	return regmap_clear_bits(map, AFE_CONN_RS, BIT(3));
+}
+
+static const struct snd_soc_dapm_widget mt6763_afe_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("DL1 Mono Mix", SND_SOC_NOPM, 0, 0, mt6763_mono_mix_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+};
+
 static int mt6763_startup(struct snd_pcm_substream *substream,
 			  struct snd_soc_dai *dai)
 {
 	struct mtk_base_afe *afe = snd_soc_dai_get_drvdata(dai);
+	struct mt6763_afe *priv = afe->platform_priv;
 	int ret;
+
+	guard(mutex)(&priv->path_lock);
+	if (priv->speech)
+		return -EBUSY;
 
 	ret = snd_pcm_hw_constraint_step(substream->runtime, 0,
 					 SNDRV_PCM_HW_PARAM_PERIOD_BYTES, 16);
@@ -262,6 +499,8 @@ static int mt6763_startup(struct snd_pcm_substream *substream,
 	ret = mtk_afe_fe_startup(substream, dai);
 	if (ret < 0)
 		afe->memif[dai->id].substream = NULL;
+	else
+		priv->media_users++;
 
 	return ret;
 }
@@ -276,6 +515,9 @@ static void mt6763_shutdown(struct snd_pcm_substream *substream,
 	mtk_afe_fe_shutdown(substream, dai);
 	WRITE_ONCE(afe->memif[dai->id].substream, NULL);
 	synchronize_irq(priv->irq);
+
+	guard(mutex)(&priv->path_lock);
+	priv->media_users--;
 }
 
 static int mt6763_prepare(struct snd_pcm_substream *substream,
@@ -362,6 +604,14 @@ static const struct snd_soc_dai_ops mt6763_ops = {
 	.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
 }
 
+#define MT6763_SPEECH(stream, channels) {		\
+	.stream_name = (stream),			\
+	.channels_min = (channels),			\
+	.channels_max = (channels),			\
+	.rates = SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000, \
+	.formats = SNDRV_PCM_FMTBIT_S16_LE,		\
+}
+
 static struct snd_soc_dai_driver mt6763_dais[] = {
 	{
 		.id = MT6763_DL1,
@@ -380,6 +630,12 @@ static struct snd_soc_dai_driver mt6763_dais[] = {
 		.name = "AWB",
 		.capture = MT6763_STREAM("AWB Capture", 2),
 		.ops = &mt6763_ops,
+	},
+	{
+		.id = MT6763_MEMIF_NUM,
+		.name = "PCM2",
+		.playback = MT6763_SPEECH("PCM2 Playback", 2),
+		.capture = MT6763_SPEECH("PCM2 Capture", 1),
 	},
 };
 
@@ -409,6 +665,7 @@ static int mt6763_runtime_resume(struct device *dev)
 	 * (O5/O6). The ADC (I3/I4) feeds the voice uplink (O9/O10).
 	 */
 	regmap_write(map, AFE_CONN3, BIT(5));
+	regmap_clear_bits(map, AFE_CONN_RS, BIT(3));
 	regmap_write(map, AFE_CONN4, BIT(6));
 	regmap_write(map, AFE_CONN5, BIT(5));
 	regmap_write(map, AFE_CONN6, BIT(6));
@@ -444,6 +701,10 @@ static int mt6763_runtime_suspend(struct device *dev)
 	unsigned int value;
 	int ret;
 
+	/* Do not lose an active modem route during forced system suspend. */
+	if (READ_ONCE(priv->speech))
+		return -EBUSY;
+
 	disable_irq(priv->irq);
 	regmap_clear_bits(map, AFE_IRQ_MCU_EN, AFE_IRQ_MASK);
 	regmap_clear_bits(map, AFE_ADDA_DL_SRC2_CON0, SRC_ON);
@@ -478,6 +739,10 @@ static int mt6763_pcm_new(struct snd_soc_component *component,
 
 static const struct snd_soc_component_driver mt6763_component = {
 	.name = AFE_PCM_NAME,
+	.dapm_widgets = mt6763_afe_widgets,
+	.num_dapm_widgets = ARRAY_SIZE(mt6763_afe_widgets),
+	.controls = mt6763_controls,
+	.num_controls = ARRAY_SIZE(mt6763_controls),
 	.pcm_new = mt6763_pcm_new,
 	.pointer = mtk_afe_pcm_pointer,
 };
@@ -493,6 +758,7 @@ static int mt6763_afe_probe(struct platform_device *pdev)
 	if (!priv)
 		return -ENOMEM;
 
+	mutex_init(&priv->path_lock);
 	afe = &priv->base;
 	afe->dev = dev;
 	afe->platform_priv = priv;
