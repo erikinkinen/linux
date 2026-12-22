@@ -13,6 +13,12 @@
 #define MD1_IMSM_GET_VERSION	0x0402
 #define MD1_IMSM_VERSION_CNF	0x8402
 #define MD1_IMSM_VERSION	4
+#define MD1_IMSM_ACT_REQ	0x0201
+#define MD1_IMSM_ACT_CNF	0x8201
+#define MD1_IMSM_ABORT_REQ	0x0205
+#define MD1_IMSM_ABORT_CNF	0x8203
+#define MD1_IMSM_ACT_SIZE	224
+#define MD1_IMSM_ABORT_SIZE	116
 #define MD1_IMC_MTU		3456
 #define MD1_IMC_HEADER		64
 #define MD1_IMC_SIM_READY	0x186a9
@@ -39,6 +45,28 @@ enum md1_imsm_query {
 	IMSM_TIMEOUT,
 };
 
+enum md1_imsm_activation {
+	IMSM_ACT_IDLE,
+	IMSM_ACT_QUEUED,
+	IMSM_ACT_WAIT,
+	IMSM_ACT_REPLY,
+	IMSM_ACT_INVALID,
+	IMSM_ABORT_WAIT,
+	IMSM_ABORT_REPLY,
+	IMSM_ABORT_TIMEOUT,
+};
+
+enum md1_imsm_result {
+	IMSM_NO_RESULT,
+	IMSM_CONTEXT,
+	IMSM_DEFERRED,
+	IMSM_EMPTY,
+	IMSM_REJECT_29,
+	IMSM_REJECT_33,
+	IMSM_REJECT_OTHER,
+	IMSM_UNKNOWN,
+};
+
 /*
  * IMSM is a byte stream. An eight-byte envelope precedes the 16-byte
  * inter-layer message (ILM) header and up to two length-delimited bodies.
@@ -47,7 +75,12 @@ enum md1_imsm_query {
 struct md1_imsm {
 	u8 header[24];
 	u8 reply[12];
+	u8 prefix[8];
+	u8 disposition[4];
+	u8 cause[2];
 	enum md1_imsm_query query;
+	enum md1_imsm_activation activation;
+	enum md1_imsm_result result;
 	unsigned long deadline;
 	unsigned int have;
 	unsigned int skip;
@@ -67,6 +100,10 @@ struct md1_imsm {
 	u32 pdn_info;
 	u32 pdn_change;
 	u32 at_command;
+	u32 confirmations;
+	u32 aborts;
+	u32 indications;
+	u32 pdn_response;
 	u32 apn_lock;
 	u32 version;
 	u32 route;
@@ -110,6 +147,7 @@ static void md1_ims_offline(struct md1_ims *ims)
 	ims->online = false;
 	ims->queued = false;
 	ims->imsm.query = IMSM_IDLE;
+	ims->imsm.activation = IMSM_ACT_IDLE;
 }
 
 /*
@@ -124,6 +162,36 @@ static bool md1_ims_usim_matches(const struct md1_ims *ims)
 	return !ims->invalid && !m->failed && !m->have && !m->isim &&
 	       m->usim == 1 && m->wire[0].usim == 1 && !m->wire[1].usim;
 }
+
+/*
+ * Request a single ordinary IMS context. Userspace must first check the
+ * home network, packet voice support and idle state. There is no choice
+ * of slot, APN, emergency profile or arbitrary message here.
+ */
+static int md1_imsm_activate_set(void *data, u64 value)
+{
+	struct md1_ims *ims = data;
+	struct md1_imsm *m = &ims->imsm;
+
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	if (value != 1)
+		return -EINVAL;
+
+	guard(mutex)(&ims->lock);
+	if (!ims->online)
+		return -ENODEV;
+	if (m->activation != IMSM_ACT_IDLE)
+		return -EALREADY;
+	if (!ims->consumed || m->query != IMSM_COMPATIBLE || m->version != 1 ||
+	    !md1_ims_usim_matches(ims))
+		return -EPROTO;
+	if (m->pdn || m->confirmations || m->aborts || m->pdn_change || m->pdn_info)
+		return -EBUSY;
+	WRITE_ONCE(m->activation, IMSM_ACT_QUEUED);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(md1_imsm_activate_fops, NULL, md1_imsm_activate_set, "%llu\n");
 
 static int md1_imsm_version_set(void *data, u64 value)
 {
@@ -198,6 +266,69 @@ static bool md1_imsm_version_reply(const struct md1_imsm *m)
 	       !get_unaligned_le16(m->header + 6);
 }
 
+static bool md1_imsm_confirmation(const struct md1_imsm *m)
+{
+	u16 id = get_unaligned_le16(m->header + 14);
+	u16 len = get_unaligned_le16(m->header + 4);
+
+	if (m->header[2] || get_unaligned_le16(m->header + 6))
+		return false;
+	if (id == MD1_IMSM_ACT_CNF && m->activation == IMSM_ACT_WAIT)
+		return len == 0x18d0;
+	if (id == MD1_IMSM_ABORT_CNF && m->activation == IMSM_ABORT_WAIT)
+		return len == 128;
+	return false;
+}
+
+/* The Gen93 AP counts a returned context on 0 and 2. Cases 3 and
+ * 4 hold the response for an additional event. Only the failure
+ * variant has a rejection code in the alternate layout.
+ */
+static enum md1_imsm_result md1_imsm_result(const struct md1_imsm *m)
+{
+	switch (get_unaligned_le32(m->disposition)) {
+	case 0:
+	case 2:
+		return IMSM_CONTEXT;
+	case 1:
+	case 0x7fffffff:
+		return IMSM_EMPTY;
+	case 3:
+	case 4:
+		return IMSM_DEFERRED;
+	case U32_MAX:
+		switch (get_unaligned_le16(m->cause)) {
+		case 129:
+			return IMSM_REJECT_29;
+		case 133:
+			return IMSM_REJECT_33;
+		default:
+			return IMSM_REJECT_OTHER;
+		}
+	default:
+		return IMSM_UNKNOWN;
+	}
+}
+
+static void md1_imsm_confirm(struct md1_imsm *m, bool abort)
+{
+	if (m->activation != (abort ? IMSM_ABORT_WAIT : IMSM_ACT_WAIT))
+		return;
+	if (!md1_imsm_confirmation(m) || time_after_eq(jiffies, m->deadline) ||
+	    get_unaligned_le16(m->prefix + 2) != get_unaligned_le16(m->header + 4) ||
+	    get_unaligned_le32(m->prefix + 4) != (abort ? 28 : 27))
+		m->activation = IMSM_ACT_INVALID;
+	else if (abort)
+		m->activation = IMSM_ABORT_REPLY;
+	else {
+		m->result = md1_imsm_result(m);
+		m->activation = IMSM_ACT_REPLY;
+	}
+	memset(m->disposition, 0, sizeof(m->disposition));
+	memset(m->cause, 0, sizeof(m->cause));
+	memset(m->prefix, 0, sizeof(m->prefix));
+}
+
 static void md1_imsm_count(struct md1_imsm *m)
 {
 	u8 index = m->header[2];
@@ -219,8 +350,20 @@ static void md1_imsm_count(struct md1_imsm *m)
 		m->wire[index].isim++;
 		m->isim++;
 		break;
+	case MD1_IMSM_ACT_CNF:
+		m->confirmations++;
+		md1_imsm_confirm(m, false);
+		break;
+	case MD1_IMSM_ABORT_CNF:
+		m->aborts++;
+		md1_imsm_confirm(m, true);
+		break;
 	case 0x8301:
 		m->pdn++;
+		break;
+	case 0x8302:
+	case 0x8305:
+		m->indications++;
 		break;
 	case 0x8303:
 		m->pdn_change++;
@@ -249,6 +392,9 @@ static void md1_imsm_count(struct md1_imsm *m)
 	case 0x8601:
 		m->at_command++;
 		break;
+	case 0x8603:
+		m->pdn_response++;
+		break;
 	case 0x8801:
 		m->route++;
 		break;
@@ -258,7 +404,18 @@ static void md1_imsm_count(struct md1_imsm *m)
 	}
 }
 
-/* Skip all but the requested version. Never resync inside SIM data. */
+/* Copy just the overlap with a fixed-width field in a fragmented reply. */
+static void md1_imsm_field(u8 *field, unsigned int size, unsigned int pos,
+			   const u8 *data, unsigned int off, unsigned int n)
+{
+	unsigned int start = max(off, pos);
+	unsigned int end = min(off + n, pos + size);
+
+	if (start < end)
+		memcpy(field + (start - pos), data + (start - off), end - start);
+}
+
+/* Skip user data and addresses. Never resync inside SIM data. */
 static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int len)
 {
 	if (m->failed)
@@ -280,9 +437,21 @@ static void md1_imsm_receive(struct md1_imsm *m, const u8 *data, unsigned int le
 			m->skip = get_unaligned_le16(m->header + 4) +
 				  get_unaligned_le16(m->header + 6);
 		} else {
+			unsigned int off;
+
 			n = min(len, m->skip);
 			if (md1_imsm_version_reply(m))
 				memcpy(m->reply + sizeof(m->reply) - m->skip, data, n);
+			if (md1_imsm_confirmation(m)) {
+				off = get_unaligned_le16(m->header + 4) - m->skip;
+				md1_imsm_field(m->prefix, sizeof(m->prefix), 0, data, off, n);
+				if (m->activation == IMSM_ACT_WAIT) {
+					md1_imsm_field(m->disposition, sizeof(m->disposition),
+						       0x31c, data, off, n);
+					md1_imsm_field(m->cause, sizeof(m->cause), 0xd9c,
+						       data, off, n);
+				}
+			}
 			m->skip -= n;
 		}
 		if (!m->skip) {
@@ -333,6 +502,26 @@ invalid:
 
 static int md1_ims_show(struct seq_file *s, void *unused)
 {
+	static const char * const results[] = {
+		[IMSM_NO_RESULT] = "none",
+		[IMSM_CONTEXT] = "context",
+		[IMSM_DEFERRED] = "deferred",
+		[IMSM_EMPTY] = "empty",
+		[IMSM_REJECT_29] = "reject29",
+		[IMSM_REJECT_33] = "reject33",
+		[IMSM_REJECT_OTHER] = "reject",
+		[IMSM_UNKNOWN] = "unknown",
+	};
+	static const char * const activation[] = {
+		[IMSM_ACT_IDLE] = "idle",
+		[IMSM_ACT_QUEUED] = "queued",
+		[IMSM_ACT_WAIT] = "pending",
+		[IMSM_ACT_REPLY] = "reply",
+		[IMSM_ACT_INVALID] = "invalid",
+		[IMSM_ABORT_WAIT] = "aborting",
+		[IMSM_ABORT_REPLY] = "aborted",
+		[IMSM_ABORT_TIMEOUT] = "timeout",
+	};
 	static const char * const states[] = {
 		[IMSM_IDLE] = "idle",
 		[IMSM_QUEUED] = "queued",
@@ -361,6 +550,10 @@ static int md1_ims_show(struct seq_file *s, void *unused)
 		   m->pdn, m->apn_lock, m->version, m->route, m->other);
 	seq_printf(s, "pdn_info=%u pdn_change=%u at_command=%u protocol=%s\n",
 		   m->pdn_info, m->pdn_change, m->at_command, states[m->query]);
+	seq_printf(s, "activation=%s confirmations=%u aborts=%u indications=%u pdn_response=%u\n",
+		   activation[m->activation], m->confirmations, m->aborts,
+		   m->indications, m->pdn_response);
+	seq_printf(s, "activation_result=%s\n", results[m->result]);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(md1_ims);

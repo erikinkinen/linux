@@ -1916,6 +1916,8 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	debugfs_create_file("ims_usim_ready", 0200, md->debugfs, &md->ims, &md1_ims_ready_fops);
 	debugfs_create_file("ims_get_version", 0200, md->debugfs, &md->ims,
 			    &md1_imsm_version_fops);
+	debugfs_create_file("ims_activate", 0200, md->debugfs, &md->ims,
+			    &md1_imsm_activate_fops);
 	debugfs_create_file("speech", 0400, md->debugfs, &md->speech, &md1_speech_fops);
 	debugfs_create_file("speech_config", 0200, md->debugfs, &md->speech,
 			    &md1_speech_config_fops);

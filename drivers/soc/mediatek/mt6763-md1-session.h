@@ -360,11 +360,115 @@ static int md1_attention_reply(struct mt6763_md1 *md, int bytes)
 	return 0;
 }
 
+static int md1_imsm_publish(struct mt6763_md1 *md, struct ccci_ring *ring, u16 request)
+{
+	__le32 frame[4 + (MD1_IMSM_ACT_SIZE - 4) / 4] = {};
+	u16 *seq = &md->session->tx_seq[MD1_IMSM_TX];
+	u32 size, dest;
+	int ret;
+
+	switch (request) {
+	case MD1_IMSM_GET_VERSION:
+		size = 4;
+		dest = 0;
+		break;
+	case MD1_IMSM_ACT_REQ:
+		size = MD1_IMSM_ACT_SIZE;
+		dest = 2;
+		break;
+	case MD1_IMSM_ABORT_REQ:
+		size = MD1_IMSM_ABORT_SIZE;
+		dest = 2;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	/* Gen93 sends the envelope and ILM in separate CCCI frames.
+	 * The four-byte local header counts towards the local length
+	 * but is omitted on TX. Leave both process pointers zero.
+	 */
+	frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + 8);
+	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
+	frame[4] = cpu_to_le32(0x10002454);
+	frame[5] = cpu_to_le32(size);
+	ret = md1_session_publish(md, ring, 1, frame, CCCI_HEADER_SIZE + 8);
+	if (ret)
+		return ret;
+	frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + 16);
+	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
+	frame[4] = cpu_to_le32(dest << 16);
+	frame[5] = cpu_to_le32((u32)request << 16);
+	ret = md1_session_publish(md, ring, 1, frame, CCCI_HEADER_SIZE + 16);
+	if (ret || size == 4)
+		return ret;
+
+	/* Normal slot 1 IMS. The local offsets include the omitted header.
+	 * Use the initial access and P-CSCF selection defaults. Keep the
+	 * emergency indication and all optional parameters clear.
+	 */
+	frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + size - 4);
+	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
+	frame[5] = 0;
+	if (request == MD1_IMSM_ACT_REQ) {
+		frame[4] = cpu_to_le32(27);
+		memcpy((u8 *)(frame + 4) + 112 - 4, "ims", 3);
+		*((u8 *)(frame + 4) + 216 - 4) = 1;
+	} else {
+		frame[4] = cpu_to_le32(28);
+		*((u8 *)(frame + 4) + 112 - 4) = 1;
+	}
+	return md1_session_publish(md, ring, 1, frame, CCCI_HEADER_SIZE + size - 4);
+}
+
+static int md1_imsm_bearer(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_imsm *m = &md->ims.imsm;
+	u16 request;
+	int ret;
+
+	switch (READ_ONCE(m->activation)) {
+	case IMSM_ACT_QUEUED:
+		if (!md1_ims_usim_matches(&md->ims) || m->confirmations || m->aborts ||
+		    m->pdn || m->pdn_change || m->pdn_info || m->version != 1) {
+			guard(mutex)(&md->ims.lock);
+			m->activation = IMSM_ACT_INVALID;
+			return 0;
+		}
+		request = MD1_IMSM_ACT_REQ;
+		break;
+	case IMSM_ACT_WAIT:
+		if (time_before(jiffies, m->deadline))
+			return 0;
+		request = MD1_IMSM_ABORT_REQ;
+		break;
+	case IMSM_ABORT_WAIT:
+		if (time_after_eq(jiffies, m->deadline)) {
+			guard(mutex)(&md->ims.lock);
+			m->activation = IMSM_ABORT_TIMEOUT;
+		}
+		return 0;
+	default:
+		return 0;
+	}
+
+	ret = md1_imsm_publish(md, ring, request);
+	if (ret)
+		return ret;
+	guard(mutex)(&md->ims.lock);
+	if (request == MD1_IMSM_ACT_REQ) {
+		m->deadline = jiffies + 20 * HZ;
+		m->activation = IMSM_ACT_WAIT;
+	} else {
+		m->deadline = jiffies + 5 * HZ;
+		m->activation = IMSM_ABORT_WAIT;
+	}
+	return 0;
+}
+
 static int md1_imsm_send(struct mt6763_md1 *md, struct ccci_ring *ring)
 {
 	struct md1_imsm *m = &md->ims.imsm;
-	u16 *seq = &md->session->tx_seq[MD1_IMSM_TX];
-	__le32 frame[8] = {};
 	int ret;
 
 	switch (READ_ONCE(m->query)) {
@@ -376,6 +480,8 @@ static int md1_imsm_send(struct mt6763_md1 *md, struct ccci_ring *ring)
 		return 0;
 	case IMSM_QUEUED:
 		break;
+	case IMSM_COMPATIBLE:
+		return md1_imsm_bearer(md, ring);
 	default:
 		return 0;
 	}
@@ -384,23 +490,7 @@ static int md1_imsm_send(struct mt6763_md1 *md, struct ccci_ring *ring)
 		m->query = IMSM_BAD_REPLY;
 		return 0;
 	}
-
-	/* Gen93 sends the envelope and ILM in separate CCCI frames.
-	 * The four-byte local header counts towards the local length
-	 * but is omitted on TX. Leave both process pointers zero.
-	 */
-	frame[1] = cpu_to_le32(CCCI_HEADER_SIZE + 8);
-	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
-	frame[4] = cpu_to_le32(0x10002454);
-	frame[5] = cpu_to_le32(4);
-	ret = md1_session_publish(md, ring, 1, frame, CCCI_HEADER_SIZE + 8);
-	if (ret)
-		return ret;
-	frame[1] = cpu_to_le32(sizeof(frame));
-	frame[2] = cpu_to_le32(BIT(31) | (*seq << 16) | MD1_IMSM_TX);
-	frame[4] = 0;
-	frame[5] = cpu_to_le32(MD1_IMSM_GET_VERSION << 16);
-	ret = md1_session_publish(md, ring, 1, frame, sizeof(frame));
+	ret = md1_imsm_publish(md, ring, MD1_IMSM_GET_VERSION);
 	if (ret)
 		return ret;
 	guard(mutex)(&md->ims.lock);
