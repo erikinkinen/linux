@@ -294,13 +294,13 @@ static bool md1_unclaimed_port(u32 q, u32 channel)
 	case 1:
 		return channel == 6 || channel == 34 || channel == 38 ||
 		       channel == 60 || channel == 94 || channel == 167 ||
-		       channel == 169 || channel == 171 || channel == 173 || channel == 175;
+		       channel == MD1_IMSM_RX || channel == 171 || channel == 173 || channel == 175;
 	case 2:
 		return channel == 42; /* diagnostic log */
 	case 3:
 		return channel == 165;
 	case 6:
-		return channel == 53 || channel == 55 || channel == 57 ||
+		return channel == 53 || channel == MD1_IMC_RX || channel == MD1_IMSA_RX ||
 		       channel == 59 || channel == 102;
 	default:
 		return false;
@@ -357,6 +357,29 @@ static int md1_attention_reply(struct mt6763_md1 *md, int bytes)
 		}
 	}
 	md->unclaimed++;
+	return 0;
+}
+
+static int md1_ims_send(struct mt6763_md1 *md, struct ccci_ring *ring)
+{
+	struct md1_session *s = md->session;
+	struct md1_ims *ims = &md->ims;
+	int ret;
+
+	static_assert(sizeof(s->frame) >= CCCI_HEADER_SIZE + MD1_IMC_MTU);
+	if (!READ_ONCE(ims->queued))
+		return 0;
+
+	/* Only the session thread can publish or take the service offline.
+	 * Leave queued set through publication to reject duplicate writes.
+	 */
+	md1_imc_usim_frame(s->frame, s->tx_seq[MD1_IMC_TX]);
+	ret = md1_session_publish(md, ring, 6, s->frame, CCCI_HEADER_SIZE + MD1_IMC_MTU);
+	if (ret)
+		return ret;
+	guard(mutex)(&ims->lock);
+	ims->queued = false;
+	ims->sent = true;
 	return 0;
 }
 
@@ -711,6 +734,10 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 		if (le32_to_cpu(buf[0]) == U32_MAX ? bytes != CCCI_HEADER_SIZE :
 		    le32_to_cpu(buf[1]) != bytes)
 			return -EPROTO;
+		if (md->wwan && (rx == MD1_IMC_RX || rx == MD1_IMSM_RX || rx == MD1_IMSA_RX)) {
+			md1_ims_receive(&md->ims, rx, buf, bytes);
+			return 0;
+		}
 		md->unclaimed++;
 		return 0;
 	}
@@ -764,8 +791,10 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 			if (ret != 8 || hold_ms)
 				return -EPROTO;
 			ret = md1_wwan_attach(md);
-			if (!ret)
+			if (!ret) {
+				md1_ims_online(&md->ims);
 				md1_speech_online(&md->speech);
+			}
 			return ret;
 		}
 		if (ret != 8 || hold_ms < 1000 || hold_ms > 60000)
@@ -834,6 +863,9 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings,
 			if (ret)
 				return ret;
 			ret = md1_command_send(md, &rings[5]);
+			if (ret)
+				return ret;
+			ret = md1_ims_send(md, &rings[6]);
 			if (ret)
 				return ret;
 			if (!work)

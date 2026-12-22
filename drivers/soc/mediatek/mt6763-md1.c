@@ -38,6 +38,7 @@
 #include "mt6763-ccci-cldma.h"
 #include "mt6763-ccci-ring.h"
 #include "mt6763-ccci-hs.h"
+#include "mt6763-md1-ims.h"
 #include "mt6763-md1-speech.h"
 #include "mt6763-md1-dma.h"
 #include "mt6763-md1-pll.h"
@@ -81,6 +82,7 @@ enum md1_state {
 struct mt6763_md1 {
 	struct md1_session *session;
 	struct md1_wwan *wwan;
+	struct md1_ims ims;
 	struct md1_speech speech;
 	struct rfkill *rfkill;
 	struct notifier_block pm;
@@ -1112,6 +1114,7 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 		if (!ret && request != MD1_FIRST_BOOT)
 			ret = md1_runtime_probe(md);
 		if (md->wwan) {
+			md1_ims_offline(&md->ims);
 			md1_speech_offline(&md->speech);
 			md1_wwan_detach(md->wwan);
 		}
@@ -1823,6 +1826,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	md->dev = dev;
 	mutex_init(&md->lock);
+	mutex_init(&md->ims.lock);
 	mutex_init(&md->speech.lock);
 	mutex_init(&md->speech.writer);
 	init_completion(&md->speech.done);
@@ -1908,6 +1912,8 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
 	debugfs_create_file("radio", 0200, md->debugfs, md, &md1_radio_fops);
+	debugfs_create_file("ims", 0400, md->debugfs, &md->ims, &md1_ims_fops);
+	debugfs_create_file("ims_usim_ready", 0200, md->debugfs, &md->ims, &md1_ims_ready_fops);
 	debugfs_create_file("speech", 0400, md->debugfs, &md->speech, &md1_speech_fops);
 	debugfs_create_file("speech_config", 0200, md->debugfs, &md->speech,
 			    &md1_speech_config_fops);
