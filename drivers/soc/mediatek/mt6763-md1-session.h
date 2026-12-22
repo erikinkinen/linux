@@ -130,11 +130,6 @@ static int md1_get_response(struct mt6763_md1 *md)
 	}
 }
 
-/*
- * The MT6293 assigns a fresh CCMNI number on each activation. The single
- * Linux interface follows only normal data mappings while it is down.
- * A running interface must never be rebound to another PDN.
- */
 static int md1_map_uplink(struct mt6763_md1 *md, struct ccci_ring *ring, int bytes)
 {
 	struct md1_session *s = md->session;
@@ -150,15 +145,8 @@ static int md1_map_uplink(struct mt6763_md1 *md, struct ccci_ring *ring, int byt
 	md->lhif_interface = le32_to_cpu(buf[7]);
 	md->lhif_queue = le32_to_cpu(buf[8]);
 	md->lhif_requests++;
-	/* Stock LHIF 2 is CLDMA TX0. LHIF 3 is the separate IMS queue. */
-	if (md->lhif_interface < 21 && md->lhif_queue == 2) {
-		rtnl_lock();
-		if (!netif_running(radio->net) || radio->interface == md->lhif_interface) {
-			WRITE_ONCE(radio->interface, md->lhif_interface);
-			status = 0;
-		}
-		rtnl_unlock();
-	}
+	if (!md1_link_map(radio, md->lhif_interface, md->lhif_queue))
+		status = 0;
 
 	buf[1] = cpu_to_le32(40);
 	buf[2] = cpu_to_le32(BIT(31) | (s->tx_seq[33] << 16) | 33);

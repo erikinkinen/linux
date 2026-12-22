@@ -84,8 +84,9 @@ static int md1_live_rx_finish(struct mt6763_md1 *md)
 		if (md->wwan && md->wwan->tx_started) {
 			struct md1_packets *packets = &md->wwan->packets;
 
-			if (md1_tx_done(packets, 0) < 0 || packets->tx[0].count)
-				ret = -EIO;
+			for (unsigned int q = 0; q < CLDMA_TX_RINGS; q++)
+				if (md1_tx_done(packets, q) < 0 || packets->tx[q].count)
+					ret = -EIO;
 			md1_cancel_packets(packets);
 		}
 		if (md1_verify_queues(dma, engine->stats.posted) ||

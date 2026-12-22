@@ -1525,24 +1525,17 @@ static int md1_session_run(void *data, u64 fd, bool radio)
 		goto out;
 	}
 	if (radio) {
-		struct net_device *net;
-
-		net = alloc_netdev(sizeof(struct md1_wwan), "ccmni%d", NET_NAME_ENUM,
-				   md1_net_setup);
-		if (!net) {
+		session->wwan = kvzalloc_obj(*session->wwan);
+		if (!session->wwan) {
 			kfree(session);
 			ret = -ENOMEM;
 			goto out;
 		}
-		session->wwan = netdev_priv(net);
-		session->wwan->net = net;
 		skb_queue_head_init(&session->wwan->commands);
-		skb_queue_head_init(&session->wwan->data);
 	}
 	session->socket = sock;
 	ret = md1_run_request(data, MD1_BOARD_RPC, 0, 0, session);
-	if (session->wwan)
-		free_netdev(session->wwan->net);
+	kvfree(session->wwan);
 	kfree_sensitive(session);
 out:
 	sockfd_put(sock);
