@@ -21,8 +21,17 @@ properties:
   audio-routing:
     description:
       Audio connections between the board and codec. Board endpoints
-      are Headphones, Internal Mic and Headset Mic. Codec endpoints
-      are HPL, HPR, AIN0 and AIN1.
+      are Headphones, Earpiece, Speaker, Internal Mic and Headset Mic.
+      Codec endpoints are HPL, HPR, EAR, LOL, AIN0 and AIN1.
+
+  aux-devs:
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+    description: External loudspeaker amplifier.
+
+  hp-det-gpios:
+    maxItems: 1
+    description: Mechanical headphone plug detection switch.
 
   mediatek,platform:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -48,6 +57,7 @@ examples:
         mediatek,audio-codec = <&mt6356_codec>;
         audio-routing = "Headphones", "HPL",
                         "Headphones", "HPR",
+                        "Earpiece", "EAR",
                         "AIN0", "Internal Mic",
                         "AIN1", "Headset Mic";
     };
