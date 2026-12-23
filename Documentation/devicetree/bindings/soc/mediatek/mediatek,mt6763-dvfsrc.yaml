@@ -50,6 +50,19 @@ properties:
   nvmem-cell-names:
     const: dram-quirk
 
+  vcore-supply:
+    description: Core rail monitored while the system firmware changes level.
+
+  regulator:
+    $ref: /schemas/regulator/regulator.yaml#
+    unevaluatedProperties: false
+    description:
+      Minimum VCORE request for devices sharing the memory controller's
+      supply. The controller combines this request with memory demand.
+
+dependencies:
+  regulator: [ vcore-supply ]
+
 required:
   - compatible
   - reg
