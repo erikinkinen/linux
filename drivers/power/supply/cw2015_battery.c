@@ -95,6 +95,7 @@ static int cw_read_word(struct cw_battery *cw_bat, u8 reg, u16 *val)
 
 static int cw_update_profile(struct cw_battery *cw_bat)
 {
+	u8 profile[CW2015_SIZE_BATINFO];
 	int ret;
 	unsigned int reg_val;
 	u8 reset_val;
@@ -111,18 +112,28 @@ static int cw_update_profile(struct cw_battery *cw_bat)
 		return -EINVAL;
 	}
 
-	/* write new battery info */
+	/* Invalidate the old profile before overwriting any of its bytes. */
+	ret = regmap_clear_bits(cw_bat->regmap, CW2015_REG_CONFIG,
+				CW2015_CONFIG_UPDATE_FLG);
+	if (ret)
+		return ret;
+
 	ret = regmap_raw_write(cw_bat->regmap, CW2015_REG_BATINFO,
 			       cw_bat->bat_profile,
 			       CW2015_SIZE_BATINFO);
 	if (ret)
 		return ret;
 
-	/* set config update flag  */
-	reg_val |= CW2015_CONFIG_UPDATE_FLG;
-	reg_val &= ~CW2015_MASK_ATHD;
-	reg_val |= CW2015_ATHD(cw_bat->alert_level);
-	ret = regmap_write(cw_bat->regmap, CW2015_REG_CONFIG, reg_val);
+	ret = regmap_raw_read(cw_bat->regmap, CW2015_REG_BATINFO,
+			      profile, sizeof(profile));
+	if (ret)
+		return ret;
+	if (memcmp(profile, cw_bat->bat_profile, sizeof(profile)))
+		return -EIO;
+
+	/* Only mark a verified profile valid. Preserve the other CONFIG bits. */
+	ret = regmap_set_bits(cw_bat->regmap, CW2015_REG_CONFIG,
+			      CW2015_CONFIG_UPDATE_FLG);
 	if (ret)
 		return ret;
 
@@ -173,7 +184,7 @@ static int cw_init(struct cw_battery *cw_bat)
 	if ((reg_val & CW2015_MASK_ATHD) != CW2015_ATHD(cw_bat->alert_level)) {
 		dev_dbg(cw_bat->dev, "Setting new alert level\n");
 		reg_val &= ~CW2015_MASK_ATHD;
-		reg_val |= ~CW2015_ATHD(cw_bat->alert_level);
+		reg_val |= CW2015_ATHD(cw_bat->alert_level);
 		ret = regmap_write(cw_bat->regmap, CW2015_REG_CONFIG, reg_val);
 		if (ret)
 			return ret;
