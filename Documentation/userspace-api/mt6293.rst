@@ -50,3 +50,50 @@ the ioctl returns. RF blocking and suspend drain a ready session. Treat
 a transport error, an interrupted startup or a rejected policy as a
 failed attempt and inspect the controller before retrying. An unbound
 controller returns ENODEV on existing descriptors.
+
+Radio control
+=============
+
+Use the WWAN rfkill switch named ``mt6763-md1``. Its numeric index may
+change across boots. While blocked, both the readiness check and a
+valid session request return ERFKILL before preparing the modem.
+Only one process can own the controller. A concurrent check during a
+session returns EBUSY.
+
+After HS2, use the WWAN AT port for modem commands and the CCMNI
+network interfaces for packet data. A missing SIM can be reported
+through this port after a successful firmware start. The port and the
+network interfaces belong to that session. After a clean shutdown
+and unblock or resume, check the controller again, start a new
+session and rediscover its ports.
+
+Circuit-switched speech
+=======================
+
+The MT6763 sound card exposes three ALSA mixer controls for the
+hostless PCM2 path. Select the codec input and output with the
+corresponding UCM device. The modem driver supplies the speech rate
+and calibration for the selected route. No host PCM stream is needed.
+
+``MD1 Speech Route``
+    Select Off, Earpiece, Headset or Speaker. Set Off before changing
+    routes. A direct change between active routes returns EBUSY.
+    A missing modem session returns EHOSTDOWN. An incompatible headset
+    state returns ENODEV. A new route starts with the uplink muted.
+
+``MD1 Voice Capture Switch``
+    Enable the microphone only for an active call on a configured route.
+    Enabling capture without a route returns ENOTCONN. Disable capture
+    to mute the uplink.
+
+``MD1 Voice Playback Volume``
+    Select a calibrated level from 0 to 6. The driver mutes both PCM
+    directions while it changes the gain on an active route.
+
+Turn capture off and select Off at hang-up. A change to an incompatible
+jack state or loss of the modem session closes the path. Read back the
+controls before restoring audio. IP calls with host media use ordinary
+playback and capture streams and leave this route off.
+
+The debugfs request, session, radio and speech files are diagnostics.
+Normal radio and speech control does not require debugfs access.
