@@ -833,11 +833,22 @@ struct sg_table *drm_gem_shmem_get_sg_table(struct drm_gem_shmem_object *shmem)
 }
 EXPORT_SYMBOL_GPL(drm_gem_shmem_get_sg_table);
 
-static struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_object *shmem)
+/**
+ * drm_gem_shmem_get_pages_sgt_locked - Get the DMA mapping with the reservation held
+ * @shmem: shmem GEM object
+ *
+ * Like drm_gem_shmem_get_pages_sgt(), but the caller must hold the object's
+ * reservation lock. The cached table and its page reference belong to @shmem.
+ *
+ * Return: The DMA-mapped scatter/gather table or an error pointer.
+ */
+struct sg_table *drm_gem_shmem_get_pages_sgt_locked(struct drm_gem_shmem_object *shmem)
 {
 	struct drm_gem_object *obj = &shmem->base;
 	int ret;
 	struct sg_table *sgt;
+
+	dma_resv_assert_held(obj->resv);
 
 	if (shmem->sgt)
 		return shmem->sgt;
@@ -869,6 +880,7 @@ err_put_pages:
 	drm_gem_shmem_put_pages_locked(shmem);
 	return ERR_PTR(ret);
 }
+EXPORT_SYMBOL_GPL(drm_gem_shmem_get_pages_sgt_locked);
 
 /**
  * drm_gem_shmem_get_pages_sgt - Pin pages, dma map them, and return a

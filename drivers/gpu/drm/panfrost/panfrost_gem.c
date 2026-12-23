@@ -181,6 +181,7 @@ void panfrost_gem_teardown_mappings_locked(struct panfrost_gem_object *bo)
 
 int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 {
+	struct panfrost_device *pfdev = to_panfrost_device(obj->dev);
 	int ret;
 	size_t size = obj->size;
 	u64 align;
@@ -210,24 +211,47 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 		align = size >= SZ_2M ? SZ_2M >> PAGE_SHIFT : 0;
 
 	mapping->mmu = panfrost_mmu_ctx_get(priv->mmu);
+
+	/* Serialize the new mapping with MADVISE and the shrinker. */
+	ret = dma_resv_lock_interruptible(obj->resv, NULL);
+	if (ret)
+		goto err;
+
+	if (bo->base.madv < 0) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+
 	spin_lock(&mapping->mmu->mm_lock);
 	ret = drm_mm_insert_node_generic(&mapping->mmu->mm, &mapping->mmnode,
 					 size >> PAGE_SHIFT, align, color, 0);
 	spin_unlock(&mapping->mmu->mm_lock);
 	if (ret)
-		goto err;
+		goto unlock;
 
 	if (!bo->is_heap) {
 		ret = panfrost_mmu_map(mapping);
 		if (ret)
-			goto err;
+			goto unlock;
+	}
+
+	/*
+	 * A PRIME self-import or GEM_OPEN can share a BO after its sole
+	 * user marked it discardable. The new user needs the backing pages.
+	 */
+	if (bo->base.madv != PANFROST_MADV_WILLNEED) {
+		mutex_lock(&pfdev->shrinker_lock);
+		drm_gem_shmem_madvise_locked(&bo->base, PANFROST_MADV_WILLNEED);
+		list_del_init(&bo->base.madv_list);
+		mutex_unlock(&pfdev->shrinker_lock);
 	}
 
 	mutex_lock(&bo->mappings.lock);
-	WARN_ON(bo->base.madv != PANFROST_MADV_WILLNEED);
 	list_add_tail(&mapping->node, &bo->mappings.list);
 	mutex_unlock(&bo->mappings.lock);
 
+unlock:
+	dma_resv_unlock(obj->resv);
 err:
 	if (ret)
 		panfrost_gem_mapping_put(mapping);
