@@ -64,6 +64,7 @@ struct cw_battery {
 	struct power_supply_battery_info *battery;
 	u8 *bat_profile;
 
+	bool capacity_ext;
 	bool charger_attached;
 	bool battery_changed;
 
@@ -258,6 +259,30 @@ static int cw_power_on_reset(struct cw_battery *cw_bat)
 	return 0;
 }
 
+static bool cw_is_charging(struct cw_battery *cw_bat)
+{
+	union power_supply_propval val;
+	int ret;
+
+	if (cw_bat->status != POWER_SUPPLY_STATUS_CHARGING)
+		return false;
+
+	if (!cw_bat->capacity_ext)
+		return true;
+
+	/*
+	 * An online charger can terminate below the gauge's 100% mark.
+	 * For a paired monitor, require its charger to confirm charging.
+	 * The supplier helper cannot distinguish multiple sources.
+	 */
+	if (cw_bat->rk_bat->num_supplies != 1)
+		return false;
+
+	ret = power_supply_get_property_from_supplier(cw_bat->rk_bat,
+						      POWER_SUPPLY_PROP_STATUS, &val);
+	return !ret && val.intval == POWER_SUPPLY_STATUS_CHARGING;
+}
+
 #define HYSTERESIS(current, previous, up, down) \
 	(((current) < (previous) + (up)) && ((current) > (previous) - (down)))
 
@@ -287,7 +312,7 @@ static int cw_get_soc(struct cw_battery *cw_bat)
 	cw_bat->read_errors = 0;
 
 	/* Reset gauge if stuck while charging */
-	if (cw_bat->status == POWER_SUPPLY_STATUS_CHARGING && soc == cw_bat->soc) {
+	if (soc == cw_bat->soc && cw_is_charging(cw_bat)) {
 		int max_stuck_cycles =
 			CW2015_BAT_CHARGING_STUCK_MS / cw_bat->poll_interval_ms;
 
@@ -380,7 +405,7 @@ static void cw_update_soc(struct cw_battery *cw_bat)
 	if (soc < 0)
 		dev_err(cw_bat->dev, "Failed to get SoC from gauge: %d\n", soc);
 	else if (cw_bat->soc != soc) {
-		cw_bat->soc = soc;
+		WRITE_ONCE(cw_bat->soc, soc);
 		cw_bat->battery_changed = true;
 	}
 }
@@ -647,11 +672,97 @@ static const struct regmap_config cw2015_regmap_config = {
 	.max_register = CW2015_REG_BATINFO + CW2015_SIZE_BATINFO - 1,
 };
 
+static int cw_capacity_get_property(struct power_supply *psy,
+				    const struct power_supply_ext *ext, void *data,
+				    enum power_supply_property psp,
+				    union power_supply_propval *val)
+{
+	struct cw_battery *cw_bat = data;
+
+	if (psp != POWER_SUPPLY_PROP_CAPACITY)
+		return -EINVAL;
+
+	val->intval = READ_ONCE(cw_bat->soc);
+	return 0;
+}
+
+static const enum power_supply_property cw_capacity_properties[] = {
+	POWER_SUPPLY_PROP_CAPACITY,
+};
+
+static const struct power_supply_ext cw_capacity_ext = {
+	.name = "cw2015",
+	.properties = cw_capacity_properties,
+	.num_properties = ARRAY_SIZE(cw_capacity_properties),
+	.get_property = cw_capacity_get_property,
+};
+
+static void cw_unregister_capacity(void *data)
+{
+	struct cw_battery *cw_bat = data;
+
+	power_supply_unregister_extension(cw_bat->rk_bat, &cw_capacity_ext);
+}
+
+static int cw_register_capacity(struct cw_battery *cw_bat)
+{
+	struct device *dev = cw_bat->dev;
+	unsigned int val;
+	int ret;
+
+	/* Wait for the first conversion before exposing a capacity. */
+	ret = regmap_read_poll_timeout(cw_bat->regmap, CW2015_REG_VCELL, val, val,
+				       10 * USEC_PER_MSEC, 10 * USEC_PER_SEC);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(cw_bat->regmap, CW2015_REG_SOC, val, val <= 100,
+				       10 * USEC_PER_MSEC, 10 * USEC_PER_SEC);
+	if (ret)
+		return ret;
+
+	cw_bat->soc = val;
+	cw_bat->capacity_ext = true;
+	ret = power_supply_register_extension(cw_bat->rk_bat, &cw_capacity_ext, dev, cw_bat);
+	if (ret)
+		return ret;
+
+	return devm_add_action_or_reset(dev, cw_unregister_capacity, cw_bat);
+}
+
+static int cw_register_battery(struct cw_battery *cw_bat)
+{
+	struct power_supply_config psy_cfg = { 0 };
+	int ret;
+
+	psy_cfg.drv_data = cw_bat;
+	psy_cfg.fwnode = dev_fwnode(cw_bat->dev);
+
+	cw_bat->rk_bat = devm_power_supply_register(cw_bat->dev,
+						    &cw2015_bat_desc,
+						    &psy_cfg);
+	if (IS_ERR(cw_bat->rk_bat))
+		return PTR_ERR(cw_bat->rk_bat);
+
+	ret = power_supply_get_battery_info(cw_bat->rk_bat, &cw_bat->battery);
+	if (ret) {
+		/* Allocate an empty battery */
+		cw_bat->battery = devm_kzalloc_obj(cw_bat->dev,
+						   *cw_bat->battery);
+		if (!cw_bat->battery)
+			return -ENOMEM;
+		dev_warn(cw_bat->dev,
+			 "No monitored battery, some properties will be missing\n");
+	}
+
+	return 0;
+}
+
 static int cw_bat_probe(struct i2c_client *client)
 {
 	int ret;
 	struct cw_battery *cw_bat;
-	struct power_supply_config psy_cfg = { 0 };
+	struct device *dev = &client->dev;
 
 	cw_bat = devm_kzalloc_obj(&client->dev, *cw_bat);
 	if (!cw_bat)
@@ -674,35 +785,35 @@ static int cw_bat_probe(struct i2c_client *client)
 		return PTR_ERR(cw_bat->regmap);
 	}
 
+	if (device_property_present(dev, "cellwise,charge-monitor")) {
+		struct power_supply *monitor;
+
+		monitor = devm_power_supply_get_by_reference(dev, "cellwise,charge-monitor");
+		if (IS_ERR_OR_NULL(monitor))
+			return dev_err_probe(dev, monitor ? PTR_ERR(monitor) : -EPROBE_DEFER,
+					     "failed to get charge monitor\n");
+		if (monitor->desc->type != POWER_SUPPLY_TYPE_BATTERY)
+			return -EINVAL;
+
+		/* Stop polling and drop the reference before the monitor unbinds. */
+		if (!device_link_add(dev, monitor->dev.parent, DL_FLAG_AUTOREMOVE_CONSUMER))
+			return -EINVAL;
+
+		cw_bat->rk_bat = monitor;
+	}
+
 	ret = cw_init(cw_bat);
 	if (ret) {
 		dev_err(cw_bat->dev, "Init failed: %d\n", ret);
 		return ret;
 	}
 
-	psy_cfg.drv_data = cw_bat;
-	psy_cfg.fwnode = dev_fwnode(cw_bat->dev);
-
-	cw_bat->rk_bat = devm_power_supply_register(&client->dev,
-						    &cw2015_bat_desc,
-						    &psy_cfg);
-	if (IS_ERR(cw_bat->rk_bat)) {
-		/* try again if this happens */
-		dev_err_probe(&client->dev, PTR_ERR(cw_bat->rk_bat),
-			"Failed to register power supply\n");
-		return PTR_ERR(cw_bat->rk_bat);
-	}
-
-	ret = power_supply_get_battery_info(cw_bat->rk_bat, &cw_bat->battery);
-	if (ret) {
-		/* Allocate an empty battery */
-		cw_bat->battery = devm_kzalloc_obj(&client->dev,
-						   *cw_bat->battery);
-		if (!cw_bat->battery)
-			return -ENOMEM;
-		dev_warn(cw_bat->dev,
-			 "No monitored battery, some properties will be missing\n");
-	}
+	if (cw_bat->rk_bat)
+		ret = cw_register_capacity(cw_bat);
+	else
+		ret = cw_register_battery(cw_bat);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to register battery capacity\n");
 
 	cw_bat->battery_workqueue = devm_alloc_ordered_workqueue(&client->dev,
 								 "rk_battery", 0);
