@@ -736,6 +736,7 @@ int regulator_irq_map_event_simple(int irq, struct regulator_irq_data *rid,
 void *rdev_get_drvdata(struct regulator_dev *rdev);
 struct device *rdev_get_dev(struct regulator_dev *rdev);
 struct regmap *rdev_get_regmap(struct regulator_dev *rdev);
+int rdev_get_supply_voltage(struct regulator_dev *rdev);
 int rdev_get_id(struct regulator_dev *rdev);
 
 int regulator_mode_to_status(unsigned int);

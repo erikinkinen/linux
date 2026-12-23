@@ -4945,6 +4945,24 @@ int regulator_get_voltage_rdev(struct regulator_dev *rdev)
 EXPORT_SYMBOL_GPL(regulator_get_voltage_rdev);
 
 /**
+ * rdev_get_supply_voltage - Read the voltage of a locked upstream supply
+ * @rdev: regulator whose input voltage is required
+ *
+ * For use in regulator operations called with the supply chain locked.
+ * The consumer API would try to acquire the regulator locks again.
+ *
+ * Return: The input voltage in microvolts, or a negative error code.
+ */
+int rdev_get_supply_voltage(struct regulator_dev *rdev)
+{
+	if (!rdev->supply)
+		return -ENODEV;
+
+	return regulator_get_voltage_rdev(rdev->supply->rdev);
+}
+EXPORT_SYMBOL_GPL(rdev_get_supply_voltage);
+
+/**
  * regulator_get_voltage - get regulator output voltage
  * @regulator: regulator source
  *
