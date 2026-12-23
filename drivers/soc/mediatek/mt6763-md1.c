@@ -13,10 +13,12 @@
 #include <linux/irq.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/net.h>
 #include <linux/netdevice.h>
 #include <linux/of_platform.h>
+#include <linux/panic.h>
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/pm_qos.h>
@@ -33,6 +35,7 @@
 #include <linux/unaligned.h>
 #include <linux/wwan.h>
 #include <net/sock.h>
+#include <uapi/linux/mt6293.h>
 
 #include "mt6763-ccci.h"
 #include "mt6763-ccci-cldma.h"
@@ -80,6 +83,7 @@ enum md1_state {
 };
 
 struct mt6763_md1 {
+	struct md1_control *ctl;
 	struct md1_session *session;
 	struct md1_wwan *wwan;
 	struct md1_ims ims;
@@ -1375,8 +1379,6 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 
 	if (value < MD1_LOOPBACK || value > MD1_BOARD_RPC)
 		return -EINVAL;
-	if (!capable(CAP_SYS_RAWIO))
-		return -EPERM;
 
 	/* The PM notifier drains a persistent owner before the freezer runs. */
 	if (!radio)
@@ -1476,9 +1478,24 @@ out:
 	return ret;
 }
 
+static int md1_session_run(void *data, u64 fd, bool radio, bool managed);
+
+#include "mt6763-md1-control.h"
+
+static int md1_diagnostic(struct mt6763_md1 *md, u64 value, u32 blocks, u32 cancel)
+{
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	ACQUIRE(mutex_try, owner)(&md->ctl->owner);
+	if (ACQUIRE_ERR(mutex_try, &owner))
+		return -EBUSY;
+
+	return md1_run_request(md, value, blocks, cancel, NULL);
+}
+
 static int md1_request_set(void *data, u64 value)
 {
-	return md1_run_request(data, value, 0, 0, NULL);
+	return md1_diagnostic(data, value, 0, 0);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_request_fops, NULL, md1_request_set, "%llu\n");
 
@@ -1488,7 +1505,7 @@ static int md1_cancel_set(void *data, u64 stage)
 	if (!stage || stage > 3)
 		return -EINVAL;
 
-	return md1_run_request(data, MD1_RAIL, 0, stage, NULL);
+	return md1_diagnostic(data, MD1_RAIL, 0, stage);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_cancel_fops, NULL, md1_cancel_set, "%llu\n");
 
@@ -1498,20 +1515,18 @@ static int md1_disk_boot_set(void *data, u64 blocks)
 	if (!blocks || blocks > MD1_DISK_MAX_BLOCKS)
 		return -EINVAL;
 
-	return md1_run_request(data, MD1_BOARD_RPC, blocks, 0, NULL);
+	return md1_diagnostic(data, MD1_BOARD_RPC, blocks, 0);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_disk_boot_fops, NULL, md1_disk_boot_set, "%llu\n");
 
 /* Hold the connected local endpoint only for this synchronous power cycle. */
-static int md1_session_run(void *data, u64 fd, bool radio)
+static int md1_session_run(void *data, u64 fd, bool radio, bool managed)
 {
 	struct md1_session *session;
 	struct sockaddr_storage peer;
 	struct socket *sock;
 	int ret;
 
-	if (!capable(CAP_SYS_RAWIO))
-		return -EPERM;
 	if (fd > INT_MAX)
 		return -EBADF;
 	sock = sockfd_lookup(fd, &ret);
@@ -1537,7 +1552,9 @@ static int md1_session_run(void *data, u64 fd, bool radio)
 		skb_queue_head_init(&session->wwan->commands);
 	}
 	session->socket = sock;
-	ret = md1_run_request(data, MD1_BOARD_RPC, 0, 0, session);
+	ret = managed ? md1_managed_prepare(data) : 0;
+	if (!ret)
+		ret = md1_run_request(data, MD1_BOARD_RPC, 0, 0, session);
 	kvfree(session->wwan);
 	kfree_sensitive(session);
 out:
@@ -1545,15 +1562,26 @@ out:
 	return ret;
 }
 
+static int md1_debug_session(struct mt6763_md1 *md, u64 fd, bool radio)
+{
+	if (!capable(CAP_SYS_RAWIO))
+		return -EPERM;
+	ACQUIRE(mutex_try, owner)(&md->ctl->owner);
+	if (ACQUIRE_ERR(mutex_try, &owner))
+		return -EBUSY;
+
+	return md1_session_run(md, fd, radio, false);
+}
+
 static int md1_radio_set(void *data, u64 fd)
 {
-	return md1_session_run(data, fd, true);
+	return md1_debug_session(data, fd, true);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_radio_fops, NULL, md1_radio_set, "%llu\n");
 
 static int md1_session_set(void *data, u64 fd)
 {
-	return md1_session_run(data, fd, false);
+	return md1_debug_session(data, fd, false);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_session_fops, NULL, md1_session_set, "%llu\n");
 
@@ -1907,6 +1935,14 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return ret;
 	}
 
+	ret = md1_control_register(md);
+	if (ret) {
+		unregister_pm_notifier(&md->pm);
+		rfkill_unregister(md->rfkill);
+		rfkill_destroy(md->rfkill);
+		return dev_err_probe(dev, ret, "cannot register modem control\n");
+	}
+
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
@@ -1941,6 +1977,7 @@ static void mt6763_md1_remove(struct platform_device *pdev)
 
 	WRITE_ONCE(md->blocked, true);
 	debugfs_remove_recursive(md->debugfs);
+	md1_control_unregister(md);
 	unregister_pm_notifier(&md->pm);
 	rfkill_unregister(md->rfkill);
 	rfkill_destroy(md->rfkill);

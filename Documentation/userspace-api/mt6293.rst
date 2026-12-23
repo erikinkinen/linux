@@ -1,0 +1,52 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+MT6293 early modem control
+==========================
+
+On the original four-GiB Volla Phone with the Android 9 firmware, the
+MT6293 needs host filesystem and board replies before creating an AT
+port. The MT6763 modem driver exposes an experimental control device at
+``/dev/mt6293-md1``. Opening the device does not power the modem. The
+node is mode 0600 and ioctls require CAP_SYS_ADMIN and CAP_NET_ADMIN.
+The commands are defined in ``<linux/mt6293.h>``.
+
+``MT6293_CHECK``
+    No argument. Return zero if the controller is idle and the current
+    firmware handoff and EMI layout are eligible for preparation.
+    This checks neither the on-disk firmware nor the filesystem service.
+    It cannot acknowledge a fault, change protection or release the modem.
+    The kernel repeats the checks during startup.
+
+``MT6293_RUN``
+    Pass a pointer to a signed 32-bit file descriptor for a connected
+    AF_UNIX SOCK_SEQPACKET endpoint. Open the control device for writing.
+    Service the peer concurrently. This ioctl serializes preparation,
+    firmware startup, WWAN operation and teardown. A concurrent operation
+    returns EBUSY. The first run may install the stock AP memory policy,
+    which stays locked until platform reset. There is no unlock ioctl.
+    Check the board, firmware slots, factory storage and live protection
+    state before submitting a request. Keep factory partitions read-only
+    with journal replay disabled. Use private overlays for mutable data.
+
+Each request is one datagram with a nonzero little-endian 32-bit transaction
+number followed by a validated CCCI frame. The four little-endian header
+words contain flags, byte count, channel with sequence, and slot. The
+firmware filesystem uses channel 14 and board queries use channel 32.
+A data frame continues with the 32-bit operation and a counted argument
+vector. Each argument has a 32-bit length and a word-padded body. The
+filesystem can fragment this vector across frames with bit 31 of flags set
+on non-final fragments. Keep partial requests separate by slot.
+
+Reply with the same transaction number and a 32-bit disposition. Use
+1 alone for a buffered fragment. A complete reply contains 0, the
+operation ORed with 0xffff0000 and the result vector. Use 2 in place of
+0 on all but the last datagram of a fragmented reply. Each fragment
+carries at most 3456 vector bytes. The channel-zero HS2 notification
+requires only the transaction number and a zero word. The driver owns
+ring indices, sequences, packet framing and WWAN port lifetime.
+
+Shut down the peer to relinquish the session. WWAN ports disappear before
+the ioctl returns. RF blocking and suspend drain a ready session. Treat
+a transport error, an interrupted startup or a rejected policy as a
+failed attempt and inspect the controller before retrying. An unbound
+controller returns ENODEV on existing descriptors.

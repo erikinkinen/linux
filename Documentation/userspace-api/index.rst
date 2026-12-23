@@ -51,6 +51,7 @@ Devices and I/O
    gpio/index
    iommufd
    media/index
+   mt6293
    dcdbas
    vduse
    isapnp
