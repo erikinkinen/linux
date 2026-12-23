@@ -962,6 +962,7 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 			if (!ret) {
 				md1_ims_online(&md->ims);
 				md1_speech_online(&md->speech);
+				mt6763_speech_attach(&md1_audio_ops, &md->speech);
 			}
 			return ret;
 		}

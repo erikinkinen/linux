@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
+#include <linux/firmware.h>
 #include <linux/if_arp.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
@@ -35,6 +36,7 @@
 #include <linux/unaligned.h>
 #include <linux/wwan.h>
 #include <net/sock.h>
+#include <sound/mt6763-speech.h>
 #include <uapi/linux/mt6293.h>
 
 #include "mt6763-ccci.h"
@@ -166,6 +168,8 @@ struct mt6763_md1 {
 	int result;
 	bool fault;
 };
+
+#include "mt6763-md1-audio.h"
 
 /* Record the ordered transitions of the current serialized request. */
 static void md1_transition(struct mt6763_md1 *md, enum md1_state state)
@@ -1120,6 +1124,7 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 		if (md->wwan) {
 			md1_ims_offline(&md->ims);
 			md1_speech_offline(&md->speech);
+			mt6763_speech_detach(&md->speech);
 			md1_wwan_detach(md->wwan);
 		}
 		if (ret == -ERFKILL && md->session && md->hs_stage == CCCI_HS_DONE) {
