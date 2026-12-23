@@ -89,7 +89,7 @@ struct mt6763_wlan {
 	struct device *dev;
 	const struct mt6763_wlan_power *power;
 	const struct firmware *fw;
-	const struct firmware *nv;
+	u8 nv[1024];
 	int irq;
 	/* Serializes HIF transfers, netdev and cfg80211 operations. */
 	struct mutex lock;
@@ -1069,7 +1069,7 @@ static int enable_sta(struct mt6763_wlan *wl)
 
 	wl->failed = false;
 	wl->outstanding = 0;
-	setup_radio(wl, wl->nv->data);
+	setup_radio(wl, wl->nv);
 	wl->running = true;
 	enable_irq(wl->irq);
 	writel(HIF_INT_ENABLE, wl->regs + WHLPCR);
@@ -1141,6 +1141,36 @@ static const struct net_device_ops net_ops = {
 	.ndo_validate_addr = eth_validate_addr,
 };
 
+static int mt6763_wlan_read_nv(struct mt6763_wlan *wl)
+{
+	const struct firmware *fw;
+	const u8 *nv = wl->nv;
+	int ret;
+
+	ret = mt6763_consys_read_cell(wl->dev->parent, "wifi-calibration",
+				      wl->nv, sizeof(wl->nv));
+	if (ret == -ENOENT) {
+		ret = request_firmware_direct(&fw, MT6763_NV, wl->dev);
+		if (ret)
+			return ret;
+		if (fw->size == sizeof(wl->nv))
+			memcpy(wl->nv, fw->data, sizeof(wl->nv));
+		else
+			ret = -EINVAL;
+		release_firmware(fw);
+	}
+	if (ret)
+		return ret;
+
+	/* Only the versioned 1 KiB layout with TX power data is supported. */
+	if (get_unaligned_le16(nv + 250) != sizeof(wl->nv) ||
+	    nv[196] != 1 || !is_valid_ether_addr(nv + 4) ||
+	    !memchr_inv(nv + 4, nv[4], ETH_ALEN) ||
+	    ((nv[127] & BIT(3)) && !get_unaligned_le32(nv + 80)))
+		return -EINVAL;
+	return 0;
+}
+
 static int mt6763_wlan_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1172,23 +1202,14 @@ static int mt6763_wlan_probe(struct platform_device *pdev)
 		goto free_wiphy;
 	}
 
-	ret = request_firmware_direct(&wl->nv, MT6763_NV, dev);
+	ret = mt6763_wlan_read_nv(wl);
 	if (ret)
 		goto free_wiphy;
-	nv = wl->nv->data;
-	/* Versioned Yggdrasil factory record with TX power data. Older
-	 * eFuse layouts require a conversion that is not supported here.
-	 */
-	if (wl->nv->size != 1024 || get_unaligned_le16(nv + 250) != 1024 ||
-	    nv[196] != 1 || !is_valid_ether_addr(nv + 4) ||
-	    ((nv[127] & BIT(3)) && !get_unaligned_le32(nv + 80))) {
-		ret = -EINVAL;
-		goto free_nv;
-	}
+	nv = wl->nv;
 
 	ret = request_firmware_direct(&wl->fw, MT6763_FW, dev);
 	if (ret)
-		goto free_nv;
+		goto free_wiphy;
 	ret = check_fw(wl->fw);
 	if (ret)
 		goto free_fw;
@@ -1258,8 +1279,6 @@ unreg:
 	wiphy_unregister(w);
 free_fw:
 	release_firmware(wl->fw);
-free_nv:
-	release_firmware(wl->nv);
 free_wiphy:
 	wiphy_free(w);
 	return dev_err_probe(dev, ret, "failed to initialize WLAN station\n");
@@ -1276,7 +1295,6 @@ static void mt6763_wlan_remove(struct platform_device *pdev)
 	wiphy_unregister(w);
 	free_netdev(ndev);
 	release_firmware(wl->fw);
-	release_firmware(wl->nv);
 	wiphy_free(w);
 }
 
