@@ -46,34 +46,7 @@
 
 	battery: battery {
 		compatible = "simple-battery";
-		/* Room-temperature profile from the stock battery table. */
-		factory-internal-resistance-micro-ohms = <134000>;
-		ocv-capacity-celsius = <25>;
-		ocv-capacity-table-0 = <4337000 100>,
-				       <4264800 95>,
-				       <4207600 90>,
-				       <4153300 85>,
-				       <4101400 80>,
-				       <4053600 75>,
-				       <4007300 70>,
-				       <3966800 65>,
-				       <3922300 60>,
-				       <3870700 55>,
-				       <3841600 49>,
-				       <3819500 44>,
-				       <3800900 39>,
-				       <3782700 34>,
-				       <3764200 29>,
-				       <3736500 24>,
-				       <3689600 19>,
-				       <3682500 14>,
-				       <3554500 9>,
-				       <3488700 6>,
-				       <3454300 4>,
-				       <3416900 3>,
-				       <3336300 2>,
-				       <3238600 1>,
-				       <3020000 0>;
+		charge-full-design-microamp-hours = <4600000>;
 	};
 
 	firmware {
@@ -354,6 +327,19 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c0_pins>;
 
+	fuel-gauge@62 {
+		compatible = "cellwise,cw2015";
+		reg = <0x62>;
+		cellwise,charge-monitor = <&mt6356_fg>;
+		/* BRZH301 K6305Q 4600 mAh LT, 2019-05-21 */
+		cellwise,battery-profile = [
+			18 0a 82 6d 6b 68 67 64 5b 6a 52 56 5b 5e 4a 3d
+			33 2b 23 1e 22 2d 42 4a 2d 45 0b 85 1c 38 42 51
+			67 6c 70 74 3c 1a 66 51 0b 1f 2f 5b 80 95 9d 0d
+			23 72 98 a4 80 77 92 cb 2f 00 64 a5 b5 0e 08 81
+		];
+	};
+
 	touchscreen@48 {
 		compatible = "himax,hx83112a";
 		panel = <&panel>;
@@ -466,7 +452,7 @@
 			status = "okay";
 		};
 
-		charger {
+		mt6370_charger: charger {
 			compatible = "mediatek,mt6370-charger";
 			interrupts = <68>, <48>, <6>;
 			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
@@ -848,9 +834,10 @@
 			#sound-dai-cells = <0>;
 		};
 
-		fuel-gauge {
+		mt6356_fg: fuel-gauge {
 			compatible = "mediatek,mt6356-fg";
 			monitored-battery = <&battery>;
+			power-supplies = <&mt6370_charger>;
 			io-channels = <&mt6356_auxadc MT6356_AUXADC_BATADC>,
 				      <&mt6356_auxadc MT6356_AUXADC_BAT_TEMP>,
 				      <&mt6356_auxadc MT6356_AUXADC_VBIF>;
