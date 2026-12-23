@@ -19,6 +19,7 @@ properties:
           - mobileye,eyeq5-bootloader-config
           - raspberrypi,bootloader-config
           - raspberrypi,bootloader-public-key
+          - volla,yggdrasil-radio-calibration
       - const: nvmem-rmem
 
   reg:
