@@ -112,6 +112,29 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 
+		/* Enabled only after the bootloader has populated the cells. */
+		nvmem@51ff0000 {
+			compatible = "volla,yggdrasil-radio-calibration", "nvmem-rmem";
+			reg = <0 0x51ff0000 0 0x10000>;
+			no-map;
+			read-only;
+			status = "disabled";
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				wifi_cal: calibration@0 {
+					reg = <0 0x400>;
+				};
+
+				bt_addr: bd-address@400 {
+					reg = <0x400 6>;
+				};
+			};
+		};
+
 		ramoops@54410000 {
 			compatible = "ramoops";
 			reg = <0x00 0x54410000 0x00 0xd0000>;
@@ -203,6 +226,8 @@
 };
 
 &consys {
+	nvmem-cells = <&wifi_cal>, <&bt_addr>;
+	nvmem-cell-names = "wifi-calibration", "bd-address";
 	vcn18-supply = <&mt6356_vcn18>;
 	vcn28-supply = <&mt6356_vcn28>;
 	vcn33-bt-supply = <&mt6356_vcn33_bt>;
