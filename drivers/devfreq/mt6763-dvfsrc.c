@@ -7,11 +7,13 @@
 #include <linux/devfreq.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_opp.h>
+#include <linux/regulator/driver.h>
 #include <linux/soc/mediatek/mt6763-dvfsrc.h>
 #include <linux/soc/mediatek/mt6763-sspm.h>
 
@@ -58,6 +60,9 @@ struct mt6763_mem {
 	struct devfreq_dev_profile profile;
 	struct devfreq_passive_data passive;
 	unsigned long rates[NUM_RATES];
+	struct mutex lock; /* Serializes both votes and the hardware transition. */
+	unsigned int dram_index;
+	unsigned int vcore_sel;
 };
 
 /*
@@ -184,25 +189,13 @@ static void mt6763_request(void __iomem *reg, unsigned int level)
 	writel((val & ~SW_REQUEST) | FIELD_PREP(SW_REQUEST, level), reg);
 }
 
-static int mt6763_target(struct device *dev, unsigned long *freq, u32 flags)
+static int mt6763_request_level(struct mt6763_mem *mem, unsigned int i)
 {
-	struct mt6763_mem *mem = dev_get_drvdata(dev);
 	void __iomem *base = mem->base;
-	struct dev_pm_opp *opp;
-	unsigned int i;
 	int ret, min_level;
 	u32 val;
 
-	opp = devfreq_recommended_opp(dev, freq, flags);
-	if (IS_ERR(opp))
-		return PTR_ERR(opp);
-	dev_pm_opp_put(opp);
-
-	for (i = 0; i < NUM_RATES; i++)
-		if (*freq == mem->rates[i])
-			break;
-	if (i == NUM_RATES)
-		return -EINVAL;
+	lockdep_assert_held(&mem->lock);
 
 	ret = readl_poll_timeout(base + DVFSRC_LEVEL, val, !(val & LEVEL_BUSY),
 				 5, DVFS_TIMEOUT_US);
@@ -217,6 +210,95 @@ static int mt6763_target(struct device *dev, unsigned long *freq, u32 flags)
 	return readl_poll_timeout(base + DVFSRC_LEVEL, val,
 				  !(val & LEVEL_BUSY) && mt6763_ap_level(val) >= min_level,
 				  5, DVFS_TIMEOUT_US);
+}
+
+/*
+ * OPP0 requires both software requests. Keep the two clients' votes
+ * separate so a CPU frequency change cannot withdraw a voltage floor.
+ * The regulator can be called from a PM QoS notifier, so it must not
+ * issue a nested PM QoS request.
+ */
+static int mt6763_set_votes(struct mt6763_mem *mem, unsigned int dram,
+			    unsigned int sel, struct regulator_dev *rdev)
+{
+	unsigned int level = sel ? HIGH_RATE : dram;
+	int ret, uv;
+
+	lockdep_assert_held(&mem->lock);
+	ret = mt6763_request_level(mem, level);
+	if (!ret && sel && rdev) {
+		uv = rdev_get_supply_voltage(rdev);
+		if (uv != mt6763_voltages[sel])
+			ret = uv < 0 ? uv : -EIO;
+	}
+	if (ret) {
+		if (mt6763_request_level(mem, mem->vcore_sel ? HIGH_RATE : mem->dram_index))
+			dev_err_ratelimited(mem->sspm, "Failed to restore DVFSRC requests\n");
+		return ret;
+	}
+
+	if (rdev)
+		mem->vcore_sel = sel;
+	else
+		mem->dram_index = dram;
+	return 0;
+}
+
+static int mt6763_set_voltage_sel(struct regulator_dev *rdev, unsigned int sel)
+{
+	struct mt6763_mem *mem = rdev_get_drvdata(rdev);
+
+	if (!rdev->supply)
+		return -ENODEV;
+	if (sel >= ARRAY_SIZE(mt6763_voltages))
+		return -EINVAL;
+
+	guard(mutex)(&mem->lock);
+	return mt6763_set_votes(mem, mem->dram_index, sel, rdev);
+}
+
+static int mt6763_get_voltage_sel(struct regulator_dev *rdev)
+{
+	struct mt6763_mem *mem = rdev_get_drvdata(rdev);
+
+	/* Report this vote, even if a different client already holds OPP0. */
+	return mem->vcore_sel;
+}
+
+static const struct regulator_ops mt6763_vcore_ops = {
+	.list_voltage = regulator_list_voltage_table,
+	.get_voltage_sel = mt6763_get_voltage_sel,
+	.set_voltage_sel = mt6763_set_voltage_sel,
+};
+
+static const struct regulator_desc mt6763_vcore_desc = {
+	.name = "dvfsrc-vcore",
+	.of_match = "regulator",
+	.supply_name = "vcore",
+	.ops = &mt6763_vcore_ops,
+	.type = REGULATOR_VOLTAGE,
+	.owner = THIS_MODULE,
+	.volt_table = mt6763_voltages,
+	.n_voltages = ARRAY_SIZE(mt6763_voltages),
+};
+
+static int mt6763_target(struct device *dev, unsigned long *freq, u32 flags)
+{
+	struct mt6763_mem *mem = dev_get_drvdata(dev);
+	struct dev_pm_opp *opp;
+	unsigned int i;
+
+	opp = devfreq_recommended_opp(dev, freq, flags);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+	dev_pm_opp_put(opp);
+
+	guard(mutex)(&mem->lock);
+	for (i = 0; i < NUM_RATES; i++)
+		if (*freq == mem->rates[i])
+			return mt6763_set_votes(mem, i, mem->vcore_sel, NULL);
+
+	return -EINVAL;
 }
 
 static int mt6763_mem_suspend(struct device *dev)
@@ -251,6 +333,8 @@ static int mt6763_mem_probe(struct platform_device *pdev)
 	/* The middle rate is trained in bank 2, the lowest in bank 1. */
 	static const unsigned int shuffle[] = { 1, 2, 0 };
 	struct device *dev = &pdev->dev;
+	struct regulator_config cfg = { .dev = dev };
+	struct regulator_dev *rdev;
 	struct platform_device *supplier;
 	struct cpufreq_policy *policy;
 	struct resource *res;
@@ -280,6 +364,9 @@ static int mt6763_mem_probe(struct platform_device *pdev)
 	mem = devm_kzalloc(dev, sizeof(*mem), GFP_KERNEL);
 	if (!mem)
 		return -ENOMEM;
+
+	mutex_init(&mem->lock);
+	mem->dram_index = HIGH_RATE;
 
 	np = of_parse_phandle(dev->of_node, "mediatek,sspm", 0);
 	if (!np)
@@ -339,9 +426,24 @@ static int mt6763_mem_probe(struct platform_device *pdev)
 	mem->passive.parent_type = CPUFREQ_PARENT_DEV;
 	df = devm_devfreq_add_device(dev, &mem->profile, DEVFREQ_GOV_PASSIVE,
 				     &mem->passive);
-	if (!IS_ERR(df))
+	if (IS_ERR(df)) {
+		ret = PTR_ERR(df);
+		goto remove_opps;
+	}
+
+	np = of_get_child_by_name(dev->of_node, "regulator");
+	if (!of_device_is_available(np)) {
+		of_node_put(np);
 		return 0;
-	ret = PTR_ERR(df);
+	}
+	of_node_put(np);
+
+	cfg.driver_data = mem;
+	rdev = devm_regulator_register(dev, &mt6763_vcore_desc, &cfg);
+	if (!IS_ERR(rdev))
+		return 0;
+	ret = dev_err_probe(dev, PTR_ERR(rdev), "cannot register VCORE request\n");
+	devm_devfreq_remove_device(dev, df);
 remove_opps:
 	dev_pm_opp_remove_all_dynamic(dev);
 	return ret;

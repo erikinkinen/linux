@@ -142,13 +142,14 @@ config ARM_MEDIATEK_CCI_DEVFREQ
 
 config ARM_MT6763_DVFSRC
 	bool "MediaTek MT6763 VCORE and DRAM scaling"
-	depends on MTK_MT6763_SLEEP && ARM_MT6763_CPUFREQ
+	depends on MTK_MT6763_SLEEP && ARM_MT6763_CPUFREQ && REGULATOR
 	select DEVFREQ_GOV_PASSIVE
 	help
 	  Scale dual-channel LPDDR4X with the MT6763 resource controller.
 	  The SSPM and the system power manager coordinate core voltage
 	  with the memory frequencies trained by the boot firmware.
 	  The passive governor tracks demand from both CPU clusters.
+	  A regulator can request a minimum core voltage for shared users.
 
 config ARM_RK3399_DMC_DEVFREQ
 	tristate "ARM RK3399 DMC DEVFREQ Driver"
