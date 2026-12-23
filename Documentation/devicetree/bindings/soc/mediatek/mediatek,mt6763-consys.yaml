@@ -19,6 +19,16 @@ properties:
   compatible:
     const: mediatek,mt6763-consys
 
+  nvmem-cells:
+    items:
+      - description: 1024-byte WLAN factory calibration with embedded address
+      - description: Six-byte Bluetooth public address in display order
+
+  nvmem-cell-names:
+    items:
+      - const: wifi-calibration
+      - const: bd-address
+
   reg:
     minItems: 2
     items:
