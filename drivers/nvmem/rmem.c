@@ -18,6 +18,7 @@ struct rmem {
 };
 
 struct rmem_match_data {
+	bool root_only;
 	int (*checksum)(struct rmem *priv);
 };
 
@@ -142,6 +143,7 @@ static int rmem_probe(struct platform_device *pdev)
 	config.id = NVMEM_DEVID_AUTO;
 	config.size = mem->size;
 	config.reg_read = rmem_read;
+	config.root_only = match_data && match_data->root_only;
 
 	if (match_data && match_data->checksum) {
 		int ret = match_data->checksum(priv);
@@ -157,7 +159,12 @@ static const struct rmem_match_data rmem_eyeq5_match_data = {
 	.checksum = rmem_eyeq5_checksum,
 };
 
+static const struct rmem_match_data rmem_radio_match_data = {
+	.root_only = true,
+};
+
 static const struct of_device_id rmem_match[] = {
+	{ .compatible = "volla,yggdrasil-radio-calibration", .data = &rmem_radio_match_data },
 	{ .compatible = "mobileye,eyeq5-bootloader-config", .data = &rmem_eyeq5_match_data },
 	{ .compatible = "nvmem-rmem", },
 	{ /* sentinel */ },
