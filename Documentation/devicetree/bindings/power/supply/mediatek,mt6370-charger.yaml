@@ -13,9 +13,22 @@ description: |
   This module is part of the MT6370 MFD device.
   Provides Battery Charger, Boost for OTG devices and BC1.2 detection.
 
+allOf:
+  - $ref: power-supply.yaml#
+
 properties:
   compatible:
     const: mediatek,mt6370-charger
+
+  power-supplies:
+    description: USB Type-C port reporting the available input current.
+    maxItems: 1
+
+  input-current-limit-microamp:
+    description: Maximum current the board can draw from the USB input.
+    minimum: 100000
+    maximum: 3250000
+    multipleOf: 50000
 
   interrupts:
     description: |
@@ -84,6 +97,10 @@ properties:
     properties:
       enable-gpios:
         maxItems: 1
+
+dependencies:
+  power-supplies: [ input-current-limit-microamp ]
+  input-current-limit-microamp: [ power-supplies ]
 
 required:
   - compatible
