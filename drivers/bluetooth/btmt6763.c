@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Bluetooth HCI over the MT6763 connectivity processor's STP channel. */
 
+#include <linux/firmware.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
@@ -12,7 +13,9 @@
 
 #include "btmtk.h"
 
+#define MT6763_BT_ADDR	"mediatek/mt6763/BT_Addr"
 #define MT6763_BT_TX_DEPTH	128
+
 struct btmt6763 {
 	struct device *parent;
 	struct hci_dev *hdev;
@@ -208,6 +211,37 @@ static int btmt6763_send(struct hci_dev *hdev, struct sk_buff *skb)
 	return ret;
 }
 
+static int btmt6763_read_addr(struct device *dev, bdaddr_t *addr)
+{
+	const struct firmware *fw;
+	u8 p[sizeof(*addr)];
+	int ret;
+
+	ret = mt6763_consys_read_cell(dev->parent, "bd-address", p, sizeof(p));
+	if (ret == -ENOENT) {
+		/* The legacy factory file has the same six leading bytes. */
+		ret = request_firmware_direct(&fw, MT6763_BT_ADDR, dev);
+		if (ret)
+			return ret;
+		if (fw->size == 112)
+			memcpy(p, fw->data, sizeof(p));
+		else
+			ret = -EINVAL;
+		release_firmware(fw);
+	}
+	if (ret)
+		return ret;
+
+	if ((p[0] & 1) || !memchr_inv(p, p[0], sizeof(p)) ||
+	    (!p[0] && !p[1] && p[2] == 0x46))
+		return -EINVAL;
+
+	/* Factory data is most significant byte first, HCI is LSB first. */
+	for (int i = 0; i < sizeof(p); i++)
+		addr->b[i] = p[sizeof(p) - 1 - i];
+	return 0;
+}
+
 static int btmt6763_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -238,9 +272,15 @@ static int btmt6763_probe(struct platform_device *pdev)
 	hdev->set_bdaddr = btmtk_set_bdaddr;
 
 	/*
-	 * The ROM address is common to every board. Userspace supplies the
-	 * factory address via MGMT after mounting the calibration partition.
+	 * HCI reapplies the factory address after each domain power loss.
+	 * Older installations can still supply an absent record over MGMT.
+	 * Never advertise the shared ROM address or accept malformed data.
 	 */
+	ret = btmt6763_read_addr(dev, &hdev->public_addr);
+	if (ret && ret != -ENOENT) {
+		hci_free_dev(hdev);
+		return dev_err_probe(dev, ret, "invalid Bluetooth factory record\n");
+	}
 	hci_set_quirk(hdev, HCI_QUIRK_INVALID_BDADDR);
 	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
 	SET_HCIDEV_DEV(hdev, dev);
@@ -302,6 +342,7 @@ static struct platform_driver btmt6763_driver = {
 };
 module_platform_driver(btmt6763_driver);
 
+MODULE_FIRMWARE(MT6763_BT_ADDR);
 MODULE_ALIAS("platform:btmt6763");
 MODULE_DESCRIPTION("Bluetooth HCI transport for MediaTek MT6763");
 MODULE_LICENSE("GPL");

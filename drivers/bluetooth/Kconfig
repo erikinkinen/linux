@@ -421,7 +421,7 @@ config BT_MT6763
 	  Enable the Bluetooth controller in the MT6763 connectivity
 	  subsystem. HCI packets share BTIF with firmware management.
 	  This driver requires matching connectivity firmware patches and
-	  a factory Bluetooth address supplied by userspace at startup.
+	  a factory Bluetooth address from NVMEM or mediatek/mt6763/BT_Addr.
 
 	  If built as a module, it will be called btmt6763.
 
