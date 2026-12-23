@@ -5,6 +5,7 @@
  * Author: ChiaEn Wu <chiaen_wu@richtek.com>
  */
 
+#include <linux/alarmtimer.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/devm-helpers.h>
@@ -17,9 +18,12 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/suspend.h>
 #include <linux/workqueue.h>
 
 #define MT6370_REG_CHG_CTRL1		0x111
@@ -32,11 +36,14 @@
 #define MT6370_REG_CHG_CTRL8		0x118
 #define MT6370_REG_CHG_CTRL9		0x119
 #define MT6370_REG_CHG_CTRL10		0x11A
+#define MT6370_REG_CHG_CTRL12		0x11C
 #define MT6370_REG_DEVICE_TYPE		0x122
 #define MT6370_REG_USB_STATUS1		0x127
 #define MT6370_REG_CHG_STAT		0x14A
 #define MT6370_REG_FLED_EN		0x17E
-#define MT6370_REG_CHG_STAT1		0X1D0
+#define MT6370_REG_CHG_STAT1		0x1D0
+#define MT6370_REG_CHG_STAT2		0x1D1
+#define MT6370_REG_CHG_STAT4		0x1D3
 #define MT6370_REG_OVPCTRL_STAT		0x1D8
 
 #define MT6370_VOBST_MASK		GENMASK(7, 2)
@@ -47,9 +54,12 @@
 #define MT6370_MIVR_IBUS_TH_100_mA	100000
 #define MT6370_ADC_CHAN_IBUS		5
 #define MT6370_ADC_CHAN_MAX		9
+#define MT6370_USB_DEFAULT_UA		500000
+#define MT6370_INPUT_POLL_MS		5000
 
 enum mt6370_chg_reg_field {
 	/* MT6370_REG_CHG_CTRL2 */
+	F_TE_EN,
 	F_IINLMTSEL, F_CFO_EN, F_CHG_EN,
 	/* MT6370_REG_CHG_CTRL3 */
 	F_IAICR, F_AICR_EN, F_ILIM_EN,
@@ -63,6 +73,8 @@ enum mt6370_chg_reg_field {
 	F_IPREC,
 	/* MT6370_REG_CHG_CTRL9 */
 	F_IEOC,
+	/* MT6370_REG_CHG_CTRL12 */
+	F_TMR_EN,
 	/* MT6370_REG_DEVICE_TYPE */
 	F_USBCHGEN,
 	/* MT6370_REG_USB_STATUS1 */
@@ -73,6 +85,10 @@ enum mt6370_chg_reg_field {
 	F_FL_STROBE,
 	/* MT6370_REG_CHG_STAT1 */
 	F_CHG_MIVR_STAT,
+	/* MT6370_REG_CHG_STAT2 */
+	F_CHG_VBUSOV_STAT,
+	/* MT6370_REG_CHG_STAT4 */
+	F_CHG_TMR_STAT,
 	/* MT6370_REG_OVPCTRL_STAT */
 	F_UVP_D_STAT,
 	F_MAX
@@ -96,10 +112,20 @@ struct mt6370_priv {
 	struct workqueue_struct *wq;
 	struct work_struct bc12_work;
 	struct delayed_work mivr_dwork;
+	struct delayed_work input_work;
+	struct alarm input_alarm;
 	unsigned int irq_nums[MT6370_IRQ_MAX];
 	int attach;
 	int psy_usb_type;
-	bool pwr_rdy;
+	u32 max_input_ua;
+	u32 user_input_ua;
+	u32 typec_ua;
+	unsigned long input_ready;
+	bool charging;
+	bool timer_expired;
+	bool suspended;
+	bool input_blocked;
+	bool stopping;
 };
 
 enum mt6370_usb_status {
@@ -152,6 +178,7 @@ static const struct linear_range mt6370_chg_ranges[MT6370_RANGE_F_MAX] = {
 }
 
 static const struct mt6370_chg_field mt6370_chg_fields[F_MAX] = {
+	MT6370_CHG_FIELD(F_TE_EN, MT6370_REG_CHG_CTRL2, 4, 4),
 	MT6370_CHG_FIELD(F_IINLMTSEL, MT6370_REG_CHG_CTRL2, 2, 3),
 	MT6370_CHG_FIELD(F_CFO_EN, MT6370_REG_CHG_CTRL2, 1, 1),
 	MT6370_CHG_FIELD(F_CHG_EN, MT6370_REG_CHG_CTRL2, 0, 0),
@@ -163,6 +190,7 @@ static const struct mt6370_chg_field mt6370_chg_fields[F_MAX] = {
 	MT6370_CHG_FIELD_RANGE(F_ICHG, MT6370_REG_CHG_CTRL7, 2, 7),
 	MT6370_CHG_FIELD_RANGE(F_IPREC, MT6370_REG_CHG_CTRL8, 0, 3),
 	MT6370_CHG_FIELD_RANGE(F_IEOC, MT6370_REG_CHG_CTRL9, 4, 7),
+	MT6370_CHG_FIELD(F_TMR_EN, MT6370_REG_CHG_CTRL12, 1, 1),
 	MT6370_CHG_FIELD(F_USBCHGEN, MT6370_REG_DEVICE_TYPE, 7, 7),
 	MT6370_CHG_FIELD(F_USB_STAT, MT6370_REG_USB_STATUS1, 4, 6),
 	MT6370_CHG_FIELD(F_CHGDET, MT6370_REG_USB_STATUS1, 3, 3),
@@ -171,6 +199,8 @@ static const struct mt6370_chg_field mt6370_chg_fields[F_MAX] = {
 	MT6370_CHG_FIELD(F_VBAT_LVL, MT6370_REG_CHG_STAT, 5, 5),
 	MT6370_CHG_FIELD(F_FL_STROBE, MT6370_REG_FLED_EN, 2, 2),
 	MT6370_CHG_FIELD(F_CHG_MIVR_STAT, MT6370_REG_CHG_STAT1, 6, 6),
+	MT6370_CHG_FIELD(F_CHG_VBUSOV_STAT, MT6370_REG_CHG_STAT2, 7, 7),
+	MT6370_CHG_FIELD(F_CHG_TMR_STAT, MT6370_REG_CHG_STAT4, 3, 3),
 	MT6370_CHG_FIELD(F_UVP_D_STAT, MT6370_REG_OVPCTRL_STAT, 4, 4),
 };
 
@@ -249,6 +279,201 @@ static int mt6370_chg_otg_of_parse_cb(struct device_node *of,
 	return regmap_update_bits(priv->regmap, MT6370_REG_CHG_CTRL1,
 				  MT6370_OTG_PIN_EN_MASK,
 				  MT6370_OTG_PIN_EN_MASK);
+}
+
+/*
+ * A default Rp may be reported as zero. Neither that result nor the
+ * charger's independent BC1.2 classification authorises a higher limit.
+ * Only use the two explicit 5 V Type-C current advertisements.
+ */
+static u32 mt6370_typec_current(struct power_supply *psy)
+{
+	union power_supply_propval val;
+
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val) ||
+	    val.intval != 1)
+		return 0;
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_USB_TYPE, &val) ||
+	    val.intval != POWER_SUPPLY_USB_TYPE_C)
+		return 0;
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) ||
+	    val.intval != 5000000)
+		return 0;
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		return 0;
+
+	return val.intval == 1500000 || val.intval == 3000000 ? val.intval : 0;
+}
+
+/* Find the pack supplied by this charger without a reverse probe dependency. */
+static int mt6370_battery_ready(struct power_supply *psy, void *data)
+{
+	struct mt6370_priv *priv = data;
+	union power_supply_propval val;
+	int low, high;
+
+	if (psy == priv->psy)
+		return 0;
+
+	/* The class iterator pins the device but not its driver's data. */
+	scoped_guard(rwsem_read, &psy->epc_sem) {
+		const struct power_supply_battery_info *info = psy->battery_info;
+
+		if (psy->removing || psy->desc->type != POWER_SUPPLY_TYPE_BATTERY ||
+		    !psy->supplied_from ||
+		    match_string(psy->supplied_from, psy->num_supplies, priv->psy->desc->name) < 0)
+			return 0;
+		if (!info || info->temp_min == INT_MIN || info->temp_max == INT_MAX ||
+		    info->temp_alert_min < info->temp_min ||
+		    info->temp_alert_max > info->temp_max ||
+		    info->temp_alert_min >= info->temp_alert_max)
+			return -EINVAL;
+
+		/* Use the narrower restart window before going to sleep too. */
+		if (priv->charging && !priv->suspended) {
+			low = info->temp_min;
+			high = info->temp_max;
+		} else {
+			low = info->temp_alert_min;
+			high = info->temp_alert_max;
+		}
+	}
+
+	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_PRESENT, &val) || !val.intval ||
+	    power_supply_get_property(psy, POWER_SUPPLY_PROP_TEMP, &val))
+		return -ENODATA;
+
+	/* The gauge reports tenths of a degree. */
+	return val.intval >= low * 10LL && val.intval < high * 10LL ? 1 : -ERANGE;
+}
+
+static bool mt6370_chg_safe(struct mt6370_priv *priv)
+{
+	unsigned int val;
+
+	if (priv->timer_expired || mt6370_chg_field_get(priv, F_CHG_TMR_STAT, &val))
+		return false;
+	if (val) {
+		priv->timer_expired = true;
+		return false;
+	}
+
+	if (mt6370_chg_field_get(priv, F_AICR_EN, &val) || !val ||
+	    mt6370_chg_field_get(priv, F_IINLMTSEL, &val) || val != 2 ||
+	    mt6370_chg_field_get(priv, F_TE_EN, &val) || !val ||
+	    mt6370_chg_field_get(priv, F_TMR_EN, &val) || !val ||
+	    mt6370_chg_field_get(priv, F_CHG_VBUSOV_STAT, &val) || val ||
+	    mt6370_chg_field_get(priv, F_CHG_STAT, &val) || val == MT6370_CHG_STAT_FAULT)
+		return false;
+
+	return power_supply_for_each_psy(priv, mt6370_battery_ready) == 1;
+}
+
+static int mt6370_chg_apply_input(struct mt6370_priv *priv, u32 typec_ua, bool enable)
+{
+	u32 limit = min(priv->user_input_ua, typec_ua ?: MT6370_USB_DEFAULT_UA);
+	int ret;
+
+	lockdep_assert_held(&priv->attach_lock);
+
+	ret = mt6370_chg_field_set(priv, F_IAICR, limit);
+	if (!ret)
+		ret = mt6370_chg_field_set(priv, F_CHG_EN, enable);
+	if (ret) {
+		/* Avoid leaving a previous source's higher limit in effect. */
+		mt6370_chg_field_set(priv, F_CHG_EN, 0);
+		limit = min(priv->user_input_ua, MT6370_USB_DEFAULT_UA);
+		mt6370_chg_field_set(priv, F_IAICR, limit);
+		dev_err_ratelimited(priv->dev, "Failed to set input limit: %d\n", ret);
+	}
+
+	priv->typec_ua = ret ? 0 : typec_ua;
+	priv->charging = !ret && enable;
+	return ret;
+}
+
+static int mt6370_chg_vbus_present(struct mt6370_priv *priv)
+{
+	unsigned int val;
+	int ret;
+
+	ret = mt6370_chg_field_get(priv, F_BOOST_STAT, &val);
+	if (ret || val)
+		return ret ?: -EBUSY;
+
+	ret = mt6370_chg_field_get(priv, F_UVP_D_STAT, &val);
+	if (ret)
+		return ret;
+
+	return !val;
+}
+
+static void mt6370_chg_update_attach(struct mt6370_priv *priv, bool online)
+{
+	lockdep_assert_held(&priv->attach_lock);
+
+	if (priv->stopping || online == !!priv->attach)
+		return;
+
+	priv->attach = online;
+	priv->psy_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	priv->input_ready = jiffies + msecs_to_jiffies(300);
+	queue_work(priv->wq, &priv->bc12_work);
+}
+
+static void mt6370_chg_input_work(struct work_struct *work)
+{
+	struct mt6370_priv *priv = container_of(to_delayed_work(work), struct mt6370_priv,
+					       input_work);
+	unsigned long delay = msecs_to_jiffies(MT6370_INPUT_POLL_MS);
+	unsigned int old_ua, typec_ua = 0;
+	bool changed, was_charging, enable = false;
+	int present, ret;
+
+	mutex_lock(&priv->attach_lock);
+	if (priv->suspended) {
+		mutex_unlock(&priv->attach_lock);
+		return;
+	}
+
+	old_ua = priv->typec_ua;
+	was_charging = priv->charging;
+	present = mt6370_chg_vbus_present(priv);
+	if (!present) {
+		priv->timer_expired = false;
+		priv->input_blocked = false;
+	}
+	if (present >= 0)
+		mt6370_chg_update_attach(priv, present && !priv->input_blocked);
+
+	if (present > 0 && priv->attach && mt6370_chg_safe(priv)) {
+		enable = true;
+		/* TCPM can still be debouncing a different cable at VBUS rise. */
+		if (time_before(jiffies, priv->input_ready))
+			delay = msecs_to_jiffies(100);
+		else
+			typec_ua = mt6370_typec_current(priv->psy);
+	}
+
+	ret = mt6370_chg_apply_input(priv, typec_ua, enable);
+	if (ret || present < 0)
+		delay = HZ;
+	if (present || ret)
+		queue_delayed_work(priv->wq, &priv->input_work, delay);
+	changed = old_ua != priv->typec_ua || was_charging != priv->charging;
+	mutex_unlock(&priv->attach_lock);
+
+	if (changed)
+		power_supply_changed(priv->psy);
+}
+
+static void mt6370_chg_external_power_changed(struct power_supply *psy)
+{
+	struct mt6370_priv *priv = power_supply_get_drvdata(psy);
+
+	guard(mutex)(&priv->attach_lock);
+	if (priv->max_input_ua && !priv->suspended)
+		mod_delayed_work(priv->wq, &priv->input_work, 0);
 }
 
 static void mt6370_chg_bc12_work_func(struct work_struct *work)
@@ -392,34 +617,23 @@ mivr_handler_out:
 
 static void mt6370_chg_pwr_rdy_check(struct mt6370_priv *priv)
 {
-	int ret;
-	unsigned int opposite_pwr_rdy, otg_en;
-	union power_supply_propval val;
+	int present;
 
-	/* Check in OTG mode or not */
-	ret = mt6370_chg_field_get(priv, F_BOOST_STAT, &otg_en);
-	if (ret) {
-		dev_err(priv->dev, "Failed to get OTG state\n");
+	guard(mutex)(&priv->attach_lock);
+	if (priv->max_input_ua) {
+		if (!priv->suspended) {
+			priv->input_ready = jiffies + msecs_to_jiffies(300);
+			mt6370_chg_apply_input(priv, 0, false);
+			mod_delayed_work(priv->wq, &priv->input_work, 0);
+		}
 		return;
 	}
 
-	if (otg_en)
-		return;
-
-	ret = mt6370_chg_field_get(priv, F_UVP_D_STAT, &opposite_pwr_rdy);
-	if (ret) {
-		dev_err(priv->dev, "Failed to get opposite power ready state\n");
-		return;
-	}
-
-	val.intval = opposite_pwr_rdy ?
-		     MT6370_ATTACH_STAT_DETACH :
-		     MT6370_ATTACH_STAT_ATTACH_WAIT_FOR_BC12;
-
-	ret = power_supply_set_property(priv->psy, POWER_SUPPLY_PROP_ONLINE,
-					&val);
-	if (ret)
-		dev_err(priv->dev, "Failed to start attach/detach flow\n");
+	present = mt6370_chg_vbus_present(priv);
+	if (present >= 0)
+		mt6370_chg_update_attach(priv, present);
+	else if (present != -EBUSY)
+		dev_err(priv->dev, "Failed to get VBUS state: %d\n", present);
 }
 
 static int mt6370_chg_get_online(struct mt6370_priv *priv,
@@ -439,8 +653,7 @@ static int mt6370_chg_get_status(struct mt6370_priv *priv,
 	unsigned int chg_stat;
 	union power_supply_propval online;
 
-	ret = power_supply_get_property(priv->psy, POWER_SUPPLY_PROP_ONLINE,
-					&online);
+	ret = mt6370_chg_get_online(priv, &online);
 	if (ret) {
 		dev_err(priv->dev, "Failed to get online status\n");
 		return ret;
@@ -509,22 +722,47 @@ static int mt6370_chg_get_charge_type(struct mt6370_priv *priv,
 static int mt6370_chg_set_online(struct mt6370_priv *priv,
 				 const union power_supply_propval *val)
 {
-	bool pwr_rdy = !!val->intval;
+	guard(mutex)(&priv->attach_lock);
+	if (priv->suspended)
+		return -EBUSY;
 
-	mutex_lock(&priv->attach_lock);
-	if (pwr_rdy == !!priv->attach) {
-		dev_err(priv->dev, "pwr_rdy is same(%d)\n", pwr_rdy);
-		mutex_unlock(&priv->attach_lock);
+	if (!priv->max_input_ua) {
+		mt6370_chg_update_attach(priv, !!val->intval);
 		return 0;
 	}
 
-	priv->attach = pwr_rdy;
-	mutex_unlock(&priv->attach_lock);
-
-	if (!queue_work(priv->wq, &priv->bc12_work))
-		dev_err(priv->dev, "bc12 work has already queued\n");
-
+	priv->input_blocked = !val->intval;
+	mod_delayed_work(priv->wq, &priv->input_work, 0);
 	return 0;
+}
+
+static int mt6370_chg_set_input_limit(struct mt6370_priv *priv, int ua)
+{
+	int ret;
+
+	if (!priv->max_input_ua)
+		return mt6370_chg_field_set(priv, F_IAICR, ua);
+
+	if (ua < 100000 || ua > priv->max_input_ua)
+		return -EINVAL;
+
+	guard(mutex)(&priv->attach_lock);
+	if (priv->suspended)
+		return -EBUSY;
+
+	/* Apply a lower cap now. Revalidate the source before raising it. */
+	if (ua > priv->user_input_ua) {
+		priv->user_input_ua = ua;
+		mod_delayed_work(priv->wq, &priv->input_work, 0);
+		return 0;
+	}
+
+	priv->user_input_ua = ua;
+	ret = mt6370_chg_apply_input(priv, priv->typec_ua, priv->charging);
+	if (ret)
+		mod_delayed_work(priv->wq, &priv->input_work, HZ);
+
+	return ret;
 }
 
 static int mt6370_chg_get_property(struct power_supply *psy,
@@ -559,7 +797,9 @@ static int mt6370_chg_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
 		return mt6370_chg_field_get(priv, F_IEOC, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		val->intval = priv->psy_usb_type;
+		mutex_lock(&priv->attach_lock);
+		val->intval = priv->typec_ua ? POWER_SUPPLY_USB_TYPE_C : priv->psy_usb_type;
+		mutex_unlock(&priv->attach_lock);
 		return 0;
 	default:
 		return -EINVAL;
@@ -580,7 +820,7 @@ static int mt6370_chg_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 		return mt6370_chg_field_set(priv, F_VOREG, val->intval);
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
-		return mt6370_chg_field_set(priv, F_IAICR, val->intval);
+		return mt6370_chg_set_input_limit(priv, val->intval);
 	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
 		return mt6370_chg_field_set(priv, F_VMIVR, val->intval);
 	case POWER_SUPPLY_PROP_PRECHARGE_CURRENT:
@@ -632,7 +872,9 @@ static const struct power_supply_desc mt6370_chg_psy_desc = {
 	.get_property = mt6370_chg_get_property,
 	.set_property = mt6370_chg_set_property,
 	.property_is_writeable = mt6370_chg_property_is_writeable,
+	.external_power_changed = mt6370_chg_external_power_changed,
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_C) |
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
@@ -696,6 +938,16 @@ static int mt6370_chg_init_setting(struct mt6370_priv *priv)
 {
 	int ret;
 
+	if (priv->max_input_ua) {
+		guard(mutex)(&priv->attach_lock);
+		ret = mt6370_chg_apply_input(priv, 0, false);
+		if (ret)
+			return ret;
+		ret = mt6370_chg_field_set(priv, F_AICR_EN, 1);
+		if (ret)
+			return ret;
+	}
+
 	/* Disable usb_chg_en */
 	ret = mt6370_chg_field_set(priv, F_USBCHGEN, 0);
 	if (ret) {
@@ -723,6 +975,10 @@ static int mt6370_chg_init_setting(struct mt6370_priv *priv)
 		dev_err(priv->dev, "Failed to set IINLMTSEL\n");
 		return ret;
 	}
+
+	/* Keep the programmed termination current. Wait for a pack sample. */
+	if (priv->max_input_ua)
+		return mt6370_chg_field_set(priv, F_TE_EN, 1);
 
 	ret = mt6370_chg_field_set(priv, F_CHG_EN, 1);
 	if (ret)
@@ -782,11 +1038,11 @@ static irqreturn_t mt6370_attach_i_handler(int irq, void *data)
 		return IRQ_HANDLED;
 
 	mutex_lock(&priv->attach_lock);
-	priv->attach = MT6370_ATTACH_STAT_ATTACH_BC12_DONE;
+	if (priv->attach && !priv->stopping) {
+		priv->attach = MT6370_ATTACH_STAT_ATTACH_BC12_DONE;
+		queue_work(priv->wq, &priv->bc12_work);
+	}
 	mutex_unlock(&priv->attach_lock);
-
-	if (!queue_work(priv->wq, &priv->bc12_work))
-		dev_err(priv->dev, "bc12 work has already queued\n");
 
 	return IRQ_HANDLED;
 }
@@ -847,6 +1103,82 @@ static int mt6370_chg_init_irq(struct mt6370_priv *priv)
 	return 0;
 }
 
+static void mt6370_chg_wake(struct alarm *alarm, ktime_t now)
+{
+	pm_system_wakeup();
+}
+
+static int mt6370_chg_prepare(struct device *dev)
+{
+	struct mt6370_priv *priv = dev_get_drvdata(dev);
+	bool keep;
+	int ret;
+
+	if (!priv->max_input_ua)
+		return 0;
+
+	/*
+	 * Arm the temperature check before alarmtimer programs the RTC in
+	 * its suspend callback. A cable change while asleep must never
+	 * inherit a raised input limit.
+	 */
+	guard(mutex)(&priv->attach_lock);
+	priv->suspended = true;
+	keep = pm_suspend_in_progress() && alarmtimer_has_rtcdev() &&
+	       priv->charging && priv->attach && !priv->input_blocked &&
+	       mt6370_chg_vbus_present(priv) > 0 && mt6370_chg_safe(priv) &&
+	       alarm_start_timer(&priv->input_alarm, ktime_set(10, 0), true);
+	ret = mt6370_chg_apply_input(priv, 0, keep);
+	if (ret) {
+		alarm_cancel(&priv->input_alarm);
+		priv->suspended = false;
+		mod_delayed_work(priv->wq, &priv->input_work, 0);
+		return ret;
+	}
+	cancel_delayed_work(&priv->input_work);
+	return 0;
+}
+
+static void mt6370_chg_complete(struct device *dev)
+{
+	struct mt6370_priv *priv = dev_get_drvdata(dev);
+
+	if (priv->max_input_ua) {
+		guard(mutex)(&priv->attach_lock);
+		alarm_cancel(&priv->input_alarm);
+		priv->suspended = false;
+		priv->input_ready = jiffies + msecs_to_jiffies(300);
+		mod_delayed_work(priv->wq, &priv->input_work, 0);
+	}
+}
+
+static const struct dev_pm_ops mt6370_chg_pm_ops = {
+	.prepare = mt6370_chg_prepare,
+	.complete = mt6370_chg_complete,
+};
+
+static void mt6370_chg_stop(void *data)
+{
+	struct mt6370_priv *priv = data;
+
+	mutex_lock(&priv->attach_lock);
+	priv->suspended = true;
+	priv->stopping = true;
+	if (priv->max_input_ua) {
+		alarm_cancel(&priv->input_alarm);
+		mt6370_chg_apply_input(priv, 0, false);
+	}
+	mutex_unlock(&priv->attach_lock);
+
+	cancel_delayed_work_sync(&priv->input_work);
+	cancel_work_sync(&priv->bc12_work);
+}
+
+static void mt6370_chg_shutdown(struct platform_device *pdev)
+{
+	mt6370_chg_stop(platform_get_drvdata(pdev));
+}
+
 static int mt6370_chg_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -878,23 +1210,28 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to init OTG regulator\n");
 
-	ret = mt6370_chg_init_psy(priv);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to init psy\n");
-
 	ret = devm_mutex_init(dev, &priv->attach_lock);
 	if (ret)
 		return ret;
 
 	priv->attach = MT6370_ATTACH_STAT_DETACH;
+	priv->suspended = true;
+	if (device_property_present(dev, "input-current-limit-microamp")) {
+		ret = device_property_read_u32(dev, "input-current-limit-microamp",
+					       &priv->max_input_ua);
+		if (ret || priv->max_input_ua < 100000 || priv->max_input_ua > 3250000 ||
+		    !device_property_present(dev, "power-supplies"))
+			return dev_err_probe(dev, -EINVAL, "Invalid USB input configuration\n");
+		priv->user_input_ua = priv->max_input_ua;
+		alarm_init(&priv->input_alarm, ALARM_BOOTTIME, mt6370_chg_wake);
+	}
 
 	priv->wq = devm_alloc_ordered_workqueue(dev, "%s", 0, dev_name(priv->dev));
 	if (!priv->wq)
 		return -ENOMEM;
 
-	ret = devm_work_autocancel(dev, &priv->bc12_work, mt6370_chg_bc12_work_func);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to init bc12 work\n");
+	INIT_WORK(&priv->bc12_work, mt6370_chg_bc12_work_func);
+	INIT_DELAYED_WORK(&priv->input_work, mt6370_chg_input_work);
 
 	ret = devm_delayed_work_autocancel(dev, &priv->mivr_dwork, mt6370_chg_mivr_dwork_func);
 	if (ret)
@@ -904,6 +1241,17 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "Failed to init mt6370 charger setting\n");
+
+	ret = mt6370_chg_init_psy(priv);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to init psy\n");
+
+	ret = devm_add_action_or_reset(dev, mt6370_chg_stop, priv);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &priv->attach_lock)
+		priv->suspended = false;
 
 	ret = mt6370_chg_init_irq(priv);
 	if (ret)
@@ -922,8 +1270,10 @@ MODULE_DEVICE_TABLE(of, mt6370_chg_of_match);
 
 static struct platform_driver mt6370_chg_driver = {
 	.probe = mt6370_chg_probe,
+	.shutdown = mt6370_chg_shutdown,
 	.driver = {
 		.name = "mt6370-charger",
+		.pm = pm_sleep_ptr(&mt6370_chg_pm_ops),
 		.of_match_table = mt6370_chg_of_match,
 	},
 };
