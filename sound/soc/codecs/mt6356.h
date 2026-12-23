@@ -6,6 +6,7 @@
 
 struct snd_soc_component;
 
+int mt6356_detect_headset_mic(struct snd_soc_component *component);
 int mt6356_speech_gain(struct snd_soc_component *component, enum mt6763_speech_route route,
 		       const struct mt6763_speech_gain *gain);
 

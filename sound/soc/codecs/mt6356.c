@@ -24,6 +24,8 @@
 #define MT6356_TOP_CLKSQ		0x0132
 #define MT6356_DCXO_CW14		0x09ea
 #define MT6356_AUD_TOP_CKPDN_CON0	0x154a
+#define MT6356_AUD_TOP_RST_CON0		0x1550
+#define MT6356_AUD_TOP_INT_CON0		0x1554
 #define MT6356_AUDNCP_CLKDIV_CON0	0x1566
 #define MT6356_AUDNCP_CLKDIV_CON1	0x1568
 #define MT6356_AUDNCP_CLKDIV_CON2	0x156a
@@ -43,6 +45,7 @@
 #define MT6356_AUDENC_ANA_CON3		0x160c
 #define MT6356_AUDENC_ANA_CON9		0x1618
 #define MT6356_AUDENC_ANA_CON10		0x161a
+#define MT6356_AUDENC_ANA_CON11		0x161c
 #define MT6356_AUDDEC_ANA_CON0		0x1646
 #define MT6356_AUDDEC_ANA_CON1		0x1648
 #define MT6356_AUDDEC_ANA_CON2		0x164a
@@ -59,6 +62,25 @@
 #define MT6356_ZCD_CON1			0x1688
 #define MT6356_ZCD_CON2			0x168a
 #define MT6356_ZCD_CON3			0x168c
+#define MT6356_ACCDET_CON1		0x16c8
+#define MT6356_ACCDET_CON2		0x16ca
+#define MT6356_ACCDET_CON3		0x16cc
+#define MT6356_ACCDET_CON4		0x16ce
+#define MT6356_ACCDET_CON5		0x16d0
+#define MT6356_ACCDET_CON6		0x16d2
+#define MT6356_ACCDET_CON7		0x16d4
+#define MT6356_ACCDET_CON9		0x16d8
+#define MT6356_ACCDET_CON10		0x16da
+#define MT6356_ACCDET_CON12		0x16de
+#define MT6356_ACCDET_CON14		0x16e2
+
+#define MT6356_ACCDET_PWM_IDLE		GENMASK(10, 8)
+#define MT6356_ACCDET_PWM_EN		GENMASK(2, 0)
+#define MT6356_ACCDET_IRQ		BIT(0)
+#define MT6356_ACCDET_IRQ_CLR		BIT(8)
+#define MT6356_ACCDET_AB		GENMASK(7, 6)
+#define MT6356_ACCDET_MODE		0x0887
+#define MT6356_MICBIAS1_VOLTAGE		GENMASK(6, 4)
 
 #define MT6356_AUD_CKPDN		0x0066
 #define MT6356_MTKAIF_GPIO		0x0249
@@ -118,6 +140,123 @@ static int mt6356_apply(struct mt6356_priv *priv, const struct mt6356_step *step
 
 	return err;
 }
+
+/* One measurement with AC coupling, 2.6 V MICBIAS1 and 2048 / 32768 s debounce. */
+static const struct mt6356_step mt6356_accdet_start[] = {
+	{ MT6356_AUD_TOP_CKPDN_CON0, BIT(0), 0 },
+	{ MT6356_AUD_TOP_RST_CON0, BIT(1), BIT(1) },
+	{ MT6356_AUD_TOP_RST_CON0, BIT(1), 0 },
+	{ MT6356_ACCDET_CON4, 0xffff, 0x04ff },
+	{ MT6356_ACCDET_CON3, 0xffff, 0x04ff },
+	{ MT6356_ACCDET_CON5, 0xffff, 0x81f0 },
+	{ MT6356_AUDENC_ANA_CON11, MT6356_ACCDET_MODE, 0x0807 },
+	{ MT6356_ACCDET_CON1, BIT(1), BIT(1), 2000 },
+	{ MT6356_ACCDET_CON1, BIT(1), 0, 1000 },
+	{ MT6356_ACCDET_CON6, 0xffff, 0x0800 },
+	{ MT6356_ACCDET_CON7, 0xffff, 0x0800 },
+	{ MT6356_ACCDET_CON9, 0xffff, 0x0020 },
+	{ MT6356_ACCDET_CON10, 0xffff, 0x0044 },
+	{ MT6356_AUDENC_ANA_CON10, MT6356_MICBIAS1_VOLTAGE, 0x0060 },
+	{ MT6356_ACCDET_CON2, MT6356_ACCDET_PWM_IDLE, MT6356_ACCDET_PWM_IDLE },
+	{ MT6356_ACCDET_CON2, MT6356_ACCDET_PWM_EN, MT6356_ACCDET_PWM_EN },
+	{ MT6356_ACCDET_CON1, BIT(0), BIT(0) },
+};
+
+/* Acknowledge the local latch while the detector is still clocked. */
+static int mt6356_accdet_stop(struct mt6356_priv *priv)
+{
+	static const struct mt6356_step ack[] = {
+		{ MT6356_AUD_TOP_RST_CON0, BIT(1), 0 },
+		{ MT6356_ACCDET_CON2, MT6356_ACCDET_PWM_IDLE, 0 },
+		{ MT6356_ACCDET_CON12, MT6356_ACCDET_IRQ_CLR, MT6356_ACCDET_IRQ_CLR, 200 },
+	};
+	static const struct mt6356_step stop[] = {
+		{ MT6356_ACCDET_CON12, MT6356_ACCDET_IRQ_CLR, 0 },
+		{ MT6356_ACCDET_CON1, BIT(1) | BIT(0), 0 },
+		{ MT6356_ACCDET_CON2, MT6356_ACCDET_PWM_EN, 0 },
+	};
+	unsigned int val;
+	int ret, err;
+
+	ret = mt6356_apply(priv, ack, ARRAY_SIZE(ack), false);
+	if (!ret)
+		ret = regmap_read_poll_timeout(priv->regmap, MT6356_ACCDET_CON12, val,
+					       !(val & MT6356_ACCDET_IRQ), 200, 5000);
+	err = mt6356_apply(priv, stop, ARRAY_SIZE(stop), false);
+	return ret ?: err;
+}
+
+static int mt6356_accdet_measure(struct mt6356_priv *priv)
+{
+	static const struct {
+		u16 reg;
+		u16 mask;
+	} busy[] = {
+		{ MT6356_AUDENC_ANA_CON0, GENMASK(15, 12) | BIT(0) },
+		{ MT6356_AUDENC_ANA_CON9, BIT(0) },
+		{ MT6356_AUDENC_ANA_CON10, BIT(0) },
+		{ MT6356_AUD_TOP_RST_CON0, BIT(1) },
+		{ MT6356_AUD_TOP_INT_CON0, GENMASK(7, 5) },
+		{ MT6356_ACCDET_CON1, GENMASK(5, 0) },
+		{ MT6356_ACCDET_CON2, GENMASK(12, 8) | GENMASK(4, 0) },
+	};
+	struct mt6356_step restore[] = {
+		{ MT6356_AUDENC_ANA_CON10, MT6356_MICBIAS1_VOLTAGE },
+		{ MT6356_AUDENC_ANA_CON11, MT6356_ACCDET_MODE },
+		{ MT6356_AUD_TOP_CKPDN_CON0, BIT(0) },
+	};
+	struct regmap *map = priv->regmap;
+	unsigned int val, state = 0;
+	int ret, err;
+	size_t i;
+
+	/* Never reset an active detector or disturb either capture input. */
+	for (i = 0; i < ARRAY_SIZE(busy); i++) {
+		ret = regmap_read(map, busy[i].reg, &val);
+		if (ret)
+			return ret;
+		if (val & busy[i].mask)
+			return -EBUSY;
+	}
+	for (i = 0; i < ARRAY_SIZE(restore); i++) {
+		ret = regmap_read(map, restore[i].reg, &val);
+		if (ret)
+			return ret;
+		restore[i].val = val;
+	}
+
+	ret = mt6356_apply(priv, mt6356_accdet_start, ARRAY_SIZE(mt6356_accdet_start), true);
+	if (!ret)
+		ret = regmap_read_poll_timeout(map, MT6356_ACCDET_CON12, val,
+					       val & MT6356_ACCDET_IRQ, 2000, 250000);
+	if (!ret)
+		ret = regmap_read(map, MT6356_ACCDET_CON14, &state);
+
+	err = mt6356_accdet_stop(priv);
+	if (err)
+		mt6356_accdet_stop(priv);
+	ret = ret ?: err;
+	err = mt6356_apply(priv, restore, ARRAY_SIZE(restore), false);
+	if (err)
+		mt6356_apply(priv, restore, ARRAY_SIZE(restore), false);
+	if (ret || err)
+		return ret ?: err;
+
+	/* AB = 00 indicates headphones. Only 01 confirms a microphone. */
+	return FIELD_GET(MT6356_ACCDET_AB, state) == 1;
+}
+
+int mt6356_detect_headset_mic(struct snd_soc_component *component)
+{
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	snd_soc_dapm_mutex_lock(component->card);
+	ret = mt6356_accdet_measure(priv);
+	snd_soc_dapm_mutex_unlock(component->card);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6356_detect_headset_mic);
 
 static const struct mt6356_step mt6356_power_on[] = {
 	{ MT6356_DCXO_CW14, BIT(13), BIT(13) },

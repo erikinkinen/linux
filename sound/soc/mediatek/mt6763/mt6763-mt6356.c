@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // MediaTek MT6763 with MT6356 PMIC audio
 
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -74,14 +76,58 @@ static void mt6763_speech_exit(struct snd_soc_pcm_runtime *rtd)
 	priv->codec_component = NULL;
 }
 
+static int mt6763_jack_status(void *data)
+{
+	struct snd_soc_pcm_runtime *rtd = data;
+	struct mt6763_card *priv = container_of(rtd->card, struct mt6763_card, card);
+	struct gpio_desc *detect = priv->hp_det.desc;
+	unsigned int retry;
+	int mic;
+
+	if (gpiod_get_value_cansleep(detect) <= 0)
+		return 0;
+
+	/* Allow 500 ms for the contacts to settle, including GPIO debounce. */
+	msleep(350);
+	for (retry = 0; ; retry++) {
+		if (gpiod_get_value_cansleep(detect) <= 0)
+			return 0;
+		if (snd_power_get_state(rtd->card->snd_card) != SNDRV_CTL_POWER_D0)
+			return READ_ONCE(priv->jack.status);
+
+		mic = mt6356_detect_headset_mic(snd_soc_rtd_to_codec(rtd, 0)->component);
+		if (gpiod_get_value_cansleep(detect) <= 0)
+			return 0;
+		if (mic != -EBUSY)
+			break;
+		if (READ_ONCE(priv->jack.status) & SND_JACK_MICROPHONE)
+			return SND_JACK_HEADSET;
+
+		/*
+		 * ACCDET shares the microphone bias with capture. Report the
+		 * plug first so PCM2 or userspace can release the ADC. Retry
+		 * for up to two seconds in the same GPIO worker, without
+		 * holding DAPM or changing either capture path ourselves.
+		 */
+		if (!retry)
+			snd_soc_jack_report(&priv->jack, SND_JACK_HEADPHONE, SND_JACK_HEADSET);
+		if (retry == 10)
+			return SND_JACK_HEADPHONE;
+		msleep(200);
+	}
+	if (mic < 0)
+		dev_warn_ratelimited(rtd->dev, "Microphone detection failed (%d)\n", mic);
+
+	return mic > 0 ? SND_JACK_HEADSET : SND_JACK_HEADPHONE;
+}
+
 static int mt6763_jack_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_card *card = rtd->card;
 	struct mt6763_card *priv = container_of(card, struct mt6763_card, card);
 	int ret;
 
-	/* The mechanical switch only indicates plug presence. */
-	ret = snd_soc_card_jack_new(card, "Headphone", SND_JACK_HEADPHONE, &priv->jack);
+	ret = snd_soc_card_jack_new(card, "Headphone", SND_JACK_HEADSET, &priv->jack);
 	if (ret)
 		return ret;
 
@@ -90,6 +136,15 @@ static int mt6763_jack_init(struct snd_soc_pcm_runtime *rtd)
 		.report = SND_JACK_HEADPHONE,
 		.debounce_time = 150,
 	};
+	ret = snd_jack_add_new_kctl(priv->jack.jack, "Headset Mic", SND_JACK_MICROPHONE);
+	if (!ret) {
+		priv->hp_det.report = SND_JACK_HEADSET;
+		priv->hp_det.data = rtd;
+		priv->hp_det.jack_status_check = mt6763_jack_status;
+	} else {
+		dev_warn(card->dev, "No microphone jack control (%d)\n", ret);
+	}
+
 	ret = snd_soc_jack_add_gpiods(card->dev, &priv->jack, 1, &priv->hp_det);
 	if (ret)
 		return ret;
