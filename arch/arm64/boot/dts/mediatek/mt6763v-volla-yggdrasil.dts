@@ -52,6 +52,8 @@
 	battery: battery {
 		compatible = "simple-battery";
 		charge-full-design-microamp-hours = <4600000>;
+		operating-range-celsius = <(-5) 55>;
+		alert-celsius = <0 50>;
 	};
 
 	firmware {
@@ -459,6 +461,9 @@
 
 		mt6370_charger: charger {
 			compatible = "mediatek,mt6370-charger";
+			power-supplies = <&mt6370_tcpc>;
+			/* Primary charger alone, within the screen-on limit. */
+			input-current-limit-microamp = <1000000>;
 			interrupts = <68>, <48>, <6>;
 			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
 			io-channels = <&mt6370_adc MT6370_CHAN_VBUSDIV5>,
@@ -490,7 +495,7 @@
 			};
 		};
 
-		tcpc {
+		mt6370_tcpc: tcpc {
 			compatible = "mediatek,mt6370-tcpc";
 			interrupts-extended = <&pio 41 IRQ_TYPE_LEVEL_LOW>;
 
