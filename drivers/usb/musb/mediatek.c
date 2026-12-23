@@ -192,13 +192,17 @@ static enum usb_role musb_usb_role_sx_get(struct usb_role_switch *sw)
 static int mtk_otg_switch_init(struct mtk_glue *glue)
 {
 	struct usb_role_switch_desc role_sx_desc = { 0 };
+	struct device *controller = glue->musb->controller;
 
 	role_sx_desc.set = musb_usb_role_sx_set;
 	role_sx_desc.get = musb_usb_role_sx_get;
 	role_sx_desc.allow_userspace_control = true;
 	role_sx_desc.fwnode = dev_fwnode(glue->dev);
 	role_sx_desc.driver_data = glue;
-	glue->role_sw = usb_role_switch_register(glue->dev, &role_sx_desc);
+
+	/* Share the UDC's parent while keeping the existing switch name. */
+	role_sx_desc.name = dev_name(glue->dev);
+	glue->role_sw = usb_role_switch_register(controller, &role_sx_desc);
 
 	return PTR_ERR_OR_ZERO(glue->role_sw);
 }
