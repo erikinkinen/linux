@@ -7,6 +7,9 @@
 #include <sound/jack.h>
 #include <sound/soc.h>
 
+#include "../../codecs/mt6356.h"
+#include "mt6763-afe.h"
+
 static const struct snd_soc_dapm_widget mt6763_widgets[] = {
 	SND_SOC_DAPM_LINE("MD1 RX", NULL),
 	SND_SOC_DAPM_LINE("MD1 TX", NULL),
@@ -23,28 +26,53 @@ static const struct snd_soc_dapm_route mt6763_routes[] = {
 	{ "Speaker", NULL, "DL1 Mono Mix" },
 };
 
+static const char * const mt6763_pcm_names[] = { "DL1", "VUL", "AWB", "PCM2" };
+
+struct mt6763_card {
+	struct snd_soc_card card;
+	struct snd_soc_jack jack;
+	struct notifier_block jack_nb;
+	struct snd_soc_component *afe;
+	struct snd_soc_component *codec_component;
+	unsigned int route;
+	unsigned int level;
+	bool capture;
+	struct snd_soc_jack_gpio hp_det;
+	struct snd_soc_dai_link links[ARRAY_SIZE(mt6763_pcm_names)];
+	struct snd_soc_dai_link_component cpus[ARRAY_SIZE(mt6763_pcm_names)];
+	struct snd_soc_dai_link_component codec;
+};
+
+#include "mt6763-call.h"
+
 static int mt6763_speech_init(struct snd_soc_pcm_runtime *rtd)
 {
 	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(rtd->card);
+	struct mt6763_card *priv = container_of(rtd->card, struct mt6763_card, card);
 	int ret;
 
 	ret = snd_soc_dapm_disable_pin(dapm, "MD1 RX");
 	if (ret)
 		return ret;
 
-	return snd_soc_dapm_disable_pin(dapm, "MD1 TX");
+	ret = snd_soc_dapm_disable_pin(dapm, "MD1 TX");
+	if (ret)
+		return ret;
+	priv->afe = snd_soc_rtd_to_cpu(rtd, 0)->component;
+	priv->codec_component = snd_soc_rtd_to_codec(rtd, 0)->component;
+	priv->level = 1;
+	return 0;
 }
 
-static const char * const mt6763_pcm_names[] = { "DL1", "VUL", "AWB", "PCM2" };
+static void mt6763_speech_exit(struct snd_soc_pcm_runtime *rtd)
+{
+	struct mt6763_card *priv = container_of(rtd->card, struct mt6763_card, card);
 
-struct mt6763_card {
-	struct snd_soc_card card;
-	struct snd_soc_jack jack;
-	struct snd_soc_jack_gpio hp_det;
-	struct snd_soc_dai_link links[ARRAY_SIZE(mt6763_pcm_names)];
-	struct snd_soc_dai_link_component cpus[ARRAY_SIZE(mt6763_pcm_names)];
-	struct snd_soc_dai_link_component codec;
-};
+	guard(mutex)(&mt6763_call_lock);
+	mt6763_call_close(priv);
+	priv->afe = NULL;
+	priv->codec_component = NULL;
+}
 
 static int mt6763_jack_init(struct snd_soc_pcm_runtime *rtd)
 {
@@ -62,13 +90,19 @@ static int mt6763_jack_init(struct snd_soc_pcm_runtime *rtd)
 		.report = SND_JACK_HEADPHONE,
 		.debounce_time = 150,
 	};
-	return snd_soc_jack_add_gpiods(card->dev, &priv->jack, 1, &priv->hp_det);
+	ret = snd_soc_jack_add_gpiods(card->dev, &priv->jack, 1, &priv->hp_det);
+	if (ret)
+		return ret;
+	priv->jack_nb.notifier_call = mt6763_call_jack;
+	snd_soc_jack_notifier_register(&priv->jack, &priv->jack_nb);
+	return 0;
 }
 
 static void mt6763_jack_exit(struct snd_soc_pcm_runtime *rtd)
 {
 	struct mt6763_card *priv = container_of(rtd->card, struct mt6763_card, card);
 
+	snd_soc_jack_notifier_unregister(&priv->jack, &priv->jack_nb);
 	snd_soc_jack_free_gpios(&priv->jack, 1, &priv->hp_det);
 }
 
@@ -93,6 +127,8 @@ static int mt6763_mt6356_probe(struct platform_device *pdev)
 	card = &priv->card;
 	card->dev = dev;
 	card->owner = THIS_MODULE;
+	card->controls = mt6763_call_controls;
+	card->num_controls = ARRAY_SIZE(mt6763_call_controls);
 	card->dai_link = priv->links;
 	card->num_links = ARRAY_SIZE(priv->links);
 	card->dapm_routes = mt6763_routes;
@@ -135,6 +171,7 @@ static int mt6763_mt6356_probe(struct platform_device *pdev)
 		if (i == 3) {
 			link->no_pcm = 1;
 			link->init = mt6763_speech_init;
+			link->exit = mt6763_speech_exit;
 		}
 
 		/* Audio writeback taps DL1 inside the AFE, before the codec. */

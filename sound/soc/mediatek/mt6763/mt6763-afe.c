@@ -20,6 +20,7 @@
 #include "../common/mtk-afe-platform-driver.h"
 #include "../common/mtk-base-afe.h"
 #include "../common/mtk-dai-adda-common.h"
+#include "mt6763-afe.h"
 
 #define AUDIO_TOP_CON0			0x000
 #define  AUDIO_DCM_EN			BIT(29)
@@ -126,6 +127,7 @@ struct mt6763_afe {
 	unsigned int media_users;
 	unsigned int speech;
 	bool tx_enabled;
+	bool claimed;
 	int irq;
 };
 
@@ -354,19 +356,18 @@ static int mt6763_speech_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
-static int mt6763_speech_put(struct snd_kcontrol *kcontrol,
-			     struct snd_ctl_elem_value *value)
+static int mt6763_set_rate(struct snd_soc_component *component, unsigned int mode, bool managed)
 {
-	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct mt6763_afe *priv = afe->platform_priv;
-	unsigned int mode = value->value.enumerated.item[0];
 	int ret, err;
 
 	if (mode >= ARRAY_SIZE(mt6763_speech_rates))
 		return -EINVAL;
 
 	guard(mutex)(&priv->path_lock);
+	if (managed != priv->claimed)
+		return -EBUSY;
 	if (mode == priv->speech)
 		return 0;
 
@@ -399,6 +400,12 @@ static int mt6763_speech_put(struct snd_kcontrol *kcontrol,
 	return ret ?: err ?: 1;
 }
 
+static int mt6763_speech_put(struct snd_kcontrol *kcontrol,
+			     struct snd_ctl_elem_value *value)
+{
+	return mt6763_set_rate(snd_kcontrol_chip(kcontrol), value->value.enumerated.item[0], false);
+}
+
 static int mt6763_tx_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
 {
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
@@ -410,15 +417,15 @@ static int mt6763_tx_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_valu
 	return 0;
 }
 
-static int mt6763_tx_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+static int mt6763_set_tx(struct snd_soc_component *component, bool enable, bool managed)
 {
-	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
 	struct mt6763_afe *priv = afe->platform_priv;
-	bool enable = !!value->value.integer.value[0];
 	int ret, err;
 
 	guard(mutex)(&priv->path_lock);
+	if (managed != priv->claimed)
+		return -EBUSY;
 	if (priv->tx_enabled == enable)
 		return 0;
 	if (!priv->speech)
@@ -435,6 +442,49 @@ static int mt6763_tx_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_valu
 	priv->tx_enabled = enable;
 	return 1;
 }
+
+static int mt6763_tx_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	return mt6763_set_tx(snd_kcontrol_chip(kcontrol), value->value.integer.value[0], false);
+}
+
+/* Reserve both converters even while PCM2 is off for a gain change. */
+int mt6763_pcm2_claim(struct snd_soc_component *component)
+{
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+
+	guard(mutex)(&priv->path_lock);
+	if (priv->claimed || priv->speech || priv->media_users)
+		return -EBUSY;
+	priv->claimed = true;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mt6763_pcm2_claim);
+
+int mt6763_pcm2_rate(struct snd_soc_component *component, unsigned int rate)
+{
+	if (rate && rate != 8000 && rate != 16000)
+		return -EINVAL;
+	return min(mt6763_set_rate(component, rate / 8000, true), 0);
+}
+EXPORT_SYMBOL_GPL(mt6763_pcm2_rate);
+
+int mt6763_pcm2_capture(struct snd_soc_component *component, bool enable)
+{
+	return min(mt6763_set_tx(component, enable, true), 0);
+}
+EXPORT_SYMBOL_GPL(mt6763_pcm2_capture);
+
+void mt6763_pcm2_release(struct snd_soc_component *component)
+{
+	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
+	struct mt6763_afe *priv = afe->platform_priv;
+
+	guard(mutex)(&priv->path_lock);
+	priv->claimed = false;
+}
+EXPORT_SYMBOL_GPL(mt6763_pcm2_release);
 
 static const struct snd_kcontrol_new mt6763_controls[] = {
 	SOC_ENUM_EXT("MD1 Speech Rate", mt6763_speech_enum, mt6763_speech_get, mt6763_speech_put),
@@ -488,7 +538,7 @@ static int mt6763_startup(struct snd_pcm_substream *substream,
 	int ret;
 
 	guard(mutex)(&priv->path_lock);
-	if (priv->speech)
+	if (priv->speech || priv->claimed)
 		return -EBUSY;
 
 	ret = snd_pcm_hw_constraint_step(substream->runtime, 0,

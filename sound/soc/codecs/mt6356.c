@@ -15,6 +15,8 @@
 #include <sound/soc.h>
 #include <sound/tlv.h>
 
+#include "mt6356.h"
+
 #define MT6356_DRV_CON3			0x003a
 #define MT6356_GPIO_DIR0		0x004c
 #define MT6356_GPIO_MODE2		0x007a
@@ -551,6 +553,30 @@ static int mt6356_gain_put(struct snd_kcontrol *kcontrol,
 
 	return ret;
 }
+
+/* Program the two protected output steps only while the amplifier is off. */
+int mt6356_speech_gain(struct snd_soc_component *component, enum mt6763_speech_route route,
+		       const struct mt6763_speech_gain *gain)
+{
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+	unsigned int *outputs[] = { &priv->ear_gain, &priv->hp_gain, &priv->lineout_gain };
+	int ret;
+
+	if ((unsigned int)route >= ARRAY_SIZE(outputs) || gain->mic > 5 || gain->output > 1)
+		return -EINVAL;
+	snd_soc_dapm_mutex_lock(component->card);
+	if (priv->mono_driver || priv->hp_steps) {
+		ret = -EBUSY;
+	} else {
+		ret = regmap_update_bits(priv->regmap, MT6356_AUDENC_ANA_CON0,
+					 MT6356_MIC_GAIN, FIELD_PREP(MT6356_MIC_GAIN, gain->mic));
+		if (!ret)
+			*outputs[route] = gain->output;
+	}
+	snd_soc_dapm_mutex_unlock(component->card);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6356_speech_gain);
 
 static const struct snd_kcontrol_new mt6356_controls[] = {
 	SOC_ENUM_EXT("Headphone Playback Gain", mt6356_hp_gain,
