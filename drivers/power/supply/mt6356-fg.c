@@ -38,6 +38,7 @@ struct mt6356_ntc_point {
 };
 
 struct mt6356_fg {
+	struct power_supply_desc desc;
 	struct regmap *regmap;
 	struct mutex lock; /* Serializes access to the shared gauge latch */
 	struct iio_channel *vbat;
@@ -152,14 +153,15 @@ static int mt6356_fg_temperature(struct mt6356_fg *fg, int *temp)
 	return -ENODATA;
 }
 
-static enum power_supply_property mt6356_fg_properties[] = {
+static const enum power_supply_property mt6356_fg_properties[] = {
 	POWER_SUPPLY_PROP_PRESENT,
 	POWER_SUPPLY_PROP_STATUS,
-	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
 	POWER_SUPPLY_PROP_TEMP,
+	/* Keep last. Only available with a pack-specific OCV curve. */
+	POWER_SUPPLY_PROP_CAPACITY,
 };
 
 /*
@@ -250,6 +252,7 @@ static const struct power_supply_desc mt6356_fg_desc = {
 	.properties = mt6356_fg_properties,
 	.num_properties = ARRAY_SIZE(mt6356_fg_properties),
 	.get_property = mt6356_fg_get_property,
+	.external_power_changed = power_supply_changed,
 };
 
 static int mt6356_fg_read_properties(struct device *dev, struct mt6356_fg *fg)
@@ -300,6 +303,7 @@ static int mt6356_fg_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct mt6397_chip *chip = dev_get_drvdata(dev->parent);
 	struct power_supply_config cfg = { .fwnode = dev_fwnode(dev) };
+	struct fwnode_handle *battery;
 	struct power_supply *psy;
 	struct mt6356_fg *fg;
 	int ret;
@@ -319,6 +323,15 @@ static int mt6356_fg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid battery sensing parameters\n");
 
+	battery = fwnode_find_reference(dev_fwnode(dev), "monitored-battery", 0);
+	if (IS_ERR(battery))
+		return dev_err_probe(dev, PTR_ERR(battery), "missing monitored battery\n");
+
+	fg->desc = mt6356_fg_desc;
+	if (!fwnode_property_present(battery, "ocv-capacity-table-0"))
+		fg->desc.num_properties--;
+	fwnode_handle_put(battery);
+
 	fg->vbat = devm_iio_channel_get(dev, "batadc");
 	if (IS_ERR(fg->vbat))
 		return dev_err_probe(dev, PTR_ERR(fg->vbat), "failed to get battery ADC\n");
@@ -336,7 +349,7 @@ static int mt6356_fg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "failed to enable fuel gauge\n");
 
 	cfg.drv_data = fg;
-	psy = devm_power_supply_register(dev, &mt6356_fg_desc, &cfg);
+	psy = devm_power_supply_register(dev, &fg->desc, &cfg);
 	return PTR_ERR_OR_ZERO(psy);
 }
 
