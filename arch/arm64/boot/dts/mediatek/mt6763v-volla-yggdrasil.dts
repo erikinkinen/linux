@@ -22,18 +22,23 @@
 		serial0 = &uart0;
 	};
 
-	/* Both rates work at the lowest firmware-managed VCORE level. */
 	gpu_opp_table: opp-table-gpu {
 		compatible = "operating-points-v2";
 
 		opp-390000000 {
 			opp-hz = /bits/ 64 <390000000>;
-			opp-microvolt = <725000 700000 800000>;
+			opp-microvolt = <725000>;
+			opp-suspend;
 		};
 
 		opp-530000000 {
 			opp-hz = /bits/ 64 <530000000>;
-			opp-microvolt = <725000 700000 800000>;
+			opp-microvolt = <725000>;
+		};
+
+		opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+			opp-microvolt = <793750>;
 		};
 	};
 
@@ -655,7 +660,7 @@
 &gpu {
 	assigned-clocks = <&topckgen CLK_TOP_MUX_MFG>;
 	assigned-clock-parents = <&topckgen CLK_TOP_MFGPLL_CK>;
-	mali-supply = <&mt6356_vcore>;
+	mali-supply = <&dvfsrc_vcore>;
 	operating-points-v2 = <&gpu_opp_table>;
 	status = "okay";
 };
@@ -974,7 +979,14 @@
 };
 
 &dvfsrc {
+	vcore-supply = <&mt6356_vcore>;
 	status = "okay";
+
+	dvfsrc_vcore: regulator {
+		regulator-name = "dvfsrc-vcore";
+		regulator-min-microvolt = <725000>;
+		regulator-max-microvolt = <793750>;
+	};
 };
 
 &seninf {
