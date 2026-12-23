@@ -25,6 +25,12 @@ properties:
   reg:
     maxItems: 1
 
+  cellwise,charge-monitor:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Current monitor measuring the same battery through a shunt. The
+      CW2015 provides the absolute state of charge for this battery.
+
   cellwise,battery-profile:
     description: |
       This property specifies characteristics of the battery used. The format
@@ -76,6 +82,7 @@ allOf:
 
     else:
       properties:
+        cellwise,charge-monitor: false
         cellwise,battery-profile:
           minItems: 80
           maxItems: 80
