@@ -658,7 +658,10 @@ static int mt6356_mono_event(struct snd_soc_dapm_widget *w,
 
 static const DECLARE_TLV_DB_SCALE(mt6356_mic_gain, 0, 600, 0);
 
-static const char * const mt6356_gain_text[] = { "-40 dB", "-10 dB" };
+static const char * const mt6356_gain_text[] = {
+	"-40 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB",
+};
+
 static const char * const mt6356_ear_gain_text[] = {
 	"-40 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB", "-6 dB",
 	"-5 dB", "-4 dB", "-3 dB", "-2 dB", "-1 dB", "0 dB",
