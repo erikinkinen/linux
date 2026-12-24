@@ -24,6 +24,7 @@ static int mt6763_call_close(struct mt6763_card *priv)
 	ret = mt6763_pcm2_capture(priv->afe, false);
 	err = mt6763_pcm2_rate(priv->afe, 0);
 	ret = ret ?: err;
+	mt6356_speech_release(priv->codec_component);
 	if (mt6763_modem) {
 		err = mt6763_modem->stop(mt6763_modem_data);
 		ret = ret ?: err;
@@ -124,16 +125,17 @@ static int mt6763_call_configure(struct mt6763_card *priv, unsigned int route,
 		ret = -ENODEV;
 	if (!ret)
 		ret = mt6763_pcm2_rate(priv->afe, gain.rate);
-	if (!ret)
+	if (!ret && !priv->playback_muted)
 		ret = mt6763_modem->mute(mt6763_modem_data, false, false);
 	if (!ret) {
 		priv->route = route;
-		priv->level = level;
 		if (capture)
 			ret = mt6763_call_capture(priv, true);
 	}
 	if (ret)
 		mt6763_call_close(priv);
+	else
+		priv->level = level;
 	return ret;
 }
 
@@ -195,6 +197,36 @@ static int mt6763_capture_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem
 	return ret ?: 1;
 }
 
+/* The lowest factory step is audible. Keep receive mute independent of
+ * the speech level and of the two transmit gates across reconfiguration.
+ */
+static int mt6763_playback_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	guard(mutex)(&mt6763_call_lock);
+	value->value.integer.value[0] = !mt6763_control_card(kcontrol)->playback_muted;
+	return 0;
+}
+
+static int mt6763_playback_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
+{
+	struct mt6763_card *priv = mt6763_control_card(kcontrol);
+	bool mute = !value->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&mt6763_call_lock);
+	if (mute == priv->playback_muted)
+		return 0;
+	if (priv->route) {
+		ret = mt6763_modem->mute(mt6763_modem_data, false, mute);
+		if (ret) {
+			mt6763_call_close(priv);
+			return ret;
+		}
+	}
+	priv->playback_muted = mute;
+	return 1;
+}
+
 static int mt6763_level_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
 {
 	guard(mutex)(&mt6763_call_lock);
@@ -221,6 +253,8 @@ static int mt6763_level_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_v
 static const struct snd_kcontrol_new mt6763_call_controls[] = {
 	SOC_ENUM_EXT("MD1 Speech Route", mt6763_route_enum, mt6763_route_get, mt6763_route_put),
 	SOC_SINGLE_BOOL_EXT("MD1 Voice Capture Switch", 0, mt6763_capture_get, mt6763_capture_put),
+	SOC_SINGLE_BOOL_EXT("MD1 Voice Playback Switch", 0,
+			    mt6763_playback_get, mt6763_playback_put),
 	SOC_SINGLE_EXT("MD1 Voice Playback Volume", SND_SOC_NOPM, 0, 6, 0,
 		       mt6763_level_get, mt6763_level_put),
 };

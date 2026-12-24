@@ -39,6 +39,7 @@ struct mt6763_card {
 	unsigned int route;
 	unsigned int level;
 	bool capture;
+	bool playback_muted;
 	struct snd_soc_jack_gpio hp_det;
 	struct snd_soc_dai_link links[ARRAY_SIZE(mt6763_pcm_names)];
 	struct snd_soc_dai_link_component cpus[ARRAY_SIZE(mt6763_pcm_names)];

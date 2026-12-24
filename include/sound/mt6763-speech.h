@@ -15,7 +15,7 @@ enum mt6763_speech_route {
 struct mt6763_speech_gain {
 	unsigned int rate;
 	u8 mic;
-	u8 output;
+	s8 output_db;
 };
 
 /* The MT6293 rings are available only between HS2 and transport shutdown. */

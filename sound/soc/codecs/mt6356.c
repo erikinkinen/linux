@@ -86,8 +86,9 @@
 #define MT6356_MTKAIF_GPIO		0x0249
 #define MT6356_MIC_GAIN			GENMASK(10, 8)
 #define MT6356_HP_GAIN_MASK		(GENMASK(11, 7) | GENMASK(4, 0))
-#define MT6356_HP_GAIN_MIN		(0x1f << 7 | 0x1f)
-#define MT6356_HP_GAIN_MAX		(0x12 << 7 | 0x12)
+#define MT6356_GAIN_N40DB		0x1f
+#define MT6356_GAIN_N10DB		0x12
+#define MT6356_HP_GAIN_MIN		((MT6356_GAIN_N40DB << 7) | MT6356_GAIN_N40DB)
 #define MT6356_HP_MAIN_L		GENMASK(10, 8)
 #define MT6356_HP_MAIN_R		GENMASK(13, 11)
 #define MT6356_HP_AUX_GAIN		GENMASK(15, 12)
@@ -107,6 +108,9 @@ struct mt6356_priv {
 	unsigned int ear_gain;
 	unsigned int lineout_gain;
 	u16 mono_driver;
+	/* PCM2 owns the converters while this route-specific gain is armed. */
+	u16 speech_reg;
+	u16 speech_code;
 };
 
 struct mt6356_step {
@@ -472,6 +476,19 @@ static const struct mt6356_step mt6356_dl_off[] = {
 	{ MT6356_GPIO_MODE2, 0x0fff, 0 },
 };
 
+static u16 mt6356_gain_code(struct mt6356_priv *priv, u16 reg, bool high)
+{
+	if (priv->speech_reg == reg)
+		return priv->speech_code;
+
+	return high ? MT6356_GAIN_N10DB : MT6356_GAIN_N40DB;
+}
+
+static u16 mt6356_stereo_gain(u16 code)
+{
+	return (code << 7) | code;
+}
+
 /*
  * Bring up both output stages in eight steps before reducing the auxiliary
  * feedback gain in sixteen steps. Then open the auxiliary feedback loop
@@ -479,10 +496,15 @@ static const struct mt6356_step mt6356_dl_off[] = {
  */
 static int mt6356_hp_ramp(struct mt6356_priv *priv, bool up)
 {
-	unsigned int i, val, delay;
+	unsigned int gain = mt6356_gain_code(priv, MT6356_ZCD_CON2, priv->hp_gain);
+	unsigned int i, val, delay, steps = 25;
 	int ret, err = 0;
 
-	while (up ? priv->hp_steps < 26 : priv->hp_steps > 0) {
+	/* Start at -40 dB, skip the reserved codes and step from -10 dB. */
+	if (gain != MT6356_GAIN_N40DB)
+		steps += MT6356_GAIN_N10DB - gain + 1;
+
+	while (up ? priv->hp_steps < steps : priv->hp_steps > 0) {
 		delay = 600;
 		i = up ? priv->hp_steps++ : --priv->hp_steps;
 		if (i < 8) {
@@ -498,13 +520,13 @@ static int mt6356_hp_ramp(struct mt6356_priv *priv, bool up)
 			ret = regmap_update_bits(priv->regmap, MT6356_AUDDEC_ANA_CON1,
 						 0x0030, up ? 0 : 0x0030);
 		} else {
-			/* Codes 0x13 through 0x1e are reserved. */
-			if (!priv->hp_gain)
-				continue;
+			/* On shutdown undo only the steps already attempted. */
+			val = MT6356_GAIN_N10DB - (i - 25);
+			if (!up)
+				val = i == 25 ? MT6356_GAIN_N40DB : val + 1;
 			delay = 200;
-			val = up ? MT6356_HP_GAIN_MAX : MT6356_HP_GAIN_MIN;
 			ret = regmap_update_bits(priv->regmap, MT6356_ZCD_CON2,
-						 MT6356_HP_GAIN_MASK, val);
+						 MT6356_HP_GAIN_MASK, mt6356_stereo_gain(val));
 		}
 		if (ret && up)
 			return ret;
@@ -570,8 +592,7 @@ static int mt6356_mono_event(struct snd_soc_dapm_widget *w,
 	u16 bias = lineout ? BIT(8) : BIT(7);
 	u16 level = lineout ? MT6356_ZCD_CON1 : MT6356_ZCD_CON3;
 	u16 mask = lineout ? MT6356_HP_GAIN_MASK : 0x001f;
-	u16 gain = lineout ? (priv->lineout_gain ? MT6356_HP_GAIN_MAX : MT6356_HP_GAIN_MIN) :
-			     (priv->ear_gain ? 0x12 : 0x1f);
+	u16 gain = mt6356_gain_code(priv, level, lineout ? priv->lineout_gain : priv->ear_gain);
 	const struct mt6356_step mono_on[] = {
 		{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0 },
 		{ reg, 0xffff, 0 },
@@ -589,7 +610,7 @@ static int mt6356_mono_event(struct snd_soc_dapm_widget *w,
 		{ reg, 0xffff, bias },
 		{ reg, 0xffff, bias | BIT(1) },
 		{ reg, 0xffff, bias | 0x3 },
-		{ level, mask, gain, 200 },
+		{ level, mask, lineout ? mt6356_stereo_gain(gain) : gain, 200 },
 		{ MT6356_AUDDEC_ANA_CON13, BIT(0), BIT(0) },
 		{ MT6356_AUDDEC_ANA_CON0, 0xffff, 0x0009 },
 		{ MT6356_AUDDEC_ANA_CON9, 0xffff, 0x0201, 100 },
@@ -693,15 +714,21 @@ static int mt6356_gain_put(struct snd_kcontrol *kcontrol,
 	return ret;
 }
 
-/* Program the two protected output steps only while the amplifier is off. */
+/* Keep the calibrated call gain separate from the two media settings. */
 int mt6356_speech_gain(struct snd_soc_component *component, enum mt6763_speech_route route,
 		       const struct mt6763_speech_gain *gain)
 {
+	static const u16 outputs[] = {
+		[MT6763_HANDSET] = MT6356_ZCD_CON3,
+		[MT6763_HEADSET] = MT6356_ZCD_CON2,
+		[MT6763_SPEAKER] = MT6356_ZCD_CON1,
+	};
 	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
-	unsigned int *outputs[] = { &priv->ear_gain, &priv->hp_gain, &priv->lineout_gain };
+	int db = gain->output_db;
 	int ret;
 
-	if ((unsigned int)route >= ARRAY_SIZE(outputs) || gain->mic > 5 || gain->output > 1)
+	if ((unsigned int)route >= ARRAY_SIZE(outputs) || gain->mic > 5 ||
+	    (db != -40 && (db < -10 || db > 8)))
 		return -EINVAL;
 	snd_soc_dapm_mutex_lock(component->card);
 	if (priv->mono_driver || priv->hp_steps) {
@@ -709,13 +736,25 @@ int mt6356_speech_gain(struct snd_soc_component *component, enum mt6763_speech_r
 	} else {
 		ret = regmap_update_bits(priv->regmap, MT6356_AUDENC_ANA_CON0,
 					 MT6356_MIC_GAIN, FIELD_PREP(MT6356_MIC_GAIN, gain->mic));
-		if (!ret)
-			*outputs[route] = gain->output;
+		if (!ret) {
+			priv->speech_reg = outputs[route];
+			priv->speech_code = db == -40 ? MT6356_GAIN_N40DB : 8 - db;
+		}
 	}
 	snd_soc_dapm_mutex_unlock(component->card);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(mt6356_speech_gain);
+
+void mt6356_speech_release(struct snd_soc_component *component)
+{
+	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
+
+	snd_soc_dapm_mutex_lock(component->card);
+	priv->speech_reg = 0;
+	snd_soc_dapm_mutex_unlock(component->card);
+}
+EXPORT_SYMBOL_GPL(mt6356_speech_release);
 
 static const struct snd_kcontrol_new mt6356_controls[] = {
 	SOC_ENUM_EXT("Headphone Playback Gain", mt6356_hp_gain,
