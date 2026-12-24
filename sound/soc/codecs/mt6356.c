@@ -476,12 +476,13 @@ static const struct mt6356_step mt6356_dl_off[] = {
 	{ MT6356_GPIO_MODE2, 0x0fff, 0 },
 };
 
-static u16 mt6356_gain_code(struct mt6356_priv *priv, u16 reg, bool high)
+static u16 mt6356_gain_code(struct mt6356_priv *priv, u16 reg, unsigned int step)
 {
 	if (priv->speech_reg == reg)
 		return priv->speech_code;
 
-	return high ? MT6356_GAIN_N10DB : MT6356_GAIN_N40DB;
+	/* Beyond the -40 dB park setting the PGA counts down from -10 dB. */
+	return step ? MT6356_GAIN_N10DB - (step - 1) : MT6356_GAIN_N40DB;
 }
 
 static u16 mt6356_stereo_gain(u16 code)
@@ -658,9 +659,14 @@ static int mt6356_mono_event(struct snd_soc_dapm_widget *w,
 static const DECLARE_TLV_DB_SCALE(mt6356_mic_gain, 0, 600, 0);
 
 static const char * const mt6356_gain_text[] = { "-40 dB", "-10 dB" };
-static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_gain_text);
-static SOC_ENUM_SINGLE_EXT_DECL(mt6356_ear_gain, mt6356_gain_text);
+static const char * const mt6356_ear_gain_text[] = {
+	"-40 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB", "-6 dB",
+	"-5 dB", "-4 dB", "-3 dB", "-2 dB", "-1 dB", "0 dB",
+	"+1 dB", "+2 dB", "+3 dB", "+4 dB", "+5 dB", "+6 dB",
+};
 
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_gain_text);
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_ear_gain, mt6356_ear_gain_text);
 static SOC_ENUM_SINGLE_EXT_DECL(mt6356_lineout_gain, mt6356_gain_text);
 
 static unsigned int *mt6356_gain_setting(struct mt6356_priv *priv,
@@ -693,13 +699,14 @@ static int mt6356_gain_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 	struct mt6356_priv *priv = snd_soc_component_get_drvdata(component);
 	unsigned int *setting = mt6356_gain_setting(priv, kcontrol);
+	const struct soc_enum *e = (const struct soc_enum *)kcontrol->private_value;
 	unsigned int gain = ucontrol->value.enumerated.item[0];
 	int ret = 0;
 
-	if (gain >= ARRAY_SIZE(mt6356_gain_text))
+	if (gain >= e->items)
 		return -EINVAL;
 
-	/* Only switch the 30 dB step with the outputs pulled down. */
+	/* Only change gain with the outputs pulled down. */
 	snd_soc_dapm_mutex_lock(component->card);
 	if (gain != *setting) {
 		if (priv->mono_driver || priv->hp_steps) {
@@ -714,7 +721,7 @@ static int mt6356_gain_put(struct snd_kcontrol *kcontrol,
 	return ret;
 }
 
-/* Keep the calibrated call gain separate from the two media settings. */
+/* Keep the calibrated call gain separate from playback controls. */
 int mt6356_speech_gain(struct snd_soc_component *component, enum mt6763_speech_route route,
 		       const struct mt6763_speech_gain *gain)
 {
