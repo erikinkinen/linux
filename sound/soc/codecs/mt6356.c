@@ -665,9 +665,13 @@ static const char * const mt6356_ear_gain_text[] = {
 	"+1 dB", "+2 dB", "+3 dB", "+4 dB", "+5 dB", "+6 dB",
 };
 
+static const char * const mt6356_lineout_gain_text[] = {
+	"-40 dB", "-10 dB", "-9 dB", "-8 dB", "-7 dB", "-6 dB", "-5 dB",
+};
+
 static SOC_ENUM_SINGLE_EXT_DECL(mt6356_hp_gain, mt6356_gain_text);
 static SOC_ENUM_SINGLE_EXT_DECL(mt6356_ear_gain, mt6356_ear_gain_text);
-static SOC_ENUM_SINGLE_EXT_DECL(mt6356_lineout_gain, mt6356_gain_text);
+static SOC_ENUM_SINGLE_EXT_DECL(mt6356_lineout_gain, mt6356_lineout_gain_text);
 
 static unsigned int *mt6356_gain_setting(struct mt6356_priv *priv,
 					 struct snd_kcontrol *kcontrol)
