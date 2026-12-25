@@ -206,6 +206,16 @@ void wwan_port_txon(struct wwan_port *port);
 void *wwan_port_get_drvdata(struct wwan_port *port);
 
 /**
+ * wwan_port_get_wwan_device - Get the WWAN device hosting a port
+ * @port: Registered WWAN port
+ *
+ * Return: The port's parent WWAN device, without taking a reference.
+ * The caller must keep @port registered while using the pointer and remove
+ * any child devices it creates before calling wwan_remove_port().
+ */
+struct device *wwan_port_get_wwan_device(struct wwan_port *port);
+
+/**
  * struct wwan_netdev_priv - WWAN core network device private data
  * @link_id: WWAN device data link id
  * @drv_priv: driver private data area, size is determined in &wwan_ops

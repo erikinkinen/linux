@@ -797,6 +797,12 @@ void *wwan_port_get_drvdata(struct wwan_port *port)
 }
 EXPORT_SYMBOL_GPL(wwan_port_get_drvdata);
 
+struct device *wwan_port_get_wwan_device(struct wwan_port *port)
+{
+	return port->dev.parent;
+}
+EXPORT_SYMBOL_GPL(wwan_port_get_wwan_device);
+
 static int wwan_port_op_start(struct wwan_port *port)
 {
 	int ret = 0;
