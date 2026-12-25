@@ -92,6 +92,15 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 
+		/* U-Boot enables this node only after a complete factory import. */
+		nvmem@51800000 {
+			compatible = "volla,yggdrasil-modem-files";
+			reg = <0 0x51800000 0 0x400000>;
+			no-map;
+			read-only;
+			status = "disabled";
+		};
+
 		/* Enabled only after the bootloader has populated the cells. */
 		nvmem@51ff0000 {
 			compatible = "volla,yggdrasil-radio-calibration", "nvmem-rmem";
