@@ -14,13 +14,18 @@ allOf:
 
 properties:
   compatible:
-    items:
-      - enum:
-          - mobileye,eyeq5-bootloader-config
-          - raspberrypi,bootloader-config
-          - raspberrypi,bootloader-public-key
-          - volla,yggdrasil-radio-calibration
-      - const: nvmem-rmem
+    oneOf:
+      - description: |
+          The modem archive contains device-specific factory data. Do not
+          fall back to a provider without privileged read access controls.
+        const: volla,yggdrasil-modem-files
+      - items:
+          - enum:
+              - mobileye,eyeq5-bootloader-config
+              - raspberrypi,bootloader-config
+              - raspberrypi,bootloader-public-key
+              - volla,yggdrasil-radio-calibration
+          - const: nvmem-rmem
 
   reg:
     maxItems: 1
