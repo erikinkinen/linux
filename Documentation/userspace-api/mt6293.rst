@@ -10,6 +10,11 @@ port. The MT6763 modem driver exposes an experimental control device at
 node is mode 0600 and ioctls require CAP_SYS_ADMIN and CAP_NET_ADMIN.
 The commands are defined in ``<linux/mt6293.h>``.
 
+The platform device exposes the modem's ``manufacturer`` and ``product``
+in sysfs, as described in Documentation/ABI/testing/sysfs-driver-mt6763-md1.
+These attributes identify the hardware shared by both subscriptions and
+can be read while the modem is off.
+
 ``MT6293_CHECK``
     No argument. Return zero if the controller is idle and the current
     firmware handoff and EMI layout are eligible for preparation.

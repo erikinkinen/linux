@@ -24,6 +24,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
@@ -84,7 +85,13 @@ enum md1_state {
 	MD1_STATE_FAILED,
 };
 
+struct md1_soc_data {
+	const char *manufacturer;
+	const char *product;
+};
+
 struct mt6763_md1 {
+	const struct md1_soc_data *soc;
 	struct md1_control *ctl;
 	struct md1_session *session;
 	struct md1_wwan *wwan;
@@ -1848,6 +1855,29 @@ static int md1_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 	return NOTIFY_OK;
 }
 
+static ssize_t manufacturer_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const struct mt6763_md1 *md = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n", md->soc->manufacturer);
+}
+static DEVICE_ATTR_RO(manufacturer);
+
+static ssize_t product_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const struct mt6763_md1 *md = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%s\n", md->soc->product);
+}
+static DEVICE_ATTR_RO(product);
+
+static struct attribute *md1_attrs[] = {
+	&dev_attr_manufacturer.attr,
+	&dev_attr_product.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(md1);
+
 static int mt6763_md1_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1857,6 +1887,9 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	md = devm_kzalloc_obj(dev, *md);
 	if (!md)
 		return -ENOMEM;
+	md->soc = device_get_match_data(dev);
+	if (!md->soc)
+		return -ENODEV;
 	md->dev = dev;
 	mutex_init(&md->lock);
 	mutex_init(&md->ims.lock);
@@ -1988,8 +2021,13 @@ static void mt6763_md1_remove(struct platform_device *pdev)
 	rfkill_destroy(md->rfkill);
 }
 
+static const struct md1_soc_data mt6763_md1_data = {
+	.manufacturer = "MediaTek",
+	.product = "MT6293",
+};
+
 static const struct of_device_id mt6763_md1_match[] = {
-	{ .compatible = "mediatek,mt6763-md1" },
+	{ .compatible = "mediatek,mt6763-md1", .data = &mt6763_md1_data },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, mt6763_md1_match);
@@ -1999,6 +2037,7 @@ static struct platform_driver mt6763_md1_driver = {
 	.remove = mt6763_md1_remove,
 	.driver = {
 		.name = "mt6763-md1",
+		.dev_groups = md1_groups,
 		.suppress_bind_attrs = true,
 		.of_match_table = mt6763_md1_match,
 	},

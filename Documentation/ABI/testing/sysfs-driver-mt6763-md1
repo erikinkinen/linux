@@ -1,0 +1,18 @@
+What:		/sys/bus/platform/drivers/mt6763-md1/*/manufacturer
+Date:		December 2026
+Contact:	linux-mediatek@lists.infradead.org
+Description:
+		Read-only name of the integrated modem manufacturer, obtained
+		from the platform device's match data. Reading this attribute
+		does not power up the modem or require a SIM.
+Users:		ModemManager
+
+What:		/sys/bus/platform/drivers/mt6763-md1/*/product
+Date:		December 2026
+Contact:	linux-mediatek@lists.infradead.org
+Description:
+		Read-only model of the integrated modem, shared by all its
+		WWAN ports. For example, the modem in the MT6763 application
+		processor is an MT6293. The value comes from the platform
+		device's match data and is independent of the loaded firmware.
+Users:		ModemManager
