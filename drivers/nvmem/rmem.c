@@ -159,12 +159,13 @@ static const struct rmem_match_data rmem_eyeq5_match_data = {
 	.checksum = rmem_eyeq5_checksum,
 };
 
-static const struct rmem_match_data rmem_radio_match_data = {
+static const struct rmem_match_data rmem_private_match_data = {
 	.root_only = true,
 };
 
 static const struct of_device_id rmem_match[] = {
-	{ .compatible = "volla,yggdrasil-radio-calibration", .data = &rmem_radio_match_data },
+	{ .compatible = "volla,yggdrasil-modem-files", .data = &rmem_private_match_data },
+	{ .compatible = "volla,yggdrasil-radio-calibration", .data = &rmem_private_match_data },
 	{ .compatible = "mobileye,eyeq5-bootloader-config", .data = &rmem_eyeq5_match_data },
 	{ .compatible = "nvmem-rmem", },
 	{ /* sentinel */ },
