@@ -959,6 +959,9 @@ static int md1_native_dispatch(struct mt6763_md1 *md, struct ccci_ring *ring, u3
 			if (ret != 8 || hold_ms)
 				return -EPROTO;
 			ret = md1_wwan_attach(md);
+			/* Never carry a pre-attach indication into the ready session. */
+			if (!ret && md->peer_ws && atomic_read(&md->channels[MD1_PEER_WAKE].count))
+				return -ECONNABORTED;
 			if (!ret) {
 				md1_ims_online(&md->ims);
 				md1_speech_online(&md->speech);

@@ -26,6 +26,7 @@ struct md1_wwan {
 	struct net_device *ims;
 	struct sk_buff_head commands;
 	struct md1_packets packets;
+	bool managed;
 	bool opened;
 	bool tx_started;
 };

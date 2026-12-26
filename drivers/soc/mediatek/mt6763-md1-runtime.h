@@ -106,6 +106,7 @@ static int md1_runtime_header(struct mt6763_md1 *md, const struct ccci_fifo *rx,
 static int md1_runtime_events(struct mt6763_md1 *md)
 {
 	u32 expected = BIT(MD1_HS_SRAM_CH) | BIT(MD1_HS_CONTROL_CH);
+	u32 peer, delta;
 
 	if (md->rpc_replies)
 		expected |= BIT(1);
@@ -115,7 +116,15 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 	if (atomic_read(&md->wdt_count) ||
 	    (!md->wwan && md->rx_enabled && completion_done(&md->engine.event)))
 		return -EIO;
-	if (md->events & GENMASK(23, 16))
+	peer = atomic_read_acquire(&md->channels[MD1_PEER_WAKE].count);
+	delta = peer - md->peer_seen;
+	if ((md->events & GENMASK(23, 16) & ~BIT(MD1_PEER_WAKE)) ||
+	    READ_ONCE(md->peer_conflict))
+		return -ECONNABORTED;
+	/* The final check after WWAN detach sees already handled bits too. */
+	if (delta && (!md->peer_ws || !md->released || md->fault || !md->session ||
+		      !md->wwan || !md->wwan->managed || !md->wwan->port ||
+		      md->state != MD1_STATE_READY || md->hs_stage != CCCI_HS_DONE))
 		return -ECONNABORTED;
 	if (!md->session && md->frames) {
 		if (md->events != expected ||
@@ -126,6 +135,15 @@ static int md1_runtime_events(struct mt6763_md1 *md)
 	    (md->events & GENMASK(14, 8)))
 		return -EPROTO;
 
+	if (delta) {
+		md->peer_seen = peer;
+		if (!READ_ONCE(md->blocked) && !READ_ONCE(md->suspending)) {
+			/* Protect delivery for one second, without arming a wake IRQ. */
+			__pm_wakeup_event(md->peer_ws, MSEC_PER_SEC);
+			atomic64_add(delta, &md->peer_accepted);
+			atomic64_inc(&md->peer_holds);
+		}
+	}
 	return 0;
 }
 

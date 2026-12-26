@@ -24,6 +24,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_qos.h>
 #include <linux/pm_runtime.h>
+#include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -64,10 +65,15 @@
 #define MD1_EX_INIT_DONE	17
 #define MD1_EX_CLEAR_DONE	18
 #define MD1_EX_RESET		19
+#define MD1_PEER_WAKE		20
 #define MD1_EX_ACK		16
 #define MD1_EX_CLEAR_ACK	17
 #define MD1_CLOCK_MODE		GENMASK(9, 8)
 #define MD1_DRAM_MIN_KHZ	1500000
+
+static bool peer_notifications;
+module_param(peer_notifications, bool, 0400);
+MODULE_PARM_DESC(peer_notifications, "Accept MT6293 peer notifications during managed WWAN");
 
 struct md1_channel {
 	struct mbox_client client;
@@ -143,6 +149,13 @@ struct mt6763_md1 {
 	struct clk_bulk_data clks[3];
 	struct reset_control_bulk_data resets[3];
 	struct md1_channel channels[24];
+	struct wakeup_source *peer_ws;
+	atomic64_t peer_received;
+	atomic64_t peer_mixed;
+	atomic64_t peer_accepted;
+	atomic64_t peer_holds;
+	u32 peer_seen;
+	bool peer_conflict;
 	struct mt6763_ccci_layout layout;
 	struct mt6763_ccci_locks locks;
 	struct mt6763_ccci_policy policy;
@@ -263,6 +276,23 @@ static void md1_rx(struct mbox_client *client, void *data)
 	complete(&ch->rx);
 }
 
+static void md1_peer_rx(struct mbox_client *client, void *data)
+{
+	struct md1_channel *ch = container_of(client, struct md1_channel, client);
+	struct mt6763_md1 *md = container_of(ch, struct mt6763_md1, channels[MD1_PEER_WAKE]);
+
+	atomic64_inc(&md->peer_received);
+	/* A sibling fault can still be waiting for its own callback. */
+	if (!data || *(u32 *)data != BIT(MD1_PEER_WAKE)) {
+		WRITE_ONCE(md->peer_conflict, true);
+		if (data)
+			atomic64_inc(&md->peer_mixed);
+	}
+	/* Publish the bank check before the session worker sees the count. */
+	atomic_inc_return_release(&ch->count);
+	complete(&ch->rx);
+}
+
 static void md1_close(struct mt6763_md1 *md)
 {
 	for (int i = ARRAY_SIZE(md->channels) - 1; i >= 0; i--) {
@@ -273,16 +303,20 @@ static void md1_close(struct mt6763_md1 *md)
 			ch->chan = NULL;
 		}
 	}
+	if (md->peer_ws)
+		__pm_relax(md->peer_ws);
 }
 
 static int md1_open(struct mt6763_md1 *md)
 {
+	md->peer_seen = 0;
+	md->peer_conflict = false;
 	for (unsigned int i = 0; i < ARRAY_SIZE(md->channels); i++) {
 		struct md1_channel *ch = &md->channels[i];
 		struct mbox_chan *chan;
 
 		ch->client.dev = md->dev;
-		ch->client.rx_callback = md1_rx;
+		ch->client.rx_callback = i == MD1_PEER_WAKE ? md1_peer_rx : md1_rx;
 		init_completion(&ch->rx);
 		atomic_set(&ch->count, 0);
 		chan = mbox_request_channel(&ch->client, i);
@@ -1566,6 +1600,7 @@ static int md1_session_run(void *data, u64 fd, bool radio, bool managed)
 			ret = -ENOMEM;
 			goto out;
 		}
+		session->wwan->managed = managed;
 		skb_queue_head_init(&session->wwan->commands);
 	}
 	session->socket = sock;
@@ -1601,6 +1636,18 @@ static int md1_session_set(void *data, u64 fd)
 	return md1_debug_session(data, fd, false);
 }
 DEFINE_DEBUGFS_ATTRIBUTE(md1_session_fops, NULL, md1_session_set, "%llu\n");
+
+static int md1_peer_show(struct seq_file *s, void *unused)
+{
+	struct mt6763_md1 *md = s->private;
+
+	seq_printf(s, "enabled=%u hold_ms=%ld received=%lld mixed=%lld accepted=%lld holds=%lld\n",
+		   !!md->peer_ws, MSEC_PER_SEC, atomic64_read(&md->peer_received),
+		   atomic64_read(&md->peer_mixed), atomic64_read(&md->peer_accepted),
+		   atomic64_read(&md->peer_holds));
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(md1_peer);
 
 static int md1_status_show(struct seq_file *s, void *unused)
 {
@@ -1885,6 +1932,24 @@ static struct attribute *md1_attrs[] = {
 };
 ATTRIBUTE_GROUPS(md1);
 
+static void md1_peer_unregister(void *data)
+{
+	wakeup_source_unregister(data);
+}
+
+static int md1_peer_init(struct mt6763_md1 *md)
+{
+	if (!peer_notifications)
+		return 0;
+	if (!IS_ENABLED(CONFIG_PM_SLEEP) || !of_machine_is_compatible("volla,yggdrasil"))
+		return -EOPNOTSUPP;
+
+	md->peer_ws = wakeup_source_register(md->dev, "mt6763-md1-peer");
+	if (!md->peer_ws)
+		return -ENOMEM;
+	return devm_add_action_or_reset(md->dev, md1_peer_unregister, md->peer_ws);
+}
+
 static int mt6763_md1_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1965,6 +2030,10 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request modem watchdog interrupt\n");
 
+	ret = md1_peer_init(md);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot register modem peer wakeup source\n");
+
 	md->rfkill = rfkill_alloc("mt6763-md1", dev, RFKILL_TYPE_WWAN, &md1_rfkill_ops, md);
 	if (!md->rfkill)
 		return -ENOMEM;
@@ -2015,6 +2084,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 			    &md1_speech_ul_gain_fops);
 	debugfs_create_file("session", 0200, md->debugfs, md, &md1_session_fops);
 	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
+	debugfs_create_file("peer", 0400, md->debugfs, md, &md1_peer_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
 	return 0;
 }
