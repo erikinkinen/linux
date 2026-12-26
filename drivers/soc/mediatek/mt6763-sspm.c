@@ -5,6 +5,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/clk.h>
 #include <linux/cpu_pm.h>
+#include <linux/debugfs.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -15,6 +16,7 @@
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/sched/clock.h>
+#include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mt6763-sspm.h>
 #include <linux/string.h>
@@ -52,6 +54,7 @@ struct mt6763_sspm {
 	struct notifier_block pm_notifier;
 	bool prepared;
 	struct regmap *spm;
+	struct dentry *wake_debug;
 };
 
 static int mt6763_sspm_pm_command(struct mt6763_sspm *sspm, u32 command)
@@ -113,7 +116,13 @@ static void mt6763_sspm_unregister_notifier(void *data)
 #define MT6763_SPM_FW_LP3_1CH	2
 #define MT6763_SUSPEND_FLAGS	(BIT(3) | BIT(4) | BIT(7) | BIT(8) | BIT(19))
 #define MT6763_CPU_SUSPEND_STATE	0x01010005
+#define MT6763_PCM_REG_DATA_INI	0x028
 #define MT6763_SPM_IRQ_STA	0x158
+#define MT6763_SPM_WAKEUP_STA	0x15c
+#define MT6763_SPM_BSI_D0_SR	0x41c
+#define MT6763_SPM_BSI_D1_SR	0x420
+#define MT6763_SPM_BSI_D2_SR	0x424
+#define MT6763_SPM_SW_RSV_0	0x608
 #define MT6763_SLEEP_TIMER_HZ	32768U
 /* Reserve the firmware watchdog's additional 30 seconds in the 32-bit counter. */
 #define MT6763_SLEEP_TIMER_MAX	(U32_MAX - 30 * MT6763_SLEEP_TIMER_HZ)
@@ -216,15 +225,101 @@ put_emi:
 	return 0;
 }
 
-/* Test-only readback of documented SPM registers, through its owned regmap. */
-static void mt6763_sleep_snapshot(struct mt6763_sspm *sspm, const char *stage)
+struct mt6763_wake_sample {
+	int error;
+	u32 bits;
+};
+
+struct mt6763_sleep_record {
+	u64 seq;
+	const char *phase;
+	int resume;
+	int watchdog;
+	struct mt6763_wake_sample before;
+	struct mt6763_wake_sample returned;
+	int saved;
+	u32 r12;
+	u32 timer;
+	u32 misc;
+};
+
+/* The PM core serializes begin through end for this single platform. */
+static struct mt6763_sleep_record sleep_record;
+static struct mt6763_sleep_record last_sleep;
+static DEFINE_SPINLOCK(sleep_lock);
+
+/*
+ * MT6763 state 5 firmware saves the PCM result in scratch registers.
+ * Read them before SSPM RESUME can reuse them. The program counter on
+ * assertion and the special event patterns invalidate the whole sample.
+ */
+static int mt6763_sleep_saved(struct regmap *spm)
 {
-	static const unsigned int offsets[] = { 0x1c, 0x30, 0x34, 0x154, 0x158, 0x15c };
+	unsigned int assertion, event, r12, misc, timer;
+	int ret;
+
+	ret = regmap_read(spm, MT6763_PCM_REG_DATA_INI, &assertion);
+	if (ret)
+		return ret;
+	if (assertion)
+		return -EIO;
+	ret = regmap_read(spm, MT6763_SPM_BSI_D2_SR, &event);
+	if (ret)
+		return ret;
+	if (event == 0x10000 || event == 0xf0000)
+		return -ECANCELED;
+	ret = regmap_read(spm, MT6763_SPM_SW_RSV_0, &r12);
+	if (ret)
+		return ret;
+	ret = regmap_read(spm, MT6763_SPM_BSI_D0_SR, &misc);
+	if (ret)
+		return ret;
+	ret = regmap_read(spm, MT6763_SPM_BSI_D1_SR, &timer);
+	if (ret)
+		return ret;
+
+	sleep_record.r12 = r12;
+	sleep_record.misc = misc;
+	sleep_record.timer = timer;
+	return 0;
+}
+
+static int mt6763_wake_show(struct seq_file *s, void *unused)
+{
+	struct mt6763_sleep_record r;
+
+	scoped_guard(spinlock, &sleep_lock)
+		r = last_sleep;
+	if (!r.seq)
+		return 0;
+
+	seq_printf(s, "state5 sample seq=%llu phase=%s resume=%d watchdog=%d ",
+		   r.seq, r.phase, r.resume, r.watchdog);
+	seq_printf(s, "before=%d/%08x raw=%d/%08x ",
+		   r.before.error, r.before.bits, r.returned.error, r.returned.bits);
+	seq_printf(s, "saved=%d r12=%08x timer=%u misc=%08x\n",
+		   r.saved, r.r12, r.timer, r.misc);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mt6763_wake);
+
+/* Reuse the diagnostic reads. SPM_WAKEUP_STA is not the saved PCM R12. */
+static void mt6763_sleep_snapshot(struct mt6763_sspm *sspm, const char *stage,
+				  struct mt6763_wake_sample *sample)
+{
+	static const unsigned int offsets[] = {
+		0x1c, 0x30, 0x34, 0x154, 0x158, MT6763_SPM_WAKEUP_STA,
+	};
 	unsigned int value, i;
 	int ret;
 
 	for (i = 0; i < ARRAY_SIZE(offsets); i++) {
 		ret = regmap_read(sspm->spm, offsets[i], &value);
+		if (sample && offsets[i] == MT6763_SPM_WAKEUP_STA) {
+			sample->error = ret;
+			if (!ret)
+				sample->bits = value;
+		}
 		if (ret)
 			dev_warn(sspm->dev, "%s SPM[%03x] read failed: %d\n",
 				 stage, offsets[i], ret);
@@ -250,8 +345,29 @@ static irqreturn_t mt6763_sleep_irq(int irq, void *data)
 
 static int mt6763_sleep_begin(suspend_state_t state)
 {
+	sleep_record = (typeof(sleep_record)) {
+		.seq = sleep_record.seq + 1,
+		.phase = "skipped",
+		.resume = -ENODATA,
+		.watchdog = -ENODATA,
+		.before.error = -ENODATA,
+		.returned.error = -ENODATA,
+		.saved = -ENODATA,
+	};
 	pm_set_suspend_via_firmware();
 	return 0;
+}
+
+static void mt6763_sleep_end(void)
+{
+	struct mt6763_sspm *sspm = sleep_sspm;
+
+	if (!sspm || sspm->sleep_abi != &mt6763_sleep_v1)
+		return;
+
+	/* Publish only complete samples, including aborted attempts. */
+	guard(spinlock)(&sleep_lock);
+	last_sleep = sleep_record;
 }
 
 static int mt6763_sleep_enter(suspend_state_t state)
@@ -261,9 +377,10 @@ static int mt6763_sleep_enter(suspend_state_t state)
 	unsigned int pcm_con1;
 	int ret, cleanup, wdt_ret;
 
+	sleep_record.phase = "aborted";
 	if (!sspm || !sspm->prepared || sspm->mailbox.poisoned)
 		return -EIO;
-	mt6763_sleep_snapshot(sspm, "before");
+	mt6763_sleep_snapshot(sspm, "before", &sleep_record.before);
 	/* Downstream refuses sleep when the SPM firmware is not loaded. */
 	arm_smccc_smc(sspm->sleep_abi->firmware_status, 0, 0, 0, 0, 0, 0, 0, &result);
 	if ((long)result.a0 <= 0) {
@@ -286,11 +403,15 @@ static int mt6763_sleep_enter(suspend_state_t state)
 				pm_set_resume_via_firmware();
 			dev_dbg(sspm->dev, "state5 sleep returned: %d\n", ret);
 			cpu_pm_exit();
-			mt6763_sleep_snapshot(sspm, "returned");
+			sleep_record.phase = ret ? "psci-error" : "returned";
+			if (!ret && sspm->sleep_abi == &mt6763_sleep_v1)
+				sleep_record.saved = mt6763_sleep_saved(sspm->spm);
+			mt6763_sleep_snapshot(sspm, "returned",
+					      ret ? NULL : &sleep_record.returned);
 		}
 	}
 	cleanup = mt6763_sspm_pm_command(sspm, MT6763_SSPM_RESUME);
-	mt6763_sleep_snapshot(sspm, "resumed");
+	mt6763_sleep_snapshot(sspm, "resumed", NULL);
 	/*
 	 * State5 arms the independent PCM watchdog. Downstream completes every
 	 * sleep attempt with this command; SSPM RESUME alone does not stop it.
@@ -303,7 +424,9 @@ static int mt6763_sleep_enter(suspend_state_t state)
 		wdt_ret = -EIO;
 	if (wdt_ret)
 		dev_err(sspm->dev, "PCM watchdog completion failed: %d\n", wdt_ret);
-	mt6763_sleep_snapshot(sspm, "completed");
+	mt6763_sleep_snapshot(sspm, "completed", NULL);
+	sleep_record.resume = cleanup;
+	sleep_record.watchdog = wdt_ret;
 	return ret ?: cleanup ?: wdt_ret;
 }
 
@@ -311,12 +434,16 @@ static const struct platform_suspend_ops mt6763_sleep_ops = {
 	.valid = suspend_valid_only_mem,
 	.begin = mt6763_sleep_begin,
 	.enter = mt6763_sleep_enter,
+	.end = mt6763_sleep_end,
 };
 
-static void mt6763_sleep_unregister(void *unused)
+static void mt6763_sleep_unregister(void *data)
 {
+	struct mt6763_sspm *sspm = data;
+
 	suspend_set_ops(NULL);
 	sleep_sspm = NULL;
+	debugfs_remove(sspm->wake_debug);
 }
 
 static int mt6763_sleep_register(struct platform_device *pdev,
@@ -360,11 +487,14 @@ static int mt6763_sleep_register(struct platform_device *pdev,
 		return dev_err_probe(sspm->dev, -EIO, "SPM firmware selection failed\n");
 	dev_dbg(sspm->dev, "SPM firmware index=%u, external buck=%u\n",
 		fw_index, external_buck);
-	mt6763_sleep_snapshot(sspm, "probe");
+	mt6763_sleep_snapshot(sspm, "probe", NULL);
+	if (sspm->sleep_abi == &mt6763_sleep_v1)
+		sspm->wake_debug = debugfs_create_file("mt6763-sspm-wake", 0400,
+						      NULL, NULL, &mt6763_wake_fops);
 	sleep_sspm = sspm;
 	suspend_set_ops(&mt6763_sleep_ops);
 	dev_info(sspm->dev, "state5 suspend enabled\n");
-	return devm_add_action_or_reset(&pdev->dev, mt6763_sleep_unregister, NULL);
+	return devm_add_action_or_reset(&pdev->dev, mt6763_sleep_unregister, sspm);
 }
 #else
 static int mt6763_sleep_register(struct platform_device *pdev,
