@@ -2,6 +2,7 @@
 /* MediaTek MT6763 Gen2 AHB WLAN station interface */
 
 #include <linux/bitfield.h>
+#include <linux/completion.h>
 #include <linux/crc32.h>
 #include <linux/delay.h>
 #include <linux/etherdevice.h>
@@ -64,6 +65,7 @@ enum mt6763_command {
 	CMD_TX_POWER = 0x28,
 	CMD_EFUSE = 0x31,
 	CMD_CAPABILITY = 0x80,
+	CMD_LINK_QUALITY = 0x81,
 	CMD_BASIC = 0xc1,
 	CMD_NVRAM = 0xef,
 };
@@ -71,6 +73,7 @@ enum mt6763_command {
 enum mt6763_event {
 	EVT_RESULT = 0x01,
 	EVT_CAPABILITY = 0x02,
+	EVT_LINK_QUALITY = 0x05,
 	EVT_BASIC = 0x09,
 	EVT_SCAN_DONE = 0x15,
 	EVT_CHANNEL = 0x18,
@@ -93,6 +96,10 @@ struct mt6763_wlan {
 	int irq;
 	/* Serializes HIF transfers, netdev and cfg80211 operations. */
 	struct mutex lock;
+	struct completion rate_done;
+	unsigned long rate_refresh;
+	u16 tx_rate;
+	u8 rate_seq;
 	struct delayed_work tx;
 	unsigned long deadline;
 	struct delayed_work timeout;
@@ -299,15 +306,34 @@ static int start_fw(struct mt6763_wlan *wl)
 /* Firmware commands share traffic class 4 with management and EAPOL.
  * Space out configuration writes and collect the returned credits.
  */
-static void set_cmd(struct mt6763_wlan *wl, u8 cmd, const u8 *data, size_t len)
+static u8 send_cmd(struct mt6763_wlan *wl, u8 cmd, bool set, const u8 *data, size_t len)
 {
 	u8 *buf = wl->txbuf;
 
+	lockdep_assert_held(&wl->lock);
+	/* Reserve sequence zero for unsolicited events when querying. */
+	if (!set && wl->seq == U8_MAX)
+		wl->seq = 0;
 	memset(buf, 0, ALIGN(8 + len, 4));
-	memcpy(buf + 8, data, len);
-	command(wl->regs, buf, cmd, true, ++wl->seq, len);
+	if (len)
+		memcpy(buf + 8, data, len);
+	command(wl->regs, buf, cmd, set, ++wl->seq, len);
 	usleep_range(5000, 6500);
 	readl(wl->regs + WTSR1);
+	return wl->seq;
+}
+
+static void set_cmd(struct mt6763_wlan *wl, u8 cmd, const u8 *data, size_t len)
+{
+	send_cmd(wl, cmd, true, data, len);
+}
+
+static void finish_rate_query(struct mt6763_wlan *wl)
+{
+	if (wl->rate_seq) {
+		wl->rate_seq = 0;
+		complete(&wl->rate_done);
+	}
 }
 
 static void active(struct mt6763_wlan *wl, bool enable)
@@ -623,6 +649,8 @@ static void leave(struct mt6763_wlan *wl, u16 reason, bool local)
 	wl->authorized = false;
 	wl->ptk = false;
 	wl->gtk = 0;
+	wl->tx_rate = 0;
+	finish_rate_query(wl);
 	if (wl->state == STA_UP) {
 		set_cmd(wl, CMD_PM_ABORT, abort, sizeof(abort));
 		update_bss(wl, false);
@@ -690,6 +718,7 @@ static void mgmt_rx(struct mt6763_wlan *wl, const u8 *f, int len, u8 chan, u8 rc
 		}
 		cancel_delayed_work(&wl->timeout);
 		wl->state = STA_UP;
+		wl->rate_refresh = jiffies;
 		update_bss(wl, true);
 		update_peer(wl, aid);
 		request_channel(wl, true);
@@ -784,19 +813,62 @@ static int change_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	return 0;
 }
 
+static bool station_matches(struct mt6763_wlan *wl, const u8 *mac)
+{
+	return wl->running && wl->state == STA_UP && ether_addr_equal(mac, wl->bssid);
+}
+
 static int get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 		       const u8 *mac, struct station_info *sinfo)
 {
 	struct mt6763_wlan *wl = wiphy_priv(wiphy);
+	bool query = false, timeout = false;
+
+	/* cfg80211 serializes readers with the wiphy mutex. Only the IRQ
+	 * path may consume events while the interface is running.
+	 */
+	scoped_guard(mutex, &wl->lock) {
+		if (!station_matches(wl, mac))
+			return -ENOENT;
+		if (wl->authorized && wl->ptk && time_after_eq(jiffies, wl->rate_refresh)) {
+			wl->rate_refresh = jiffies + HZ;
+			wl->tx_rate = 0;
+			reinit_completion(&wl->rate_done);
+			wl->rate_seq = send_cmd(wl, CMD_LINK_QUALITY, false, NULL, 0);
+			query = true;
+		}
+	}
+	if (query)
+		timeout = !wait_for_completion_timeout(&wl->rate_done, msecs_to_jiffies(100));
 
 	guard(mutex)(&wl->lock);
-	if (wl->state != STA_UP || !ether_addr_equal(mac, wl->bssid))
+	if (timeout) {
+		wl->rate_seq = 0;
+		wl->tx_rate = 0;
+	}
+	if (!station_matches(wl, mac))
 		return -ENOENT;
 	sinfo->filled = BIT_ULL(NL80211_STA_INFO_SIGNAL) | BIT_ULL(NL80211_STA_INFO_STA_FLAGS);
 	sinfo->signal = wl->rcpi / 2 - 110;
 	sinfo->sta_flags.mask = BIT(NL80211_STA_FLAG_AUTHORIZED);
 	sinfo->sta_flags.set = wl->authorized && wl->ptk ? sinfo->sta_flags.mask : 0;
+	if (sinfo->sta_flags.set && wl->tx_rate) {
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+		sinfo->txrate.legacy = wl->tx_rate;
+	}
 	return 0;
+}
+
+static int dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			int idx, u8 *mac, struct station_info *sinfo)
+{
+	struct mt6763_wlan *wl = wiphy_priv(wiphy);
+
+	if (idx)
+		return -ENOENT;
+	scoped_guard(mutex, &wl->lock)
+		ether_addr_copy(mac, wl->bssid);
+	return get_station(wiphy, wdev, mac, sinfo);
 }
 
 static void scan_cancel(struct wiphy *wiphy, struct wireless_dev *wdev);
@@ -812,14 +884,43 @@ static const struct cfg80211_ops station_ops = {
 	.disconnect = disconnect_sta,
 	.change_station = change_station,
 	.get_station = get_station,
+	.dump_station = dump_station,
 	.add_key = add_key,
 	.del_key = del_key,
 	.set_default_key = default_key,
 };
 
+/* Firmware reports 500 kbit/s units without a rate index or GI. */
+static u16 link_bitrate(struct mt6763_wlan *wl, u16 speed)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(rates); i++) {
+		if (speed == rates[i] && (wl->oper & BIT(wl->rates[i].hw_value)))
+			return speed * 5;
+	}
+	return 0;
+}
+
+static void receive_link_quality(struct mt6763_wlan *wl, const u8 *buf, int sz)
+{
+	if (!wl->rate_seq || buf[5] != wl->rate_seq || wl->state != STA_UP)
+		return;
+
+	/* The extended event carries a second, independent P2P result.
+	 * Use the station half only when firmware marked it ready.
+	 */
+	if (sz != 14 && (sz != 20 || buf[13] != 1))
+		return;
+
+	wl->tx_rate = link_bitrate(wl, get_unaligned_le16(buf + 10));
+	finish_rate_query(wl);
+}
+
 static void receive_event(struct mt6763_wlan *wl, u8 *buf, int sz)
 {
 	switch (buf[4]) {
+	case EVT_LINK_QUALITY:
+		receive_link_quality(wl, buf, sz);
+		break;
 	case EVT_SCAN_DONE:
 		if (sz >= 9 && buf[8] == wl->token)
 			scan_done(wl, false);
@@ -842,6 +943,8 @@ static void receive_event(struct mt6763_wlan *wl, u8 *buf, int sz)
 					     buf[8], buf[9]);
 			if (buf[8] == CMD_KEY)
 				leave(wl, WLAN_REASON_UNSPECIFIED, true);
+			if (sz == 12 && buf[8] == CMD_LINK_QUALITY && buf[5] == wl->rate_seq)
+				finish_rate_query(wl);
 		}
 		break;
 	}
@@ -1215,6 +1318,7 @@ static int mt6763_wlan_probe(struct platform_device *pdev)
 		goto free_fw;
 
 	mutex_init(&wl->lock);
+	init_completion(&wl->rate_done);
 	skb_queue_head_init(&wl->queue);
 	INIT_DELAYED_WORK(&wl->tx, tx_work);
 	INIT_DELAYED_WORK(&wl->timeout, request_timeout);
