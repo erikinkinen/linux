@@ -690,6 +690,16 @@ config US5182D
 	  This driver can also be built as a module.  If so, the module
 	  will be called us5182d.
 
+config V2000
+	tristate "Sensortek V2000 ambient light sensor"
+	depends on I2C
+	help
+	  Say Y here to read raw light measurements from the Sensortek
+	  V2000 ambient light sensor over I2C.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called v2000.
+
 config VCNL4000
 	tristate "VCNL4000/4010/4020/4200 combined ALS and proximity sensor"
 	select IIO_BUFFER
