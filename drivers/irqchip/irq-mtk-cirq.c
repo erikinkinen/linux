@@ -155,6 +155,8 @@ static struct irq_chip mtk_cirq_chip = {
 	.irq_unmask		= mtk_cirq_unmask,
 	.irq_eoi		= irq_chip_eoi_parent,
 	.irq_set_type		= mtk_cirq_set_type,
+	/* CIRQ latches unmasked inputs. The parent owns wake routing. */
+	.irq_set_wake		= irq_chip_set_wake_parent,
 	.irq_retrigger		= irq_chip_retrigger_hierarchy,
 #ifdef CONFIG_SMP
 	.irq_set_affinity	= irq_chip_set_affinity_parent,
