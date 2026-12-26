@@ -20,6 +20,7 @@
 #include <linux/of_device.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regmap.h>
 
 #define MTK_PMIC_RST_DU_MASK	GENMASK(9, 8)
@@ -232,6 +233,13 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 	struct mtk_pmic_keys_info *info = data;
 	u32 key_deb, pressed;
 
+	/*
+	 * The parent IRQ is shared with the RTC. Account the actual key
+	 * interrupt even if the user released the key before we resumed.
+	 */
+	if (info->wakeup && device_may_wakeup(info->keys->dev))
+		pm_wakeup_event(info->keys->dev, 0);
+
 	regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
 
 	key_deb &= info->regs->deb_mask;
@@ -292,6 +300,9 @@ static int mtk_pmic_keys_suspend(struct device *dev)
 	struct mtk_pmic_keys *keys = dev_get_drvdata(dev);
 	int index;
 
+	if (!device_may_wakeup(dev))
+		return 0;
+
 	for (index = 0; index < MTK_PMIC_MAX_KEY_COUNT; index++) {
 		if (keys->keys[index].wakeup) {
 			enable_irq_wake(keys->keys[index].irq);
@@ -307,6 +318,9 @@ static int mtk_pmic_keys_resume(struct device *dev)
 {
 	struct mtk_pmic_keys *keys = dev_get_drvdata(dev);
 	int index;
+
+	if (!device_may_wakeup(dev))
+		return 0;
 
 	for (index = 0; index < MTK_PMIC_MAX_KEY_COUNT; index++) {
 		if (keys->keys[index].wakeup) {
@@ -362,6 +376,7 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 	struct mtk_pmic_keys *keys;
 	const struct mtk_pmic_regs *mtk_pmic_regs;
 	struct input_dev *input_dev;
+	bool wakeup = false;
 	const struct of_device_id *of_id =
 		of_match_device(of_mtk_pmic_keys_match_tbl, &pdev->dev);
 
@@ -417,14 +432,22 @@ static int mtk_pmic_keys_probe(struct platform_device *pdev)
 			return error;
 		}
 
-		if (of_property_read_bool(child, "wakeup-source"))
+		if (of_property_read_bool(child, "wakeup-source")) {
 			keys->keys[index].wakeup = true;
+			wakeup = true;
+		}
 
 		error = mtk_pmic_key_setup(keys, &keys->keys[index]);
 		if (error)
 			return error;
 
 		index++;
+	}
+
+	if (wakeup) {
+		error = devm_device_init_wakeup(keys->dev);
+		if (error)
+			return error;
 	}
 
 	error = input_register_device(input_dev);
