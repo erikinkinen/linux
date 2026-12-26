@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/magnetometer/voltafield,af9133.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Voltafield AF9133 three-axis magnetometer
+
+maintainers:
+  - Linux IIO <linux-iio@vger.kernel.org>
+
+properties:
+  compatible:
+    const: voltafield,af9133
+
+  reg:
+    maxItems: 1
+
+  mount-matrix: true
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        magnetometer@c {
+            compatible = "voltafield,af9133";
+            reg = <0x0c>;
+        };
+    };
