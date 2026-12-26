@@ -181,6 +181,7 @@ static int md1_first_boot(struct mt6763_md1 *md)
 	writel(1, md->hw.boot);
 	md->released = true;
 	md->hw.boot_after = readl(md->hw.boot);
+	md1_account(&md->telemetry, MD1_RELEASE);
 	if (md->hw.boot_after != 1)
 		return -EIO;
 	ret = md1_switch_bus(md);
@@ -206,6 +207,7 @@ static int md1_first_boot(struct mt6763_md1 *md)
 		return ret;
 	memcpy(md->features, query.feature, sizeof(md->features));
 	md->hs_stage = CCCI_WAIT_HS2;
+	md1_account(&md->telemetry, MD1_HS1_ACCEPTED);
 
 	return 0;
 }

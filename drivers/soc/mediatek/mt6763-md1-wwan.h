@@ -300,6 +300,7 @@ static int md1_wwan_attach(struct mt6763_md1 *md)
 	int ret;
 
 	radio->packets.dev = md->dev;
+	radio->packets.telemetry = &md->telemetry;
 	radio->packets.dma = md->live_rx;
 	radio->packets.context = radio;
 	radio->packets.receive = md1_net_rx;

@@ -104,6 +104,7 @@ struct md1_tx_queue {
 };
 
 struct md1_packets {
+	struct md1_telemetry *telemetry;
 	struct device *dev;
 	struct md1_cldma *dma;
 	struct md1_tx_queue tx[CLDMA_TX_RINGS];
@@ -170,6 +171,7 @@ static int md1_tx_submit(struct md1_packets *packets, unsigned int q, u8 interfa
 	gpd->length = cpu_to_le16(length);
 	tx->count++;
 	md1_publish(gpd);
+	md1_account(packets->telemetry, MD1_TX_SUBMITTED);
 	return 0;
 }
 
@@ -197,6 +199,7 @@ static int md1_tx_done(struct md1_packets *packets, unsigned int q)
 				  ((tx->head + 1) % CLDMA_TX_COUNT) * sizeof(*gpd), 0);
 		tx->head = (tx->head + 1) % CLDMA_TX_COUNT;
 		tx->count--;
+		md1_account(packets->telemetry, MD1_TX_RECLAIMED);
 		done++;
 	}
 	return done;
@@ -224,6 +227,7 @@ static int md1_rx_done(struct md1_packets *packets)
 			break;
 		/* Never use a peer-provided address or size for DMA accounting. */
 		dma_rmb();
+		md1_account(packets->telemetry, MD1_RX_RETURNED);
 		length = le16_to_cpu(gpd->length);
 		if (length <= MD1_LHIF_SIZE || length > CLDMA_RX_SIZE)
 			return -EMSGSIZE;
@@ -242,6 +246,7 @@ static int md1_rx_done(struct md1_packets *packets)
 		*gpd = expected;
 		md1_publish(gpd);
 		packets->rx = next;
+		md1_account(packets->telemetry, MD1_RX_REPOSTED);
 		done++;
 	}
 	return done;
@@ -282,6 +287,7 @@ static void md1_cancel_packets(struct md1_packets *packets)
 			md1_tx_free(packets->dev, &tx->buffers[tx->head]);
 			tx->head = (tx->head + 1) % CLDMA_TX_COUNT;
 			tx->count--;
+			md1_account(packets->telemetry, MD1_TX_CANCELLED);
 		}
 	}
 }

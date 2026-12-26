@@ -45,7 +45,7 @@ static int md1_live_rx_start(struct mt6763_md1 *md)
 		return ret;
 
 	reinit_completion(&engine->event);
-	ret = md1_dma_post(engine, dma->descriptors, false);
+	ret = md1_dma_post(engine, dma->descriptors, false, &md->telemetry);
 	if (ret)
 		return ret;
 
@@ -97,6 +97,7 @@ static int md1_live_rx_finish(struct mt6763_md1 *md)
 	md1_free_queues(md->dev, dma);
 	kfree(dma);
 	md->live_rx = NULL;
+	md1_account(&md->telemetry, MD1_RX_RETIRED);
 	return ret;
 }
 

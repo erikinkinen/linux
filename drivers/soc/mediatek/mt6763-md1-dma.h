@@ -265,7 +265,8 @@ static void md1_publish(struct cldma_gpd *gpd)
 }
 
 /* The unowned head prevents a fetch until the rest of the ring is ready. */
-static int md1_dma_post(struct md1_engine *engine, struct cldma_gpd *ring, bool resume)
+static int md1_dma_post(struct md1_engine *engine, struct cldma_gpd *ring, bool resume,
+			struct md1_telemetry *telemetry)
 {
 	void __iomem *pd = engine->pd;
 	u32 command = resume ? CLDMA_RX_RESUME : CLDMA_RX_START;
@@ -275,6 +276,7 @@ static int md1_dma_post(struct md1_engine *engine, struct cldma_gpd *ring, bool 
 	for (int i = CLDMA_RX_COUNT - 1; i >= 0; i--)
 		md1_publish(&ring[i]);
 	engine->stats.posted = CLDMA_RX_COUNT;
+	md1_account(telemetry, MD1_RX_POSTED);
 	writel(BIT(0), pd + command);
 	readl(pd + command);
 	ret = readl_poll_timeout(engine->ao + CLDMA_RX_ACTIVE, value, value & BIT(0), 5, 20000);
@@ -326,7 +328,7 @@ static int md1_dma_empty(struct md1_engine *engine, dma_addr_t base,
 	    stats->cursors != CLDMA_TX_QUEUES || readl(pd + CLDMA_RX_STATUS))
 		return -EIO;
 
-	return ring ? md1_dma_post(engine, ring, true) : 0;
+	return ring ? md1_dma_post(engine, ring, true, NULL) : 0;
 }
 
 /*

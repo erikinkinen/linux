@@ -34,6 +34,7 @@
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mt6763-dvfsrc.h>
 #include <linux/suspend.h>
+#include <linux/timekeeping.h>
 #include <linux/unaligned.h>
 #include <linux/wwan.h>
 #include <net/sock.h>
@@ -46,6 +47,7 @@
 #include "mt6763-ccci-hs.h"
 #include "mt6763-md1-ims.h"
 #include "mt6763-md1-speech.h"
+#include "mt6763-md1-telemetry.h"
 #include "mt6763-md1-dma.h"
 #include "mt6763-md1-pll.h"
 #include "mt6763-md1-power.h"
@@ -127,6 +129,7 @@ struct mt6763_md1 {
 	u32 samples;
 	struct md1_hw hw;
 	struct md1_engine engine;
+	struct md1_telemetry telemetry;
 	int wdt_irq;
 	struct completion wdt_event;
 	atomic_t wdt_count;
@@ -184,6 +187,8 @@ static void md1_transition(struct mt6763_md1 *md, enum md1_state state)
 	lockdep_assert_held(&md->lock);
 	md->history = (md->history << 4) | state;
 	md->state = state;
+	scoped_guard(spinlock, &md->telemetry.lock)
+		md->telemetry.live.state = state;
 }
 
 static bool md1_matches(struct regmap *map, u32 offset, u32 mask, u32 expected)
@@ -811,7 +816,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 
 		ret = md1_dma_program(&md->engine, dma->dma);
 		if (!ret && (request == MD1_RX_START || md1_exception_test(request)))
-			ret = md1_dma_post(&md->engine, dma->descriptors, false);
+			ret = md1_dma_post(&md->engine, dma->descriptors, false, NULL);
 		else if (!ret)
 			ret = md1_dma_empty(&md->engine, dma->dma, rx,
 					    request == MD1_TIMEOUT);
@@ -1844,11 +1849,13 @@ static int md1_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 			mutex_unlock(&md->lock);
 			return NOTIFY_BAD;
 		}
+		md1_pm_snapshot(&md->telemetry, true);
 		mutex_unlock(&md->lock);
 		break;
 	case PM_POST_SUSPEND:
 	case PM_POST_HIBERNATION:
 	case PM_POST_RESTORE:
+		md1_pm_snapshot(&md->telemetry, false);
 		WRITE_ONCE(md->suspending, false);
 		break;
 	}
@@ -1892,6 +1899,8 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return -ENODEV;
 	md->dev = dev;
 	mutex_init(&md->lock);
+	spin_lock_init(&md->telemetry.lock);
+	md->telemetry.bind_ns = ktime_get_boottime_ns();
 	mutex_init(&md->ims.lock);
 	mutex_init(&md->speech.lock);
 	mutex_init(&md->speech.writer);
@@ -1984,6 +1993,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, md);
 	md->debugfs = debugfs_create_dir("mt6763-md1", NULL);
 	debugfs_create_file("status", 0400, md->debugfs, md, &md1_status_fops);
+	debugfs_create_file("telemetry", 0400, md->debugfs, &md->telemetry, &md1_telemetry_fops);
 	debugfs_create_file("request", 0200, md->debugfs, md, &md1_request_fops);
 	debugfs_create_file("radio", 0200, md->debugfs, md, &md1_radio_fops);
 	debugfs_create_file("ims", 0400, md->debugfs, &md->ims, &md1_ims_fops);
