@@ -5,8 +5,10 @@
 #include <linux/clk.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/mailbox/mtk-ccif.h>
 #include <linux/mailbox_controller.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
 
@@ -24,6 +26,8 @@ struct mtk_ccif {
 	void __iomem *base;
 	int irq[2];
 	unsigned long active;
+	unsigned long wake;
+	struct mutex lock; /* Serialize wake requests with channel lifetime */
 	spinlock_t tx_lock; /* Serialize the shared transmit selector */
 };
 
@@ -40,7 +44,7 @@ static unsigned long mtk_ccif_mask(unsigned int bank)
 static irqreturn_t mtk_ccif_irq(int irq, void *data)
 {
 	struct mtk_ccif *ccif = data;
-	unsigned long pending;
+	unsigned long pending, active;
 	unsigned int i;
 
 	pending = readl(ccif->base + CCIF_RCHNUM);
@@ -53,10 +57,14 @@ static irqreturn_t mtk_ccif_irq(int irq, void *data)
 	 * shared queue so that new work can raise another notification.
 	 */
 	writel(pending, ccif->base + CCIF_ACK);
-	/* Pair with startup before dereferencing any channel client. */
-	pending &= smp_load_acquire(&ccif->active);
-	for_each_set_bit(i, &pending, CCIF_CHANNELS)
-		mbox_chan_received_data(&ccif->channels[i], NULL);
+	/* Pair with startup before invoking a channel client. */
+	active = pending & smp_load_acquire(&ccif->active);
+	for_each_set_bit(i, &active, CCIF_CHANNELS) {
+		/* Preserve the ACKed bank for the duration of this callback. */
+		u32 bank = pending;
+
+		mbox_chan_received_data(&ccif->channels[i], &bank);
+	}
 
 	return IRQ_HANDLED;
 }
@@ -89,10 +97,11 @@ static int mtk_ccif_startup(struct mbox_chan *chan)
 	struct mtk_ccif *ccif = chan_to_ccif(chan);
 	unsigned int id = chan - ccif->channels;
 	unsigned int bank = id / 16;
-	unsigned long active = ccif->active;
+	unsigned long active;
 	int ret;
 
-	/* The mailbox core serializes channel startup and shutdown. */
+	guard(mutex)(&ccif->lock);
+	active = ccif->active;
 	if (!active) {
 		ret = clk_bulk_prepare_enable(ARRAY_SIZE(ccif->clks), ccif->clks);
 		if (ret)
@@ -107,13 +116,42 @@ static int mtk_ccif_startup(struct mbox_chan *chan)
 	return 0;
 }
 
+static int mtk_ccif_wake(struct mtk_ccif *ccif, unsigned int id, bool enable)
+{
+	unsigned int bank = id / 16;
+	unsigned long mask = mtk_ccif_mask(bank);
+	unsigned long wake;
+	int ret;
+
+	lockdep_assert_held(&ccif->lock);
+	if (!(ccif->active & BIT(id)))
+		return -ENODEV;
+
+	/* All channels in a receive bank share one wake line. */
+	wake = enable ? ccif->wake | BIT(id) : ccif->wake & ~BIT(id);
+	if (!!(wake & mask) != !!(ccif->wake & mask)) {
+		ret = irq_set_irq_wake(ccif->irq[bank], enable);
+		if (ret)
+			return ret;
+	}
+	ccif->wake = wake;
+
+	return 0;
+}
+
 static void mtk_ccif_shutdown(struct mbox_chan *chan)
 {
 	struct mtk_ccif *ccif = chan_to_ccif(chan);
 	unsigned int id = chan - ccif->channels;
 	unsigned int bank = id / 16;
-	unsigned long active = ccif->active & ~BIT(id);
+	unsigned long active;
+	int ret;
 
+	guard(mutex)(&ccif->lock);
+	ret = mtk_ccif_wake(ccif, id, false);
+	if (ret)
+		dev_err(ccif->mbox.dev, "Failed to disarm bank %u: %d\n", bank, ret);
+	active = ccif->active & ~BIT(id);
 	/* Exclude this channel before draining callbacks already in flight. */
 	smp_store_release(&ccif->active, active);
 	if (active & mtk_ccif_mask(bank))
@@ -131,6 +169,31 @@ static const struct mbox_chan_ops mtk_ccif_ops = {
 	.peek_data = mtk_ccif_peek,
 	.send_data_sync = mtk_ccif_send,
 };
+
+/**
+ * mtk_ccif_set_wake() - request wake from a CCIF receive bank
+ * @chan: active channel identifying the bank
+ * @enable: true during a retained session's suspend, false on abort or resume
+ *
+ * A wake request covers every channel sharing the interrupt. The client
+ * must keep the channel and the remote endpoint powered while armed.
+ *
+ * Context: process context.
+ * Return: zero on success or a negative errno.
+ */
+int mtk_ccif_set_wake(struct mbox_chan *chan, bool enable)
+{
+	struct mtk_ccif *ccif;
+
+	if (IS_ERR_OR_NULL(chan) || chan->mbox->ops != &mtk_ccif_ops)
+		return -EINVAL;
+
+	ccif = chan_to_ccif(chan);
+	guard(mutex)(&ccif->lock);
+
+	return mtk_ccif_wake(ccif, chan - ccif->channels, enable);
+}
+EXPORT_SYMBOL_GPL(mtk_ccif_set_wake);
 
 static int mtk_ccif_probe(struct platform_device *pdev)
 {
@@ -153,6 +216,7 @@ static int mtk_ccif_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get interface clocks\n");
 
+	mutex_init(&ccif->lock);
 	spin_lock_init(&ccif->tx_lock);
 	for (i = 0; i < ARRAY_SIZE(ccif->irq); i++) {
 		ccif->irq[i] = platform_get_irq(pdev, i);
