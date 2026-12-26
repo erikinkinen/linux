@@ -154,8 +154,12 @@ static const struct resource mt6356_keys_resources[] = {
 	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_HOMEKEY_R, "homekey_r"),
 };
 
+static const struct resource mt6356_regulator_resources[] = {
+	DEFINE_RES_IRQ_NAMED(MT6356_IRQ_VIBR_OC, "vibr-oc"),
+};
+
 static const struct mfd_cell mt6356_devs[] = {
-	{ .name = "mt6356-regulator" },
+	MFD_CELL_RES("mt6356-regulator", mt6356_regulator_resources),
 	{
 		.name = "mt6356-keys",
 		.num_resources = ARRAY_SIZE(mt6356_keys_resources),
