@@ -20,6 +20,20 @@ config AF8133J
 	  To compile this driver as a module, choose M here: the module
 	  will be called af8133j.
 
+config AF9133
+	tristate "Voltafield AF9133 3-axis magnetometer"
+	depends on I2C
+	select REGMAP_I2C
+	select IIO_BUFFER
+	select IIO_TRIGGERED_BUFFER
+	help
+	  Say yes here to enable support for the Voltafield AF9133
+	  three-axis magnetometer connected over I2C. Both direct reads
+	  and externally triggered samples are supported.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called af9133.
+
 config AK8974
 	tristate "Asahi Kasei AK8974 3-Axis Magnetometer"
 	depends on I2C
