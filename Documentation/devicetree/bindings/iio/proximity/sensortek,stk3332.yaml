@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/proximity/sensortek,stk3332.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sensortek STK3332 proximity sensor
+
+maintainers:
+  - Linux IIO <linux-iio@vger.kernel.org>
+
+allOf:
+  - $ref: ../common.yaml#
+
+properties:
+  compatible:
+    const: sensortek,stk3332
+
+  reg:
+    const: 0x47
+
+  proximity-near-level:
+    minimum: 1
+    maximum: 65535
+
+  led-max-microamp:
+    description: Board limit for the proximity emitter peak drive current.
+    minimum: 3125
+    maximum: 150000
+
+required:
+  - compatible
+  - reg
+  - led-max-microamp
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        proximity@47 {
+            compatible = "sensortek,stk3332";
+            reg = <0x47>;
+            led-max-microamp = <3125>;
+        };
+    };
