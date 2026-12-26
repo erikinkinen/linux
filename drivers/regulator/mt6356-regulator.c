@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* MT6356 supplies; register/selector data from MT6763 downstream. */
+#include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/mfd/mt6356/registers.h>
 #include <linux/mfd/mt6397/core.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/workqueue.h>
+
+#define MT6356_VIBR_OC		BIT(10)
 
 struct mt6356_regulator_info {
 	struct regulator_desc desc;
@@ -43,6 +49,171 @@ static const struct regulator_ops mt6356_ldo_ops = {
 	.enable = regulator_enable_regmap,
 	.disable = regulator_disable_regmap,
 	.is_enabled = mt6356_is_enabled,
+	.list_voltage = regulator_list_voltage_table,
+	.map_voltage = regulator_map_voltage_iterate,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+	.set_voltage_sel = regulator_set_voltage_sel_regmap,
+};
+
+struct mt6356_vibr {
+	struct regulator_dev *rdev;
+	struct delayed_work retry;
+	struct mutex lock; /* Serializes the cutoff worker with regulator operations. */
+	int irq;
+	bool armed;
+	bool faulted;
+};
+
+static int mt6356_vibr_stop(struct regulator_dev *rdev)
+{
+	unsigned int value;
+	int ret;
+
+	/* The PMIC wrapper posts writes. Confirm both request and applied state. */
+	ret = regulator_disable_regmap(rdev);
+	if (ret)
+		return ret;
+	ret = regulator_is_enabled_regmap(rdev);
+	if (ret)
+		return ret < 0 ? ret : -EIO;
+	ret = regmap_read(rdev->regmap, MT6356_LDO_VIBR_CON1, &value);
+	if (ret)
+		return ret;
+
+	return value & BIT(15) ? -EIO : 0;
+}
+
+static int mt6356_vibr_cut_power(struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+	int ret;
+
+	ret = mt6356_vibr_stop(rdev);
+	if (!ret)
+		return 0;
+	usleep_range(1000, 2000);
+	ret = mt6356_vibr_stop(rdev);
+	if (!ret)
+		return 0;
+
+	/*
+	 * Failed startup has no consumer enable reference to drop. Keep
+	 * trying independently and prevent a new enable racing the cutoff.
+	 */
+	WRITE_ONCE(vibr->faulted, true);
+	if (READ_ONCE(vibr->irq))
+		queue_delayed_work(system_highpri_wq, &vibr->retry, msecs_to_jiffies(100));
+	dev_err_ratelimited(&rdev->dev, "motor power-off unconfirmed: %d\n", ret);
+	return ret;
+}
+
+static int mt6356_vibr_disable_locked(struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+	int ret;
+
+	if (vibr->armed)
+		disable_irq(vibr->irq);
+	ret = mt6356_vibr_cut_power(rdev);
+	if (ret && vibr->armed)
+		enable_irq(vibr->irq);
+	else
+		vibr->armed = false;
+	return ret;
+}
+
+static int mt6356_vibr_disable(struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+
+	guard(mutex)(&vibr->lock);
+	return mt6356_vibr_disable_locked(rdev);
+}
+
+static void mt6356_vibr_retry(struct work_struct *work)
+{
+	struct mt6356_vibr *vibr = container_of(to_delayed_work(work),
+					       struct mt6356_vibr, retry);
+
+	mt6356_vibr_disable(vibr->rdev);
+}
+
+static void mt6356_vibr_cleanup(void *data)
+{
+	struct mt6356_vibr *vibr = data;
+
+	disable_delayed_work_sync(&vibr->retry);
+	guard(mutex)(&vibr->lock);
+	if (vibr->armed)
+		disable_irq(vibr->irq);
+	vibr->armed = false;
+	WRITE_ONCE(vibr->irq, 0);
+	mt6356_vibr_cut_power(vibr->rdev);
+}
+
+static int mt6356_vibr_is_enabled(struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+
+	/* The core could otherwise adopt a stuck enable bit after rollback. */
+	if (READ_ONCE(vibr->faulted))
+		return -EIO;
+
+	return regulator_is_enabled_regmap(rdev);
+}
+
+static int mt6356_vibr_enable(struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+	unsigned int value;
+	int ret;
+
+	guard(mutex)(&vibr->lock);
+	if (!vibr->irq)
+		return -ENXIO;
+	if (READ_ONCE(vibr->faulted))
+		return -EIO;
+	ret = regmap_read(rdev->regmap, MT6356_LDO_TOP_INT_MASK_CON1, &value);
+	if (ret || (value & MT6356_VIBR_OC))
+		return ret ?: -EIO;
+
+	ret = regulator_enable_regmap(rdev);
+	if (ret)
+		goto rollback;
+
+	/* Allow the motor startup current to settle before arming VIBR_OC. */
+	usleep_range(3000, 3500);
+	enable_irq(vibr->irq);
+	vibr->armed = true;
+	ret = regmap_read(rdev->regmap, MT6356_LDO_TOP_INT_CON1, &value);
+	if (!ret && (value & MT6356_VIBR_OC))
+		ret = regmap_read(rdev->regmap, MT6356_LDO_VIBR_CON1, &value);
+	else
+		ret = ret ?: -EIO;
+	if (!ret && (value & BIT(15)) && !READ_ONCE(vibr->faulted))
+		return 0;
+
+rollback:
+	mt6356_vibr_disable_locked(rdev);
+	return ret ?: -EIO;
+}
+
+static irqreturn_t mt6356_vibr_oc(int irq, void *data)
+{
+	struct regulator_dev *rdev = data;
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+
+	/* Cut power now. The consumer drops its enable reference on notification. */
+	WRITE_ONCE(vibr->faulted, true);
+	mt6356_vibr_cut_power(rdev);
+	regulator_notifier_call_chain(rdev, REGULATOR_EVENT_OVER_CURRENT, NULL);
+	return IRQ_HANDLED;
+}
+
+static const struct regulator_ops mt6356_vibr_ops = {
+	.enable = mt6356_vibr_enable,
+	.disable = mt6356_vibr_disable,
+	.is_enabled = mt6356_vibr_is_enabled,
 	.list_voltage = regulator_list_voltage_table,
 	.map_voltage = regulator_map_voltage_iterate,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
@@ -103,6 +274,13 @@ static const unsigned int vldo28_voltages[] = {
 
 static const unsigned int vcn33_voltages[] = {
 	[13] = 3300000, 3400000, 3500000,
+};
+
+static const unsigned int vibr_voltages[] = {
+	[0] = 1200000, 1300000, 1500000,
+	[4] = 1800000,
+	[9] = 2800000, 2900000, 3000000,
+	[13] = 3300000,
 };
 
 #define MT6356_FIXED(_id, _name, _match, _uv)			\
@@ -190,6 +368,23 @@ static const struct mt6356_regulator_info mt6356_regulators[] = {
 	MT6356_FIXED(10, VCN28, "ldo-vcn28", 2800000),
 	{
 		.desc = {
+			.name = "VIBR",
+			.of_match = "ldo-vibr",
+			.regulators_node = "regulators",
+			.id = 14,
+			.type = REGULATOR_VOLTAGE,
+			.owner = THIS_MODULE,
+			.ops = &mt6356_vibr_ops,
+			.n_voltages = ARRAY_SIZE(vibr_voltages),
+			.volt_table = vibr_voltages,
+			.vsel_reg = MT6356_VIBR_ANA_CON0,
+			.vsel_mask = GENMASK(11, 8),
+			.enable_reg = MT6356_LDO_VIBR_CON0,
+			.enable_mask = BIT(0),
+		},
+	},
+	{
+		.desc = {
 			.name = "VCN33_BT",
 			.of_match = "ldo-vcn33-bt",
 			.regulators_node = "regulators",
@@ -224,13 +419,38 @@ static const struct mt6356_regulator_info mt6356_regulators[] = {
 	},
 };
 
+static int mt6356_vibr_request_irq(struct platform_device *pdev, struct regulator_dev *rdev)
+{
+	struct mt6356_vibr *vibr = rdev_get_drvdata(rdev);
+	int irq, ret;
+
+	irq = platform_get_irq_byname(pdev, "vibr-oc");
+	if (irq < 0)
+		return irq;
+	ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, mt6356_vibr_oc,
+					IRQF_ONESHOT | IRQF_NO_AUTOEN, "vibr-oc", rdev);
+	if (ret)
+		return ret;
+
+	vibr->rdev = rdev;
+	INIT_DELAYED_WORK(&vibr->retry, mt6356_vibr_retry);
+	ret = devm_add_action_or_reset(&pdev->dev, mt6356_vibr_cleanup, vibr);
+	if (ret)
+		return ret;
+
+	/* Publish protection to the already registered regulator's enable path. */
+	guard(mutex)(&vibr->lock);
+	WRITE_ONCE(vibr->irq, irq);
+	return 0;
+}
+
 static int mt6356_regulator_probe(struct platform_device *pdev)
 {
 	struct mt6397_chip *chip = dev_get_drvdata(pdev->dev.parent);
 	struct regulator_config config = { .dev = &pdev->dev };
 	struct regulator_dev *rdev;
 	struct device_node *regulators, *np;
-	int i;
+	int i, ret;
 
 	device_set_of_node_from_dev(&pdev->dev, pdev->dev.parent);
 	config.regmap = chip->regmap;
@@ -244,12 +464,31 @@ static int mt6356_regulator_probe(struct platform_device *pdev)
 			continue;
 		config.of_node = np;
 		config.driver_data = (void *)info;
+		if (info->desc.ops == &mt6356_vibr_ops) {
+			struct mt6356_vibr *vibr;
+
+			vibr = devm_kzalloc_obj(&pdev->dev, *vibr);
+			if (!vibr) {
+				of_node_put(np);
+				of_node_put(regulators);
+				return -ENOMEM;
+			}
+			mutex_init(&vibr->lock);
+			config.driver_data = vibr;
+		}
 		rdev = devm_regulator_register(&pdev->dev, &info->desc, &config);
 		of_node_put(np);
 		if (IS_ERR(rdev)) {
 			of_node_put(regulators);
 			return dev_err_probe(&pdev->dev, PTR_ERR(rdev),
 					     "failed to register %s\n", info->desc.name);
+		}
+		if (info->desc.ops == &mt6356_vibr_ops) {
+			ret = mt6356_vibr_request_irq(pdev, rdev);
+			if (ret) {
+				of_node_put(regulators);
+				return dev_err_probe(&pdev->dev, ret, "cannot request VIBR_OC\n");
+			}
 		}
 	}
 	of_node_put(regulators);
