@@ -25,6 +25,22 @@ properties:
     description: >
       The minimum voltage value supplied to the haptic motor
 
+  min-on-time-ms:
+    description: >
+      Minimum continuous drive time for motor spin-up, measured from
+      first activation. Must not exceed max-on-time-ms. Protection and
+      power management can still stop the motor immediately.
+    minimum: 1
+
+  max-on-time-ms:
+    description: >
+      Maximum continuous drive time for the actuator. Overlapping effects
+      and amplitude changes do not restart this interval.
+    minimum: 1
+
+dependencies:
+  min-on-time-ms: [max-on-time-ms]
+
 required:
   - compatible
   - haptic-supply
