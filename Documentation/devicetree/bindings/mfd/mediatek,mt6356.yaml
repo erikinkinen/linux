@@ -79,6 +79,10 @@ properties:
       ldo-vemc:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
+      ldo-vibr:
+        $ref: /schemas/regulator/regulator.yaml#
+        description: Haptic motor supply with a dedicated overcurrent interrupt.
+        unevaluatedProperties: false
       ldo-vio18:
         $ref: /schemas/regulator/regulator.yaml#
         unevaluatedProperties: false
