@@ -149,6 +149,16 @@ config SRF04
 	  To compile this driver as a module, choose M here: the
 	  module will be called srf04.
 
+config STK3332
+	tristate "Sensortek STK3332 proximity sensor"
+	depends on I2C
+	help
+	  Say Y here to read raw proximity measurements from the Sensortek
+	  STK3332 over I2C. The board must specify an emitter current limit.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called stk3332.
+
 config SX_COMMON
 	tristate
 	help
