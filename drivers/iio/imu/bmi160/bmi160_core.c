@@ -914,7 +914,55 @@ static int bmi160_core_runtime_resume(struct device *dev)
 	return iio_device_resume_triggering(indio_dev);
 }
 
+/* Neither normal-mode engine stops sampling when the AP sleeps.
+ * Keep the configuration powered and stop both engines between triggers.
+ */
+static int bmi160_core_suspend(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	struct bmi160_data *data = iio_priv(indio_dev);
+	int ret;
+
+	if (device_may_wakeup(dev))
+		return 0;
+
+	ret = iio_device_suspend_triggering(indio_dev);
+	if (ret)
+		return ret;
+
+	ret = bmi160_set_mode(data, BMI160_GYRO, false);
+	if (ret)
+		goto restore_trigger;
+
+	ret = bmi160_set_mode(data, BMI160_ACCEL, false);
+	if (!ret)
+		return 0;
+
+	bmi160_set_mode(data, BMI160_GYRO, true);
+restore_trigger:
+	iio_device_resume_triggering(indio_dev);
+
+	return ret;
+}
+
+static int bmi160_core_resume(struct device *dev)
+{
+	struct iio_dev *indio_dev = dev_get_drvdata(dev);
+	struct bmi160_data *data = iio_priv(indio_dev);
+	int accel, gyro, trigger;
+
+	if (device_may_wakeup(dev))
+		return 0;
+
+	accel = bmi160_set_mode(data, BMI160_ACCEL, true);
+	gyro = bmi160_set_mode(data, BMI160_GYRO, true);
+	trigger = iio_device_resume_triggering(indio_dev);
+
+	return accel ?: gyro ?: trigger;
+}
+
 const struct dev_pm_ops bmi160_core_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(bmi160_core_suspend, bmi160_core_resume)
 	RUNTIME_PM_OPS(bmi160_core_runtime_suspend, bmi160_core_runtime_resume, NULL)
 };
 EXPORT_SYMBOL_NS_GPL(bmi160_core_pm_ops, "IIO_BMI160");
