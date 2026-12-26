@@ -12,6 +12,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/irq.h>
+#include <linux/mailbox/mtk-ccif.h>
 #include <linux/mailbox_client.h>
 #include <linux/mfd/syscon.h>
 #include <linux/miscdevice.h>
@@ -71,6 +72,10 @@
 #define MD1_CLOCK_MODE		GENMASK(9, 8)
 #define MD1_DRAM_MIN_KHZ	1500000
 
+static bool retain_session;
+module_param(retain_session, bool, 0400);
+MODULE_PARM_DESC(retain_session, "Retain the managed MT6293 session across system suspend");
+
 static bool peer_notifications;
 module_param(peer_notifications, bool, 0400);
 MODULE_PARM_DESC(peer_notifications, "Accept MT6293 peer notifications during managed WWAN");
@@ -98,7 +103,29 @@ struct md1_soc_data {
 	const char *product;
 };
 
+enum md1_park_state {
+	MD1_RUNNING,
+	MD1_REQUESTED,
+	MD1_PARKED,
+	MD1_REFUSED,
+	MD1_RESUMING,
+};
+
+struct md1_standby {
+	atomic_t state;
+	wait_queue_head_t wait;
+	unsigned int armed;
+	u32 entries, resumes, refused, restored, faults;
+	u32 early_rx, tx_kicks, tx_cfg_restored;
+	bool rx_resumed;
+	bool tx_8g;
+	unsigned int stage;
+	int error;
+	atomic_t ccif, cldma, wdt, event;
+};
+
 struct mt6763_md1 {
+	struct md1_standby standby;
 	const struct md1_soc_data *soc;
 	struct md1_control *ctl;
 	struct md1_session *session;
@@ -204,6 +231,11 @@ static void md1_transition(struct mt6763_md1 *md, enum md1_state state)
 		md->telemetry.live.state = state;
 }
 
+static bool md1_pm_busy(struct mt6763_md1 *md)
+{
+	return READ_ONCE(md->suspending) || atomic_read(&md->standby.state) != MD1_RUNNING;
+}
+
 static bool md1_matches(struct regmap *map, u32 offset, u32 mask, u32 expected)
 {
 	u32 value;
@@ -233,7 +265,7 @@ static bool md1_isolated(struct mt6763_md1 *md)
 	       md1_matches(md->hw.top, 0, MD1_CLOCK_MODE, MD1_CLOCK_MODE);
 }
 
-static bool md1_domain_ready(struct mt6763_md1 *md)
+static bool md1_domain_ready(struct mt6763_md1 *md, u32 inbound)
 {
 	return md1_matches(md->spm, 0x180, BIT(0), BIT(0)) &&
 	       md1_matches(md->spm, 0x184, BIT(0), BIT(0)) &&
@@ -241,7 +273,7 @@ static bool md1_domain_ready(struct mt6763_md1 *md)
 	       md1_matches(md->spm, 0x394, BIT(0), BIT(0)) &&
 	       md1_matches(md->spm, 0x398, BIT(0), 0) &&
 	       md1_matches(md->hw.top, 0, MD1_CLOCK_MODE, 0) &&
-	       md1_matches(md->hw.infra, 0x220, 0x98, 0) &&
+	       md1_matches(md->hw.infra, 0x220, 0x98, inbound) &&
 	       md1_matches(md->hw.infra, 0x250, MD1_OUTBOUND, 0);
 }
 
@@ -268,10 +300,23 @@ static bool md1_dma_idle(struct mt6763_md1 *md)
 	       !readl(md->engine.pd + CLDMA_TX_ACTIVE);
 }
 
+static void md1_standby_event(struct mt6763_md1 *md, atomic_t *counter)
+{
+	int state = atomic_read(&md->standby.state);
+
+	if (state == MD1_REQUESTED || state == MD1_PARKED) {
+		atomic_set(&md->standby.event, 1);
+		atomic_inc(counter);
+		pm_wakeup_ws_event(md->peer_ws, MSEC_PER_SEC, true);
+	}
+}
+
 static void md1_rx(struct mbox_client *client, void *data)
 {
 	struct md1_channel *ch = container_of(client, struct md1_channel, client);
+	struct mt6763_md1 *md = dev_get_drvdata(client->dev);
 
+	md1_standby_event(md, &md->standby.ccif);
 	atomic_inc(&ch->count);
 	complete(&ch->rx);
 }
@@ -281,6 +326,7 @@ static void md1_peer_rx(struct mbox_client *client, void *data)
 	struct md1_channel *ch = container_of(client, struct md1_channel, client);
 	struct mt6763_md1 *md = container_of(ch, struct mt6763_md1, channels[MD1_PEER_WAKE]);
 
+	md1_standby_event(md, &md->standby.ccif);
 	atomic64_inc(&md->peer_received);
 	/* A sibling fault can still be waiting for its own callback. */
 	if (!data || *(u32 *)data != BIT(MD1_PEER_WAKE)) {
@@ -694,10 +740,21 @@ static bool md1_live_request(enum md1_request request)
 	       request == MD1_RUNTIME_RX || request == MD1_BOARD_RPC;
 }
 
+static irqreturn_t md1_cldma_irq(int irq, void *data)
+{
+	struct mt6763_md1 *md = container_of(data, struct mt6763_md1, engine);
+	irqreturn_t rc = md1_dma_irq(irq, data);
+
+	if (rc == IRQ_HANDLED)
+		md1_standby_event(md, &md->standby.cldma);
+	return rc;
+}
+
 static irqreturn_t md1_wdt_irq(int irq, void *data)
 {
 	struct mt6763_md1 *md = data;
 
+	md1_standby_event(md, &md->standby.wdt);
 	atomic_inc(&md->wdt_count);
 	complete(&md->wdt_event);
 	return IRQ_HANDLED;
@@ -884,6 +941,7 @@ static int md1_check_queues(struct mt6763_md1 *md, enum md1_request request)
 #include "mt6763-md1-wwan.h"
 #include "mt6763-md1-live-rx.h"
 #include "mt6763-md1-runtime.h"
+static int md1_park_session(struct mt6763_md1 *md, struct ccci_ring *rings);
 #include "mt6763-md1-session.h"
 
 static int md1_exception(struct mt6763_md1 *md, enum md1_request request)
@@ -936,10 +994,8 @@ static int md1_supply_map(struct mt6763_md1 *md)
 	return PTR_ERR_OR_ZERO(md->pmic);
 }
 
-static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
+static int md1_read_supply(struct mt6763_md1 *md, struct md1_rail *rail)
 {
-	const struct md1_rail *initial = &md->rail[MD1_BEFORE];
-	struct md1_rail *rail = &md->rail[phase];
 	int ret;
 
 	ret = regulator_is_enabled(md->vmodem);
@@ -961,7 +1017,15 @@ static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
 	rail->uv = regulator_get_voltage(md->vmodem);
 	if (rail->uv < 0)
 		return rail->uv;
-	ret = regmap_read(md->pmic, MT6356_BUCK_VMODEM_DBG1, &rail->status);
+	return regmap_read(md->pmic, MT6356_BUCK_VMODEM_DBG1, &rail->status);
+}
+
+static int md1_check_supply(struct mt6763_md1 *md, enum md1_rail_phase phase)
+{
+	const struct md1_rail *initial = &md->rail[MD1_BEFORE];
+	struct md1_rail *rail = &md->rail[phase];
+	int ret = md1_read_supply(md, rail);
+
 	if (ret)
 		return ret;
 
@@ -1109,7 +1173,7 @@ static int md1_power_cycle(struct mt6763_md1 *md, enum md1_request request)
 	if (ret < 0)
 		return ret;
 
-	ret = md1_domain_ready(md) ? 0 : -EIO;
+	ret = md1_domain_ready(md, 0) ? 0 : -EIO;
 	if (!ret)
 		ret = md1_check_supply(md, MD1_POWERED);
 	if (!ret)
@@ -1431,14 +1495,14 @@ static int md1_run_request(void *data, u64 value, u32 blocks, u32 cancel,
 	if (value < MD1_LOOPBACK || value > MD1_BOARD_RPC)
 		return -EINVAL;
 
-	/* The PM notifier drains a persistent owner before the freezer runs. */
+	/* PM parks a retained owner or drains a power-off session before freezing. */
 	if (!radio)
 		flags = lock_system_sleep();
 	if (!mutex_trylock(&md->lock)) {
 		ret = -EBUSY;
 		goto out;
 	}
-	if (READ_ONCE(md->suspending) || md->fault || md->state != MD1_STATE_OFF) {
+	if (md1_pm_busy(md) || md->fault || md->state != MD1_STATE_OFF) {
 		ret = -EHOSTDOWN;
 	} else {
 		md->history = 0;
@@ -1865,10 +1929,20 @@ static int md1_map(struct platform_device *pdev, struct mt6763_md1 *md)
 }
 
 /* Block new releases immediately and wait for any active run to unwind. */
+#include "mt6763-md1-suspend.h"
+
 static int md1_set_block(void *data, bool blocked)
 {
 	struct mt6763_md1 *md = data;
 
+	if (retain_session && md1_pm_busy(md)) {
+		/* rfkill_resume() replays the saved state before PM_POST_SUSPEND. */
+		if (blocked == READ_ONCE(md->blocked))
+			return 0;
+
+		pm_wakeup_ws_event(md->peer_ws, MSEC_PER_SEC, true);
+		return -EBUSY;
+	}
 	WRITE_ONCE(md->blocked, blocked);
 	if (!blocked)
 		return 0;
@@ -1887,6 +1961,9 @@ static int md1_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
+		if (retain_session)
+			return md1_prepare_standby(md);
+		fallthrough;
 	case PM_HIBERNATION_PREPARE:
 	case PM_RESTORE_PREPARE:
 		WRITE_ONCE(md->suspending, true);
@@ -1900,6 +1977,12 @@ static int md1_pm_notify(struct notifier_block *nb, unsigned long event, void *u
 		mutex_unlock(&md->lock);
 		break;
 	case PM_POST_SUSPEND:
+		if (retain_session) {
+			md1_pm_snapshot(&md->telemetry, false);
+			md1_unpark(md);
+			break;
+		}
+		fallthrough;
 	case PM_POST_HIBERNATION:
 	case PM_POST_RESTORE:
 		md1_pm_snapshot(&md->telemetry, false);
@@ -1925,7 +2008,14 @@ static ssize_t product_show(struct device *dev, struct device_attribute *attr, c
 }
 static DEVICE_ATTR_RO(product);
 
+static ssize_t suspend_retention_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", retain_session);
+}
+static DEVICE_ATTR_RO(suspend_retention);
+
 static struct attribute *md1_attrs[] = {
+	&dev_attr_suspend_retention.attr,
 	&dev_attr_manufacturer.attr,
 	&dev_attr_product.attr,
 	NULL,
@@ -1939,7 +2029,7 @@ static void md1_peer_unregister(void *data)
 
 static int md1_peer_init(struct mt6763_md1 *md)
 {
-	if (!peer_notifications)
+	if (!peer_notifications && !retain_session)
 		return 0;
 	if (!IS_ENABLED(CONFIG_PM_SLEEP) || !of_machine_is_compatible("volla,yggdrasil"))
 		return -EOPNOTSUPP;
@@ -1964,6 +2054,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 		return -ENODEV;
 	md->dev = dev;
 	mutex_init(&md->lock);
+	init_waitqueue_head(&md->standby.wait);
 	spin_lock_init(&md->telemetry.lock);
 	md->telemetry.bind_ns = ktime_get_boottime_ns();
 	mutex_init(&md->ims.lock);
@@ -2016,7 +2107,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 	if (md->engine.irq < 0)
 		return md->engine.irq;
 	init_completion(&md->engine.event);
-	ret = devm_request_irq(dev, md->engine.irq, md1_dma_irq, IRQF_NO_AUTOEN,
+	ret = devm_request_irq(dev, md->engine.irq, md1_cldma_irq, IRQF_NO_AUTOEN,
 			       "mt6763-cldma", &md->engine);
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot request CLDMA interrupt\n");
@@ -2084,6 +2175,7 @@ static int mt6763_md1_probe(struct platform_device *pdev)
 			    &md1_speech_ul_gain_fops);
 	debugfs_create_file("session", 0200, md->debugfs, md, &md1_session_fops);
 	debugfs_create_file("cancel_prepare", 0200, md->debugfs, md, &md1_cancel_fops);
+	debugfs_create_file("standby", 0400, md->debugfs, md, &md1_standby_fops);
 	debugfs_create_file("peer", 0400, md->debugfs, md, &md1_peer_fops);
 	debugfs_create_file("disk_boot", 0200, md->debugfs, md, &md1_disk_boot_fops);
 	return 0;
@@ -2118,6 +2210,7 @@ static struct platform_driver mt6763_md1_driver = {
 	.driver = {
 		.name = "mt6763-md1",
 		.dev_groups = md1_groups,
+		.pm = pm_sleep_ptr(&md1_pm_ops),
 		.suppress_bind_attrs = true,
 		.of_match_table = mt6763_md1_match,
 	},

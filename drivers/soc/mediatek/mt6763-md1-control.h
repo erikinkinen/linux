@@ -46,7 +46,7 @@ static int md1_control_check(struct mt6763_md1 *md)
 			return -EUCLEAN;
 	if (READ_ONCE(md->blocked))
 		return -ERFKILL;
-	if (READ_ONCE(md->suspending) || md->fault || md->state != MD1_STATE_OFF ||
+	if (md1_pm_busy(md) || md->fault || md->state != MD1_STATE_OFF ||
 	    !md1_idle(md) || !md1_gated(md))
 		return -EHOSTDOWN;
 

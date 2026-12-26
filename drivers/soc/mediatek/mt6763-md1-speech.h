@@ -39,6 +39,7 @@ struct md1_speech {
 	struct md1_speech_config config;
 	bool active;
 	bool online;
+	bool paused;
 	bool failed;
 	u16 pending;
 	u16 expected;
@@ -111,6 +112,7 @@ static void md1_speech_online(struct md1_speech *sp)
 {
 	guard(mutex)(&sp->lock);
 	sp->active = false;
+	sp->paused = false;
 	sp->online = true;
 	sp->last_ack = 0;
 	sp->consumed = 0;
@@ -148,6 +150,8 @@ static int md1_speech_submit(struct md1_speech *sp, u16 id, u16 arg,
 {
 	guard(mutex)(&sp->writer);
 	scoped_guard(mutex, &sp->lock) {
+		if (sp->paused)
+			return -EBUSY;
 		if (!sp->online || sp->failed)
 			return -EHOSTDOWN;
 		if (!sp->active && (id == MD1_SPH_DL_GAIN || id == MD1_SPH_UL_GAIN))

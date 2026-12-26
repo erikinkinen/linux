@@ -27,6 +27,7 @@ struct md1_wwan {
 	struct sk_buff_head commands;
 	struct md1_packets packets;
 	bool managed;
+	bool paused;
 	bool opened;
 	bool tx_started;
 };
@@ -55,7 +56,7 @@ static int md1_port_tx(struct wwan_port *port, struct sk_buff *skb)
 	if (!skb->len || skb->len > MD1_AT_MAX)
 		return -EMSGSIZE;
 	spin_lock_bh(&radio->commands.lock);
-	if (radio->commands.qlen >= MD1_AT_WINDOW) {
+	if (radio->paused || radio->commands.qlen >= MD1_AT_WINDOW) {
 		spin_unlock_bh(&radio->commands.lock);
 		return -EAGAIN;
 	}
@@ -383,6 +384,50 @@ static int md1_link_tx(struct mt6763_md1 *md, struct net_device *net, unsigned i
 	return ret;
 }
 
+/*
+ * The controller can fetch an empty GPD before the producer sets HWO,
+ * yet still report the queue active when the producer checks UL_STATUS.
+ * Recheck after draining DONE/EMPTY with the IRQ sources masked. Resume
+ * only at a stopped cursor pointing into the current set of submissions.
+ */
+static int md1_resume_stopped_tx(struct mt6763_md1 *md)
+{
+	struct md1_packets *p = &md->wwan->packets;
+	void __iomem *pd = md->engine.pd;
+
+	if (!md->wwan->tx_started)
+		return 0;
+	for (unsigned int q = 0; q < CLDMA_TX_RINGS; q++) {
+		struct md1_tx_queue *tx = &p->tx[q];
+		struct cldma_gpd *gpd;
+		unsigned int index;
+		u64 offset;
+
+		if (!tx->count || !(md->engine.tx_event & (BIT(q) | BIT(q + 4))) ||
+		    (readl(pd + CLDMA_TX_ACTIVE) & BIT(q)))
+			continue;
+		offset = md1_dma_pointer(pd, CLDMA_TX_CURRENT(q), CLDMA_TX_CURRENT_HIGH, q) -
+			 md1_tx_base(p->dma->dma, q);
+		if (offset >= CLDMA_TX_COUNT * sizeof(*gpd) || !IS_ALIGNED(offset, sizeof(*gpd)))
+			return -ESTALE;
+		index = offset / sizeof(*gpd);
+		/* A completion can reach memory while we sample the cursor. */
+		if ((index + CLDMA_TX_COUNT - tx->head) % CLDMA_TX_COUNT >= tx->count)
+			continue;
+		gpd = md1_tx_gpd(p->dma, q, index);
+		if (!(READ_ONCE(gpd->flags) & CLDMA_HWO))
+			continue;
+		if (!tx->buffers[index].data || md1_l3_pending(pd) ||
+		    (readl(pd + CLDMA_TX_STATUS) & CLDMA_TX_ERROR) ||
+		    (readl(pd + CLDMA_RX_STATUS) & CLDMA_RX_ERROR))
+			return -EIO;
+		writel(BIT(q), pd + CLDMA_TX_RESUME);
+		readl(pd + CLDMA_TX_RESUME);
+		md->standby.tx_kicks++;
+	}
+	return 0;
+}
+
 static int md1_wwan_dma(struct mt6763_md1 *md)
 {
 	struct md1_wwan *radio = md->wwan;
@@ -400,6 +445,9 @@ static int md1_wwan_dma(struct mt6763_md1 *md)
 			if (stats->l3_tx[i] || stats->l3_rx[i])
 				return -EIO;
 		ret = md1_service(packets, stats, stats->tx, stats->rx);
+		if (ret)
+			return ret;
+		ret = md1_resume_stopped_tx(md);
 		if (ret)
 			return ret;
 		if (!(readl(engine->ao + CLDMA_RX_ACTIVE) & BIT(0))) {

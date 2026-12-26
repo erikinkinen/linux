@@ -1002,6 +1002,11 @@ static int md1_native_loop(struct mt6763_md1 *md, struct ccci_ring *rings,
 				md->ready_ms = jiffies_to_msecs(jiffies - s->ready);
 				return 0;
 			}
+			if (atomic_read(&md->standby.state) == MD1_REQUESTED) {
+				ret = md1_park_session(md, rings);
+				if (ret)
+					return ret;
+			}
 			s->deadline = jiffies + msecs_to_jiffies(5000);
 		}
 		ret = md1_session_check(md);

@@ -13,6 +13,8 @@
 #define CLDMA_TX_START		0x030
 #define CLDMA_TX_RESUME		0x034
 #define CLDMA_TX_STOP		0x038
+#define CLDMA_TX_CONFIG		0x040
+#define CLDMA_TX_8G		BIT(6)
 #define CLDMA_RX_START		0x404
 #define CLDMA_RX_RESUME		0x408
 #define CLDMA_RX_STOP		0x40c
@@ -89,6 +91,7 @@ struct md1_engine {
 	void __iomem *ao;
 	void __iomem *pd;
 	int irq;
+	u32 tx_event;
 	struct completion event;
 	struct md1_dma_stats stats;
 };
@@ -177,6 +180,7 @@ static irqreturn_t md1_dma_irq(int irq, void *data)
 	if (rx)
 		writel(rx, pd + CLDMA_RX_STATUS);
 	writel(readl(pd + CLDMA_BUSY), pd + CLDMA_BUSY);
+	engine->tx_event = tx;
 	stats->tx |= tx;
 	stats->rx |= rx;
 	stats->irqs++;
@@ -187,6 +191,11 @@ static irqreturn_t md1_dma_irq(int irq, void *data)
 static dma_addr_t md1_tx_base(dma_addr_t base, unsigned int q)
 {
 	return base + (CLDMA_RX_COUNT + q * CLDMA_TX_COUNT) * sizeof(struct cldma_gpd);
+}
+
+static u64 md1_dma_pointer(void __iomem *base, u32 lo, u32 hi, unsigned int q)
+{
+	return readl(base + lo) | (u64)((readl(base + hi) >> (4 * q)) & 0xf) << 32;
 }
 
 /* Check both address banks before allowing the engine to fetch a descriptor. */

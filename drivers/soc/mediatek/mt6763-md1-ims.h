@@ -117,6 +117,7 @@ struct md1_imsm {
 struct md1_ims {
 	struct mutex lock;
 	bool online;
+	bool paused;
 	bool queued;
 	bool sent;
 	bool consumed;
@@ -142,6 +143,7 @@ static void md1_ims_online(struct md1_ims *ims)
 	ims->audio = 0;
 	ims->control = 0;
 	ims->invalid = 0;
+	ims->paused = false;
 	ims->online = true;
 }
 
@@ -183,6 +185,8 @@ static int md1_imsm_activate_set(void *data, u64 value)
 		return -EINVAL;
 
 	guard(mutex)(&ims->lock);
+	if (ims->paused)
+		return -EBUSY;
 	if (!ims->online)
 		return -ENODEV;
 	if (m->activation != IMSM_ACT_IDLE)
@@ -207,6 +211,8 @@ static int md1_imsm_version_set(void *data, u64 value)
 		return -EINVAL;
 
 	guard(mutex)(&ims->lock);
+	if (ims->paused)
+		return -EBUSY;
 	if (!ims->online)
 		return -ENODEV;
 	if (ims->imsm.failed || ims->imsm.have)
@@ -232,6 +238,8 @@ static int md1_ims_ready_set(void *data, u64 value)
 		return -EINVAL;
 
 	guard(mutex)(&ims->lock);
+	if (ims->paused)
+		return -EBUSY;
 	if (!ims->online)
 		return -ENODEV;
 	if (ims->queued || ims->sent)
