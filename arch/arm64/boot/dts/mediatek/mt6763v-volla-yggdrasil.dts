@@ -191,6 +191,15 @@
 				"AIN0", "Internal Mic",
 				"AIN1", "Headset Mic";
 	};
+
+	vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&mt6356_vibr>;
+		min-microvolt = <2800000>;
+		max-microvolt = <2800000>;
+		min-on-time-ms = <25>;
+		max-on-time-ms = <1000>;
+	};
 };
 
 &afe {
@@ -390,6 +399,14 @@
 	pinctrl-0 = <&i2c1_pins>;
 	status = "okay";
 
+	magnetometer@c {
+		compatible = "voltafield,af9133";
+		reg = <0x0c>;
+		mount-matrix = "0", "1", "0",
+			       "1", "0", "0",
+			       "0", "0", "-1";
+	};
+
 	imu@69 {
 		compatible = "bosch,bmi120", "bosch,bmi160";
 		reg = <0x69>;
@@ -430,6 +447,18 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c3_pins>;
 	status = "okay";
+
+	proximity@47 {
+		compatible = "sensortek,stk3332";
+		reg = <0x47>;
+		led-max-microamp = <3125>;
+		proximity-near-level = <264>;
+	};
+
+	light-sensor@57 {
+		compatible = "sensortek,v2000";
+		reg = <0x57>;
+	};
 };
 
 &i2c5 {
@@ -956,6 +985,12 @@
 				regulator-max-microvolt = <3300000>;
 				regulator-always-on;
 				regulator-boot-on;
+			};
+
+			mt6356_vibr: ldo-vibr {
+				regulator-name = "vibr";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
 			};
 
 			mt6356_vio18: ldo-vio18 {
