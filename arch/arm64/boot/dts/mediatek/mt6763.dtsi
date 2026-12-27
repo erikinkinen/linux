@@ -891,17 +891,24 @@
 		mdp: mdp@14001000 {
 			compatible = "mediatek,mt6763-mdp";
 			reg = <0 0x14001000 0 0x1000>,
-			      <0 0x14005000 0 0x1000>;
-			reg-names = "rdma0", "wrot0";
+			      <0 0x14005000 0 0x1000>,
+			      <0 0x14003000 0 0x1000>,
+			      <0 0x14004000 0 0x1000>,
+			      <0 0x14006000 0 0x1000>;
+			reg-names = "rdma0", "wrot0", "rsz0", "rsz1", "wdma";
 			clocks = <&mmsys CLK_MMSYS_MDP_RDMA0>,
 				 <&mmsys CLK_MMSYS_MDP_WROT0>,
-				 <&mmsys CLK_MMSYS_MDP_RSZ1>;
-			clock-names = "rdma0", "wrot0", "rsz1";
+				 <&mmsys CLK_MMSYS_MDP_RSZ1>,
+				 <&mmsys CLK_MMSYS_MDP_RSZ0>,
+				 <&mmsys CLK_MMSYS_MDP_WDMA>;
+			clock-names = "rdma0", "wrot0", "rsz1", "rsz0", "wdma";
 			iommus = <&iommu MT6763_M4U_PORT_MDP_RDMA0>,
-				 <&iommu MT6763_M4U_PORT_MDP_WROT0>;
+				 <&iommu MT6763_M4U_PORT_MDP_WROT0>,
+				 <&iommu MT6763_M4U_PORT_MDP_WDMA0>;
 			mboxes = <&gce 6 0>;
 			mediatek,gce-events = <CMDQ_EVENT_MDP_RDMA0_EOF>,
-					      <CMDQ_EVENT_MDP_WROT0_EOF>;
+					      <CMDQ_EVENT_MDP_WROT0_EOF>,
+					      <CMDQ_EVENT_MDP_WDMA_EOF>;
 			mediatek,mmsys = <&mmsys>;
 			mediatek,mutex = <&mutex>;
 			power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
