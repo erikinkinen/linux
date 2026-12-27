@@ -7,6 +7,8 @@
 #include <linux/i2c.h>
 #include <linux/kref.h>
 #include <linux/module.h>
+#include <linux/nvmem-provider.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -20,10 +22,12 @@
 #define OV16885_WIDTH		2304
 #define OV16885_HEIGHT		1728
 #define OV16885_VTS		3808
+/* Keep the binned mode at 15 fps or faster, with even frame lengths. */
+#define OV16885_VTS_MAX		7618
 #define OV16885_MARGIN		12
 #define OV16885_CODE		MEDIA_BUS_FMT_SGRBG10_1X10
 
-/* Two binned pixels per 160 MHz timing clock tick. */
+/* Two pixels per 160 MHz timing tick, or four per 80 MHz at full size. */
 #define OV16885_PIXEL_RATE	320000000
 #define OV16885_LINE_LENGTH	(1400 * 2)
 
@@ -32,15 +36,46 @@
 #define OV16885_CHIP_ID		0x016885
 #define OV16885_REG_ID		0x300a
 #define OV16885_EXPOSURE	CCI_REG24(0x3500)
+#define OV16885_FRAME_LENGTH	CCI_REG16(0x380e)
 #define OV16885_GAIN		CCI_REG16(0x3508)
 #define OV16885_SHORT_GAIN	CCI_REG16(0x350c)
+#define OV16885_ISP_CTRL	CCI_REG8(0x5000)
+#define OV16885_TEST_PATTERN	CCI_REG8(0x5081)
+
+#define OV16885_CAL_MAGIC	0x010b00ff
+#define OV16885_CAL_AF_VALID	BIT(1)
+#define OV16885_CAL_AF_OFFSET	0x11
+
+static const s64 ov16885_link_freqs[] = { 384000000, 360000000, 480000000 };
+static const char * const ov16885_test_patterns[] = { "Disabled", "Colour bars" };
+
+struct ov16885_mode {
+	u32 width;
+	u32 height;
+	u32 line_length;
+	u32 vts;
+	u32 vts_max;
+	u32 link_freq_index;
+	u8 isp_ctrl;
+	struct v4l2_rect crop;
+	const struct reg_sequence *regs;
+	unsigned int num_regs;
+};
 
 struct ov16885 {
+	struct ov16885_mode modes[ARRAY_SIZE(ov16885_link_freqs)];
+	unsigned int num_modes;
+	const struct ov16885_mode *mode;
+	unsigned long frequencies;
 	struct kref ref;
 	bool disconnected;
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct v4l2_ctrl_handler ctrls;
+	struct v4l2_ctrl *link_freq;
+	struct v4l2_ctrl *hblank;
+	struct v4l2_ctrl *vblank;
+	struct v4l2_ctrl *exposure;
 	struct regmap *map;
 	struct clk *xclk;
 	struct regulator *avdd;
@@ -48,9 +83,8 @@ struct ov16885 {
 	struct regulator *dvdd;
 	struct gpio_desc *reset;
 	struct gpio_desc *enable;
+	__le16 focus_range[2];
 };
-
-static const s64 ov16885_link_freqs[] = { 384000000 };
 
 /*
  * Register values from the OV16885 rear sensor in the MT6763 Android
@@ -227,6 +261,78 @@ static const struct reg_sequence ov16885_2304x1728[] = {
 	{ 0x5000, 0xa1 }, { 0x5001, 0x46 }, { 0x57ff, 0x90 }, { 0x583e, 0x05 },
 };
 
+static const struct reg_sequence ov16885_4608x3456[] = {
+	{ 0x0301, 0xe5 }, { 0x0304, 0x4b }, { 0x0316, 0x50 }, { 0x3501, 0xec },
+	{ 0x3511, 0xec }, { 0x3600, 0x00 }, { 0x3602, 0x86 }, { 0x3621, 0x88 },
+	{ 0x366c, 0x53 }, { 0x3701, 0x0e }, { 0x3709, 0x30 }, { 0x3726, 0x20 },
+	{ 0x3800, 0x00 }, { 0x3801, 0x20 }, { 0x3802, 0x00 }, { 0x3803, 0x18 },
+	{ 0x3804, 0x12 }, { 0x3805, 0x3f }, { 0x3806, 0x0d }, { 0x3807, 0xb7 },
+	{ 0x3808, 0x12 }, { 0x3809, 0x00 }, { 0x380a, 0x0d }, { 0x380b, 0x80 },
+	{ 0x380c, 0x05 }, { 0x380d, 0x78 }, { 0x380e, 0x0e }, { 0x380f, 0xe0 },
+	{ 0x3811, 0x10 }, { 0x3813, 0x10 }, { 0x3815, 0x11 }, { 0x3820, 0x44 },
+	{ 0x382b, 0x08 }, { 0x3834, 0xf0 }, { 0x3f03, 0x10 }, { 0x3f05, 0x66 },
+	{ 0x4013, 0x28 }, { 0x4014, 0x10 }, { 0x4016, 0x25 }, { 0x4018, 0x0f },
+	{ 0x4500, 0x80 }, { 0x4501, 0x05 }, { 0x4503, 0x31 }, { 0x4837, 0x16 },
+	{ 0x5000, 0x83 }, { 0x5001, 0x52 }, { 0x57ff, 0x90 }, { 0x583e, 0x03 },
+};
+
+static const struct reg_sequence ov16885_1920x1080[] = {
+	{ 0x0301, 0xa5 }, { 0x0304, 0x32 }, { 0x0316, 0xa0 }, { 0x3501, 0x4f },
+	{ 0x3511, 0x4f }, { 0x3600, 0x00 }, { 0x3602, 0x82 }, { 0x3621, 0x88 },
+	{ 0x366c, 0x03 }, { 0x3701, 0x0e }, { 0x3709, 0x30 }, { 0x3726, 0x21 },
+	{ 0x3800, 0x01 }, { 0x3801, 0xa8 }, { 0x3802, 0x02 }, { 0x3803, 0xa8 },
+	{ 0x3804, 0x10 }, { 0x3805, 0xb7 }, { 0x3806, 0x0b }, { 0x3807, 0x27 },
+	{ 0x3808, 0x07 }, { 0x3809, 0x80 }, { 0x380a, 0x04 }, { 0x380b, 0x38 },
+	{ 0x380c, 0x04 }, { 0x380d, 0x10 }, { 0x380e, 0x05 }, { 0x380f, 0x02 },
+	{ 0x3811, 0x04 }, { 0x3813, 0x04 }, { 0x3815, 0x31 }, { 0x3820, 0x45 },
+	{ 0x3834, 0xf0 }, { 0x3f03, 0x10 }, { 0x3f05, 0x28 }, { 0x4013, 0x14 },
+	{ 0x4014, 0x08 }, { 0x4016, 0x11 }, { 0x4018, 0x07 }, { 0x4500, 0xc0 },
+	{ 0x4501, 0x01 }, { 0x4503, 0x23 }, { 0x4837, 0x12 }, { 0x5000, 0xa9 },
+	{ 0x5001, 0x46 }, { 0x583e, 0x05 },
+};
+
+/*
+ * The same 4608 x 3456 active area supplies binned preview and stills.
+ * Crops are expressed in native array coordinates, before binning.
+ */
+static const struct ov16885_mode ov16885_modes[] = {
+	{
+		.width = OV16885_WIDTH,
+		.height = OV16885_HEIGHT,
+		.line_length = OV16885_LINE_LENGTH,
+		.vts = OV16885_VTS,
+		.vts_max = OV16885_VTS_MAX,
+		.link_freq_index = 0,
+		.isp_ctrl = 0xa1,
+		.crop = { 48, 40, 4608, 3456 },
+		.regs = ov16885_2304x1728,
+		.num_regs = ARRAY_SIZE(ov16885_2304x1728),
+	}, {
+		.width = 4608,
+		.height = 3456,
+		.line_length = 1400 * 4,
+		.vts = OV16885_VTS,
+		.vts_max = OV16885_VTS,
+		.link_freq_index = 1,
+		.isp_ctrl = 0x83,
+		.crop = { 48, 40, 4608, 3456 },
+		.regs = ov16885_4608x3456,
+		.num_regs = ARRAY_SIZE(ov16885_4608x3456),
+	}, {
+		.width = 1920,
+		.height = 1080,
+		.line_length = 1040 * 2,
+		/* Limit the high-speed crop to 15-30 fps before stream-on. */
+		.vts = 1282 * 4,
+		.vts_max = 1282 * 8,
+		.link_freq_index = 2,
+		.isp_ctrl = 0xa9,
+		.crop = { 432, 688, 3840, 2160 },
+		.regs = ov16885_1920x1080,
+		.num_regs = ARRAY_SIZE(ov16885_1920x1080),
+	},
+};
+
 static inline struct ov16885 *to_ov16885(struct v4l2_subdev *sd)
 {
 	return container_of(sd, struct ov16885, sd);
@@ -237,9 +343,18 @@ static int ov16885_power_on(struct device *dev)
 	struct ov16885 *sensor = to_ov16885(dev_get_drvdata(dev));
 	int ret;
 
+	/* A lower-voltage camera may have voted for VCAMD before enabling it. */
+	ret = regulator_set_voltage(sensor->dvdd, 1200000, 1200000);
+	if (ret) {
+		if (ret == -EINVAL &&
+		    regulator_is_supported_voltage(sensor->dvdd, 1200000, 1200000) > 0)
+			return -EBUSY;
+		return ret;
+	}
+
 	ret = regulator_enable(sensor->avdd);
 	if (ret)
-		return ret;
+		goto release_voltage;
 
 	ret = clk_prepare_enable(sensor->xclk);
 	if (ret)
@@ -279,6 +394,8 @@ disable_clk:
 	clk_disable_unprepare(sensor->xclk);
 disable_avdd:
 	regulator_disable(sensor->avdd);
+release_voltage:
+	regulator_set_voltage(sensor->dvdd, 0, INT_MAX);
 	return ret;
 }
 
@@ -296,7 +413,34 @@ static int ov16885_power_off(struct device *dev)
 	clk_disable_unprepare(sensor->xclk);
 	regulator_disable(sensor->avdd);
 
-	return 0;
+	return regulator_set_voltage(sensor->dvdd, 0, INT_MAX);
+}
+
+static int ov16885_set_vblank(struct ov16885 *sensor, int vblank)
+{
+	struct v4l2_ctrl *exp = sensor->exposure;
+	struct device *dev = sensor->sd.dev;
+	int vts = sensor->mode->height + vblank;
+	int limit = vts - OV16885_MARGIN;
+	int ret;
+
+	/* Shorten the shutter before shortening the frame, even when cached. */
+	if (exp->cur.val > limit) {
+		ret = __v4l2_ctrl_s_ctrl(exp, limit);
+		if (ret)
+			return ret;
+	}
+
+	if (pm_runtime_get_if_in_use(dev) > 0) {
+		ret = cci_write(sensor->map, OV16885_FRAME_LENGTH, vts, NULL);
+		pm_runtime_put(dev);
+		if (ret)
+			return ret;
+	}
+
+	/* Do not allow longer exposures if the new frame length was rejected. */
+	return __v4l2_ctrl_modify_range(exp, exp->minimum, limit, exp->step,
+					exp->default_value);
 }
 
 static int ov16885_set_ctrl(struct v4l2_ctrl *ctrl)
@@ -307,6 +451,9 @@ static int ov16885_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	if (sensor->disconnected)
 		return -ENODEV;
+	if (ctrl->id == V4L2_CID_VBLANK)
+		return ov16885_set_vblank(sensor, ctrl->val);
+
 	if (pm_runtime_get_if_in_use(dev) <= 0)
 		return 0;
 
@@ -317,6 +464,12 @@ static int ov16885_set_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_ANALOGUE_GAIN:
 		cci_write(sensor->map, OV16885_GAIN, ctrl->val, &ret);
 		cci_write(sensor->map, OV16885_SHORT_GAIN, ctrl->val, &ret);
+		break;
+	case V4L2_CID_TEST_PATTERN:
+		/* Restore the mode's ISP settings when leaving colour bars. */
+		cci_write(sensor->map, OV16885_TEST_PATTERN, ctrl->val, &ret);
+		cci_write(sensor->map, OV16885_ISP_CTRL,
+			  sensor->mode->isp_ctrl & (ctrl->val ? 0xa1 : 0xff), &ret);
 		break;
 	default:
 		ret = -EINVAL;
@@ -334,35 +487,41 @@ static int ov16885_init_controls(struct ov16885 *sensor)
 {
 	struct v4l2_ctrl_handler *hdl = &sensor->ctrls;
 	const struct v4l2_ctrl_ops *ops = &ov16885_ctrl_ops;
-	int hblank = OV16885_LINE_LENGTH - OV16885_WIDTH;
-	int vblank = OV16885_VTS - OV16885_HEIGHT;
+	const struct ov16885_mode *mode = sensor->mode;
+	int hblank = mode->line_length - mode->width;
+	int vblank = mode->vts - mode->height;
 	struct v4l2_fwnode_device_properties props;
-	struct v4l2_ctrl *ctrl;
 	int ret;
 
 	ret = v4l2_fwnode_device_parse(sensor->sd.dev, &props);
 	if (ret)
 		return ret;
 
-	v4l2_ctrl_handler_init(hdl, 8);
-	ctrl = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ, 0, 0,
-				      ov16885_link_freqs);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	v4l2_ctrl_handler_init(hdl, 9);
+	sensor->link_freq = v4l2_ctrl_new_int_menu(hdl, NULL, V4L2_CID_LINK_FREQ,
+						   ARRAY_SIZE(ov16885_link_freqs) - 1,
+						   mode->link_freq_index, ov16885_link_freqs);
+	if (sensor->link_freq) {
+		sensor->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+		sensor->link_freq->menu_skip_mask = ~sensor->frequencies;
+	}
 
 	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_PIXEL_RATE, OV16885_PIXEL_RATE,
 			  OV16885_PIXEL_RATE, 1, OV16885_PIXEL_RATE);
-	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK, hblank, hblank, 1, hblank);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
-	ctrl = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_VBLANK, vblank, vblank, 1, vblank);
-	if (ctrl)
-		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	sensor->hblank = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK,
+					   hblank, hblank, 1, hblank);
+	if (sensor->hblank)
+		sensor->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	sensor->vblank = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_VBLANK, vblank,
+					   mode->vts_max - mode->height, 2, vblank);
 
 	/* Shutter must span an even number of lines and leave 12 lines for readout. */
-	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_EXPOSURE, 8,
-			  OV16885_VTS - OV16885_MARGIN, 2, 0xec0);
+	sensor->exposure = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_EXPOSURE, 8,
+					     mode->vts - OV16885_MARGIN, 2, 0xec0);
 	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_ANALOGUE_GAIN, 0x80, 0x7c0, 1, 0x200);
+	v4l2_ctrl_new_std_menu_items(hdl, ops, V4L2_CID_TEST_PATTERN,
+				     ARRAY_SIZE(ov16885_test_patterns) - 1, 0, 0,
+				     ov16885_test_patterns);
 	if (hdl->error)
 		return hdl->error;
 
@@ -400,7 +559,7 @@ static int ov16885_enable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		goto put_pm;
 
-	ret = regmap_multi_reg_write(map, ov16885_2304x1728, ARRAY_SIZE(ov16885_2304x1728));
+	ret = regmap_multi_reg_write(map, sensor->mode->regs, sensor->mode->num_regs);
 	if (ret)
 		goto put_pm;
 
@@ -432,20 +591,26 @@ static int ov16885_disable_streams(struct v4l2_subdev *sd,
 	return 0;
 }
 
-static int ov16885_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
+static void ov16885_set_state(struct v4l2_subdev_state *state,
+			      const struct ov16885_mode *mode)
 {
 	struct v4l2_mbus_framefmt *fmt = v4l2_subdev_state_get_format(state, 0);
 
 	*fmt = (struct v4l2_mbus_framefmt) {
-		.width = OV16885_WIDTH,
-		.height = OV16885_HEIGHT,
+		.width = mode->width,
+		.height = mode->height,
 		.code = OV16885_CODE,
 		.field = V4L2_FIELD_NONE,
 		.colorspace = V4L2_COLORSPACE_RAW,
 		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
 		.xfer_func = V4L2_XFER_FUNC_NONE,
 	};
+	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
+}
 
+static int ov16885_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *state)
+{
+	ov16885_set_state(state, &to_ov16885(sd)->modes[0]);
 	return 0;
 }
 
@@ -464,13 +629,17 @@ static int ov16885_enum_frame_size(struct v4l2_subdev *sd,
 				   struct v4l2_subdev_state *state,
 				   struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index || fse->code != OV16885_CODE)
+	struct ov16885 *sensor = to_ov16885(sd);
+	const struct ov16885_mode *mode;
+
+	if (fse->index >= sensor->num_modes || fse->code != OV16885_CODE)
 		return -EINVAL;
 
-	fse->min_width = OV16885_WIDTH;
-	fse->max_width = OV16885_WIDTH;
-	fse->min_height = OV16885_HEIGHT;
-	fse->max_height = OV16885_HEIGHT;
+	mode = &sensor->modes[fse->index];
+	fse->min_width = mode->width;
+	fse->max_width = mode->width;
+	fse->min_height = mode->height;
+	fse->max_height = mode->height;
 
 	return 0;
 }
@@ -480,7 +649,79 @@ static int ov16885_set_fmt(struct v4l2_subdev *sd,
 			   struct v4l2_subdev_state *state,
 			   struct v4l2_subdev_format *fmt)
 {
-	return v4l2_subdev_get_fmt(sd, state, fmt);
+	struct ov16885 *sensor = to_ov16885(sd);
+	const struct ov16885_mode *mode;
+	u32 hblank, vblank;
+	int ret;
+
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE &&
+	    (media_entity_is_streaming(&sd->entity) || v4l2_subdev_is_streaming(sd)))
+		return -EBUSY;
+
+	mode = v4l2_find_nearest_size(sensor->modes, sensor->num_modes, width, height,
+				      fmt->format.width, fmt->format.height);
+	ov16885_set_state(state, mode);
+	fmt->format = *v4l2_subdev_state_get_format(state, 0);
+	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY || mode == sensor->mode)
+		return 0;
+
+	sensor->mode = mode;
+	hblank = mode->line_length - mode->width;
+	vblank = mode->vts - mode->height;
+
+	ret = __v4l2_ctrl_s_ctrl(sensor->link_freq, mode->link_freq_index);
+	if (ret)
+		return ret;
+	ret = __v4l2_ctrl_modify_range(sensor->hblank, hblank, hblank, 1, hblank);
+	if (ret)
+		return ret;
+	ret = __v4l2_ctrl_modify_range(sensor->vblank, vblank, mode->vts_max - mode->height,
+				       2, vblank);
+	if (ret)
+		return ret;
+	ret = __v4l2_ctrl_s_ctrl(sensor->vblank, vblank);
+	if (ret)
+		return ret;
+
+	/* The same blanking value may produce different frame lengths. */
+	return __v4l2_ctrl_modify_range(sensor->exposure, 8, mode->vts - OV16885_MARGIN,
+					2, 0xec0);
+}
+
+static int ov16885_get_selection(struct v4l2_subdev *sd,
+				 const struct v4l2_subdev_client_info *ci,
+				 struct v4l2_subdev_state *state,
+				 struct v4l2_subdev_selection *sel)
+{
+	switch (sel->target) {
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		sel->r = (struct v4l2_rect) { 0, 0, 4704, 3536 };
+		return 0;
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r = ov16885_modes[0].crop;
+		return 0;
+	case V4L2_SEL_TGT_CROP:
+		sel->r = *v4l2_subdev_state_get_crop(state, 0);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int ov16885_get_frame_interval(struct v4l2_subdev *sd,
+				      struct v4l2_subdev_state *state,
+				      struct v4l2_subdev_frame_interval *fi)
+{
+	struct ov16885 *sensor = to_ov16885(sd);
+	const struct ov16885_mode *mode = sensor->mode;
+
+	if (fi->which != V4L2_SUBDEV_FORMAT_ACTIVE)
+		return -EINVAL;
+
+	fi->interval.numerator = mode->line_length * (mode->height + sensor->vblank->cur.val);
+	fi->interval.denominator = OV16885_PIXEL_RATE;
+	return 0;
 }
 
 static const struct v4l2_subdev_video_ops ov16885_video_ops = {
@@ -492,6 +733,8 @@ static const struct v4l2_subdev_pad_ops ov16885_pad_ops = {
 	.enum_frame_size = ov16885_enum_frame_size,
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = ov16885_set_fmt,
+	.get_selection = ov16885_get_selection,
+	.get_frame_interval = ov16885_get_frame_interval,
 	.enable_streams = ov16885_enable_streams,
 	.disable_streams = ov16885_disable_streams,
 };
@@ -541,11 +784,11 @@ static const struct v4l2_subdev_internal_ops ov16885_internal_ops = {
 	.init_state = ov16885_init_state,
 };
 
-static int ov16885_check_endpoint(struct device *dev)
+static int ov16885_check_endpoint(struct device *dev, struct ov16885 *sensor)
 {
 	struct v4l2_fwnode_endpoint bus = { .bus_type = V4L2_MBUS_CSI2_DPHY };
 	struct fwnode_handle *ep;
-	unsigned long frequencies;
+	unsigned int i;
 	int ret;
 
 	ep = fwnode_graph_get_next_endpoint(dev_fwnode(dev), NULL);
@@ -563,10 +806,18 @@ static int ov16885_check_endpoint(struct device *dev)
 	else
 		ret = v4l2_link_freq_to_bitmap(dev, bus.link_frequencies,
 					       bus.nr_of_link_frequencies, ov16885_link_freqs,
-					       ARRAY_SIZE(ov16885_link_freqs), &frequencies);
+					       ARRAY_SIZE(ov16885_link_freqs),
+					       &sensor->frequencies);
 
 	v4l2_fwnode_endpoint_free(&bus);
-	return ret;
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(ov16885_modes); i++)
+		if (sensor->frequencies & BIT(ov16885_modes[i].link_freq_index))
+			sensor->modes[sensor->num_modes++] = ov16885_modes[i];
+	sensor->mode = &sensor->modes[0];
+	return 0;
 }
 
 static int ov16885_identify(struct ov16885 *sensor)
@@ -587,15 +838,112 @@ static int ov16885_identify(struct ov16885 *sensor)
 	return 0;
 }
 
+static int ov16885_eeprom_read(struct i2c_client *eeprom, u16 offset,
+			       void *data, u16 length)
+{
+	__be16 addr = cpu_to_be16(offset);
+	struct i2c_msg msgs[] = {
+		{ .addr = eeprom->addr, .buf = (u8 *)&addr, .len = sizeof(addr) },
+		{ .addr = eeprom->addr, .flags = I2C_M_RD, .buf = data, .len = length },
+	};
+	int ret;
+
+	ret = i2c_transfer(eeprom->adapter, msgs, ARRAY_SIZE(msgs));
+	if (ret < 0)
+		return ret;
+
+	return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
+}
+
+/* Access the EEPROM only while the whole module is powered at probe. */
+static int ov16885_read_focus_range(struct i2c_client *eeprom,
+				    struct ov16885 *sensor)
+{
+	__le32 magic;
+	u8 flags;
+	int ret;
+
+	ret = ov16885_eeprom_read(eeprom, 1, &magic, sizeof(magic));
+	if (ret)
+		return ret;
+	if (le32_to_cpu(magic) != OV16885_CAL_MAGIC)
+		return -ENODATA;
+
+	ret = ov16885_eeprom_read(eeprom, 8, &flags, sizeof(flags));
+	if (ret)
+		return ret;
+	if (!(flags & OV16885_CAL_AF_VALID))
+		return -ENODATA;
+
+	return ov16885_eeprom_read(eeprom, OV16885_CAL_AF_OFFSET,
+				   sensor->focus_range, sizeof(sensor->focus_range));
+}
+
+static int ov16885_nvmem_read(void *priv, unsigned int offset, void *val, size_t count)
+{
+	const size_t size = sizeof_field(struct ov16885, focus_range);
+
+	if (offset < OV16885_CAL_AF_OFFSET || count > size ||
+	    offset - OV16885_CAL_AF_OFFSET > size - count)
+		return -EINVAL;
+	if (!priv)
+		return -ENODATA;
+
+	memcpy(val, priv + (offset - OV16885_CAL_AF_OFFSET), count);
+	return 0;
+}
+
+static int ov16885_register_calibration(struct i2c_client *client,
+					struct ov16885 *sensor)
+{
+	static const struct nvmem_keepout private_data[] = {
+		{ .start = 0, .end = OV16885_CAL_AF_OFFSET },
+	};
+	struct device *dev = &client->dev;
+	struct nvmem_config config = {
+		.dev = dev,
+		.type = NVMEM_TYPE_EEPROM,
+		.read_only = true,
+		.root_only = true,
+		.reg_read = ov16885_nvmem_read,
+		.keepout = private_data,
+		.nkeepout = ARRAY_SIZE(private_data),
+		.size = OV16885_CAL_AF_OFFSET + sizeof(sensor->focus_range),
+	};
+	struct nvmem_device *nvmem;
+	struct i2c_client *eeprom;
+	u32 addr;
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_NVMEM) ||
+	    !of_device_is_compatible(dev->of_node, "volla,ov16885"))
+		return 0;
+
+	if (of_property_match_string(dev->of_node, "reg-names", "calibration") != 1 ||
+	    of_property_read_u32_index(dev->of_node, "reg", 1, &addr) ||
+	    addr < 0x50 || addr > 0x57)
+		return -EINVAL;
+
+	eeprom = devm_i2c_new_dummy_device(dev, client->adapter, addr);
+	if (IS_ERR(eeprom))
+		return dev_err_probe(dev, PTR_ERR(eeprom), "cannot reserve calibration address\n");
+
+	/* Register the cell even on failure so the lens can use its defaults. */
+	ret = ov16885_read_focus_range(eeprom, sensor);
+	if (ret)
+		dev_warn(dev, "focus calibration unavailable: %d\n", ret);
+	else
+		config.priv = sensor->focus_range;
+
+	nvmem = devm_nvmem_register(dev, &config);
+	return PTR_ERR_OR_ZERO(nvmem);
+}
+
 static int ov16885_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
 	struct ov16885 *sensor;
 	int ret;
-
-	ret = ov16885_check_endpoint(dev);
-	if (ret)
-		return ret;
 
 	sensor = kzalloc_obj(*sensor);
 	if (!sensor)
@@ -603,6 +951,10 @@ static int ov16885_probe(struct i2c_client *client)
 
 	kref_init(&sensor->ref);
 	ret = devm_add_action_or_reset(dev, ov16885_put, sensor);
+	if (ret)
+		return ret;
+
+	ret = ov16885_check_endpoint(dev, sensor);
 	if (ret)
 		return ret;
 
@@ -640,10 +992,16 @@ static int ov16885_probe(struct i2c_client *client)
 		return dev_err_probe(dev, PTR_ERR(sensor->enable), "invalid enable GPIO\n");
 
 	ret = ov16885_power_on(dev);
+	if (ret == -EBUSY)
+		return -EPROBE_DEFER;
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to power sensor\n");
 
 	ret = ov16885_identify(sensor);
+	if (ret)
+		goto power_off;
+
+	ret = ov16885_register_calibration(client, sensor);
 	if (ret)
 		goto power_off;
 
