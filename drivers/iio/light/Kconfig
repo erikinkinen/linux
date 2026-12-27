@@ -258,6 +258,17 @@ config IIO_CROS_EC_LIGHT_PROX
 	  To compile this driver as a module, choose M here:
 	  the module will be called cros_ec_light_prox.
 
+config GC6153
+	tristate "GalaxyCore GC6153 auxiliary camera shutter sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Read the raw automatic exposure value of a GC6153 wired as
+	  an auxiliary light sensor over I2C. No pixel bus is required.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called gc6153.
+
 config GP2AP002
 	tristate "Sharp GP2AP002 Proximity/ALS sensor"
 	depends on I2C
