@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6763-dip.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 digital image processor
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The digital image processor handles the second pass of the camera
+  pipeline. Its integrated command queues and DMA engines operate on
+  images in memory through local arbiter 1 of the memory interconnect.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-dip
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    items:
+      - description: Image input (IMGI)
+      - description: First image output (IMG2O)
+      - description: Second image output (IMG3O)
+      - description: Video input (VIPI)
+      - description: Local contrast input (LCEI)
+      - description: Read port (RP)
+      - description: Write port (WR)
+      - description: Read port (RB)
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - power-domains
+  - iommus
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/memory/mediatek,mt6763-memory-port.h>
+    #include <dt-bindings/power/mediatek,mt6763-power.h>
+
+    image-processor@15022000 {
+        compatible = "mediatek,mt6763-dip";
+        reg = <0x15022000 0x3000>;
+        interrupts = <GIC_SPI 251 IRQ_TYPE_LEVEL_LOW>;
+        clocks = <&imgsys CLK_IMG_DIP>;
+        power-domains = <&spm MT6763_POWER_DOMAIN_ISP>;
+        iommus = <&iommu MT6763_M4U_PORT_CAM_IMGI>,
+                 <&iommu MT6763_M4U_PORT_CAM_IMG2O>,
+                 <&iommu MT6763_M4U_PORT_CAM_IMG3O>,
+                 <&iommu MT6763_M4U_PORT_CAM_VIPI>,
+                 <&iommu MT6763_M4U_PORT_CAM_LCEI>,
+                 <&iommu MT6763_M4U_PORT_CAM_RP>,
+                 <&iommu MT6763_M4U_PORT_CAM_WR>,
+                 <&iommu MT6763_M4U_PORT_CAM_RB>;
+    };
