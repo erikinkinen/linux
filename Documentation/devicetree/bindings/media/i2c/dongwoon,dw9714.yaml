@@ -28,6 +28,15 @@ properties:
   reg:
     maxItems: 1
 
+  nvmem-cells:
+    maxItems: 1
+    description:
+      Two little-endian 16-bit DAC codes for infinity and macro focus,
+      in increasing order. Both must fit in the 10-bit DAC.
+
+  nvmem-cell-names:
+    const: focus-range
+
   powerdown-gpios:
     description:
       XSD pin for shutdown (active low)
@@ -38,6 +47,10 @@ properties:
 required:
   - compatible
   - reg
+
+dependencies:
+  nvmem-cells: [ nvmem-cell-names ]
+  nvmem-cell-names: [ nvmem-cells ]
 
 additionalProperties: false
 
