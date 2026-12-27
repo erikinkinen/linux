@@ -10,25 +10,28 @@ maintainers:
   - Erik Inkinen <erik.inkinen@erikinkinen.fi>
 
 description:
-  The primary camera path connects the CSI-2 D-PHY to the sensor interface
-  (SENINF). The interface can route the pixel stream to the CAMSV0 capture
-  engine for direct writes to memory through the camera local arbiter.
+  Two CSI-2 D-PHYs feed the sensor interface (SENINF). Its multiplexer
+  routes one input at a time to the CAMSV0 timing generator and DMA engine.
 
 properties:
   compatible:
     const: mediatek,mt6763-seninf
 
   reg:
+    minItems: 3
     items:
       - description: Sensor interface and input multiplexer
       - description: CAMSV0 timing generator and image DMA
       - description: CSI0 analog D-PHY
+      - description: CSI1 analog D-PHY
 
   reg-names:
+    minItems: 3
     items:
       - const: seninf
       - const: camsv0
       - const: csi0
+      - const: csi1
 
   interrupts:
     maxItems: 1
@@ -62,6 +65,25 @@ properties:
     description: CAMSV0 image output
 
   port:
+    $ref: "#/$defs/input"
+    description: Single CSI0 input
+
+  ports:
+    $ref: /schemas/graph.yaml#/properties/ports
+    properties:
+      port@0:
+        $ref: "#/$defs/input"
+        description: CSI0 input
+
+      port@1:
+        $ref: "#/$defs/input"
+        description: CSI1 input
+
+    required:
+      - port@1
+
+$defs:
+  input:
     $ref: /schemas/graph.yaml#/$defs/port-base
     unevaluatedProperties: false
     description: CSI-2 input from the image sensor
@@ -75,7 +97,7 @@ properties:
             const: 2
 
           data-lanes:
-            minItems: 1
+            minItems: 4
             maxItems: 4
             items:
               enum: [0, 1, 3, 4]
@@ -90,6 +112,20 @@ properties:
 
     required:
       - endpoint
+
+allOf:
+  - if:
+      required:
+        - ports
+    then:
+      properties:
+        reg:
+          minItems: 4
+        reg-names:
+          minItems: 4
+      not:
+        required:
+          - port
 
 required:
   - compatible
