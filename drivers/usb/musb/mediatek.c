@@ -159,6 +159,9 @@ static int mtk_otg_switch_set(struct mtk_glue *glue, enum usb_role role)
 		if (ret)
 			goto restore_state;
 
+		/* A detached controller must save its context over suspend. */
+		musb->xceiv->otg->state = OTG_STATE_B_IDLE;
+		MUSB_DEV_MODE(musb);
 		break;
 	default:
 		dev_err(glue->dev, "Invalid State\n");
