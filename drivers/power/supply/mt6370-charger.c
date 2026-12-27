@@ -8,6 +8,7 @@
 #include <linux/alarmtimer.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/gpio/consumer.h>
 #include <linux/iio/consumer.h>
@@ -24,8 +25,11 @@
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
 #include <linux/suspend.h>
+#include <linux/usb/tcpci.h>
 #include <linux/workqueue.h>
 
+#define MT6370_REG_MT_STATUS		0x097
+#define MT6370_REG_HIDDENPASCODE1	0x107
 #define MT6370_REG_CHG_CTRL1		0x111
 #define MT6370_REG_CHG_CTRL2		0x112
 #define MT6370_REG_CHG_CTRL3		0x113
@@ -37,8 +41,12 @@
 #define MT6370_REG_CHG_CTRL9		0x119
 #define MT6370_REG_CHG_CTRL10		0x11A
 #define MT6370_REG_CHG_CTRL12		0x11C
+#define MT6370_REG_CHG_CTRL13		0x11D
 #define MT6370_REG_DEVICE_TYPE		0x122
 #define MT6370_REG_USB_STATUS1		0x127
+#define MT6370_REG_CHGHIDDENCTRL1	0x131
+#define MT6370_REG_LG_CONTROL		0x133
+#define MT6370_REG_CHGHIDDENCTRL6	0x135
 #define MT6370_REG_CHG_STAT		0x14A
 #define MT6370_REG_FLED_EN		0x17E
 #define MT6370_REG_CHG_STAT1		0x1D0
@@ -50,8 +58,13 @@
 #define MT6370_OTG_PIN_EN_MASK		BIT(1)
 #define MT6370_OPA_MODE_MASK		BIT(0)
 #define MT6370_OTG_OC_MASK		GENMASK(2, 0)
+#define MT6370_WDT_EN			BIT(7)
+#define MT6370_VBUS_80			BIT(1)
+#define MT6370_DISCHARGE		BIT(2)
 
 #define MT6370_MIVR_IBUS_TH_100_mA	100000
+#define MT6370_ADC_CHAN_VBUSDIV5	0
+#define MT6370_VSAFE0V_MV		800
 #define MT6370_ADC_CHAN_IBUS		5
 #define MT6370_ADC_CHAN_MAX		9
 #define MT6370_USB_DEFAULT_UA		500000U
@@ -100,6 +113,10 @@ enum mt6370_irq {
 	MT6370_IRQ_MIVR,
 	MT6370_IRQ_CHG_TMR,
 	MT6370_IRQ_CHG_VBUSOV,
+	MT6370_IRQ_WDTMR,
+	MT6370_IRQ_BST_BATUV,
+	MT6370_IRQ_BST_MIDOV,
+	MT6370_IRQ_BST_OLP,
 	MT6370_IRQ_MAX
 };
 
@@ -111,14 +128,18 @@ struct mt6370_priv {
 	struct regmap *regmap;
 	struct regmap_field *rmap_fields[F_MAX];
 	struct regulator_dev *rdev;
+	struct gpio_desc *wired_enable;
+	struct gpio_desc *wireless_present;
 	struct workqueue_struct *wq;
 	struct work_struct bc12_work;
 	struct delayed_work mivr_dwork;
 	struct delayed_work input_work;
+	struct delayed_work otg_work;
 	struct alarm input_alarm;
 	unsigned int irq_nums[MT6370_IRQ_MAX];
 	int attach;
 	int psy_usb_type;
+	u32 otg_oc;
 	u32 max_input_ua;
 	u32 user_input_ua;
 	u32 typec_ua;
@@ -128,6 +149,10 @@ struct mt6370_priv {
 	bool timer_expired;
 	bool suspended;
 	bool input_blocked;
+	bool sourcing;
+	bool wireless_level;
+	bool otg_fault;
+	bool boost_tripped;
 	bool stopping;
 };
 
@@ -446,6 +471,8 @@ static void mt6370_chg_update_attach(struct mt6370_priv *priv, bool online)
 		return;
 
 	priv->attach = online;
+	if (priv->wired_enable)
+		gpiod_set_value_cansleep(priv->wired_enable, online || priv->sourcing);
 	priv->psy_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	priv->input_ready = jiffies + msecs_to_jiffies(300);
 	queue_work(priv->wq, &priv->bc12_work);
@@ -470,7 +497,7 @@ static void mt6370_chg_input_work(struct work_struct *work)
 	int present, old_type, ret;
 
 	mutex_lock(&priv->attach_lock);
-	if (priv->suspended) {
+	if (priv->suspended || priv->sourcing || priv->otg_fault) {
 		mutex_unlock(&priv->attach_lock);
 		return;
 	}
@@ -490,6 +517,14 @@ static void mt6370_chg_input_work(struct work_struct *work)
 	if (present > 0 && priv->attach && mt6370_chg_safe(priv)) {
 		enable = true;
 		typec_ua = mt6370_typec_current(priv);
+		/* A confirmed input session ends an earlier OTG fault lockout. */
+		if (priv->boost_tripped) {
+			union power_supply_propval online;
+
+			if (!power_supply_get_property_from_supplier(priv->psy,
+					POWER_SUPPLY_PROP_ONLINE, &online) && online.intval == 1)
+				priv->boost_tripped = false;
+		}
 		/* Apply a lower PD limit immediately, debounce any increase. */
 		if (time_before(jiffies, priv->input_ready)) {
 			typec_ua = min(typec_ua, MT6370_USB_DEFAULT_UA);
@@ -648,6 +683,9 @@ static void mt6370_chg_mivr_dwork_func(struct work_struct *work)
 	}
 
 	if (ibus < MT6370_MIVR_IBUS_TH_100_mA) {
+		guard(mutex)(&priv->attach_lock);
+		if (priv->sourcing || priv->otg_fault || priv->stopping || priv->suspended)
+			goto mivr_handler_out;
 		ret = mt6370_chg_toggle_cfo(priv);
 		if (ret)
 			dev_err(priv->dev, "Failed to toggle cfo\n");
@@ -664,7 +702,7 @@ static void mt6370_chg_pwr_rdy_check(struct mt6370_priv *priv)
 
 	guard(mutex)(&priv->attach_lock);
 	if (priv->max_input_ua) {
-		if (!priv->suspended) {
+		if (!priv->suspended && !priv->sourcing && !priv->otg_fault) {
 			priv->input_ready = jiffies + msecs_to_jiffies(300);
 			mt6370_chg_apply_input(priv, 0, false);
 			mod_delayed_work(priv->wq, &priv->input_work, 0);
@@ -924,14 +962,328 @@ static const struct power_supply_desc mt6370_chg_psy_desc = {
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
 };
 
+/*
+ * The wireless receiver shares the wired rail. Its DC indication can
+ * remain high even with VBUS at zero and the receiver unpowered. Check
+ * the rail itself on both sides of wired path selection, and abort on
+ * any change of the DC indication. TCPCI VBUS-present alone has a much
+ * higher threshold than vSafe0V.
+ */
+static int mt6370_otg_check_bus(struct mt6370_priv *priv)
+{
+	unsigned int val;
+	int ret, mv;
+
+	ret = mt6370_chg_read_adc_chan(priv, MT6370_ADC_CHAN_VBUSDIV5, &mv);
+	if (ret)
+		return ret;
+	if (mv < 0 || mv >= MT6370_VSAFE0V_MV)
+		return -EBUSY;
+	ret = gpiod_get_value_cansleep(priv->wireless_present);
+	if (ret != priv->wireless_level)
+		return ret < 0 ? ret : -EBUSY;
+
+	ret = mt6370_chg_vbus_present(priv);
+	if (ret)
+		return ret < 0 ? ret : -EBUSY;
+	ret = regmap_read(priv->regmap, TCPC_POWER_STATUS, &val);
+	if (ret || val & TCPC_POWER_STATUS_VBUS_PRES)
+		return ret ?: -EBUSY;
+	ret = regmap_read(priv->regmap, MT6370_REG_MT_STATUS, &val);
+	if (ret || !(val & MT6370_VBUS_80))
+		return ret ?: -EBUSY;
+
+	return 0;
+}
+
+/* The MT6370 gate slew and discharge controls share a protected bank. */
+static int mt6370_otg_unlock(struct mt6370_priv *priv)
+{
+	static const u8 sequence[] = { 0x96, 0x69, 0xc3, 0x3c };
+
+	lockdep_assert_held(&priv->attach_lock);
+	return regmap_bulk_write(priv->regmap, MT6370_REG_HIDDENPASCODE1,
+				 sequence, sizeof(sequence));
+}
+
+static int mt6370_otg_lock(struct mt6370_priv *priv)
+{
+	int ret;
+
+	ret = regmap_write(priv->regmap, MT6370_REG_HIDDENPASCODE1, 0);
+	if (ret)
+		regmap_write(priv->regmap, MT6370_REG_HIDDENPASCODE1, 0);
+	return ret;
+}
+
+static int mt6370_otg_discharge(struct mt6370_priv *priv, bool pulse)
+{
+	struct regmap *map = priv->regmap;
+	unsigned int val;
+	int i, err, ret = 0;
+
+	if (pulse) {
+		ret = regmap_set_bits(map, MT6370_REG_CHGHIDDENCTRL1, MT6370_DISCHARGE);
+		msleep(50);
+	}
+
+	/* A failed write may have reached the hardware. Always clear and verify. */
+	for (i = 0; i < 3; i++) {
+		err = regmap_clear_bits(map, MT6370_REG_CHGHIDDENCTRL1, MT6370_DISCHARGE);
+		if (!err)
+			err = regmap_read(map, MT6370_REG_CHGHIDDENCTRL1, &val);
+		if (!err && !(val & MT6370_DISCHARGE))
+			return ret;
+	}
+
+	return err ?: -EIO;
+}
+
+static int mt6370_otg_stop(struct mt6370_priv *priv)
+{
+	struct regmap *map = priv->regmap;
+	bool unlocked;
+	int ret, err, enabled;
+
+	ret = mt6370_otg_unlock(priv);
+	unlocked = !ret;
+	err = regulator_set_current_limit_regmap(priv->rdev, 500000, 500000);
+	ret = ret ?: err;
+	if (unlocked) {
+		err = regmap_write(map, MT6370_REG_LG_CONTROL, 0x73);
+		ret = ret ?: err;
+	}
+
+	/* Always remove drive, even if the workaround registers failed. */
+	err = regulator_disable_regmap(priv->rdev);
+	if (err)
+		err = regulator_disable_regmap(priv->rdev);
+	ret = ret ?: err;
+	msleep(20);
+	enabled = regulator_is_enabled_regmap(priv->rdev);
+	if (enabled) {
+		ret = ret ?: (enabled < 0 ? enabled : -EIO);
+		goto out;
+	}
+
+	if (unlocked) {
+		bool pulse = priv->sourcing && !priv->otg_fault && !priv->boost_tripped;
+
+		err = regmap_write(map, MT6370_REG_CHGHIDDENCTRL6, 0x0f);
+		ret = ret ?: err;
+		/* Never bleed a connected external supply during error recovery. */
+		if (pulse)
+			pulse = gpiod_get_value_cansleep(priv->wireless_present) ==
+				priv->wireless_level;
+		err = mt6370_otg_discharge(priv, pulse);
+		ret = ret ?: err;
+	}
+	/* Drive is off. A delayed cleanup retry must not pulse discharge again. */
+	priv->sourcing = false;
+	err = regmap_clear_bits(map, MT6370_REG_CHG_CTRL13, MT6370_WDT_EN);
+	ret = ret ?: err;
+out:
+	err = mt6370_otg_lock(priv);
+	ret = ret ?: err;
+	if (!ret) {
+		ret = gpiod_set_value_cansleep(priv->wired_enable, 0);
+		if (ret)
+			ret = gpiod_set_value_cansleep(priv->wired_enable, 0);
+	}
+	if (!ret) {
+		priv->otg_fault = false;
+		if (!priv->stopping)
+			mod_delayed_work(priv->wq, &priv->input_work, 0);
+	} else {
+		priv->otg_fault = true;
+		dev_err_ratelimited(priv->dev, "Failed to shut down OTG: %d\n", ret);
+		if (!priv->stopping)
+			mod_delayed_work(priv->wq, &priv->otg_work, msecs_to_jiffies(100));
+	}
+	return ret;
+}
+
+static int mt6370_otg_enable(struct regulator_dev *rdev)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+	struct regmap *map = priv->regmap;
+	int ret, err;
+
+	if (!priv->wired_enable)
+		return regulator_enable_regmap(rdev);
+
+	guard(mutex)(&priv->attach_lock);
+	if (priv->stopping || priv->suspended || priv->otg_fault ||
+	    priv->sourcing || priv->boost_tripped)
+		return -EBUSY;
+	ret = gpiod_get_value_cansleep(priv->wireless_present);
+	if (ret < 0)
+		return ret;
+	priv->wireless_level = ret;
+	ret = mt6370_otg_check_bus(priv);
+	if (ret)
+		return ret;
+	ret = mt6370_chg_apply_input(priv, 0, false);
+	if (ret)
+		return ret;
+	if (!mt6370_chg_safe(priv))
+		return -EPERM;
+	ret = mt6370_chg_field_set(priv, F_USBCHGEN, 0);
+	if (ret)
+		return ret;
+
+	mt6370_chg_update_attach(priv, false);
+	ret = gpiod_set_value_cansleep(priv->wired_enable, 1);
+	if (ret) {
+		gpiod_set_value_cansleep(priv->wired_enable, 0);
+		return ret;
+	}
+	ret = mt6370_otg_unlock(priv);
+	if (ret)
+		goto out;
+	ret = mt6370_otg_discharge(priv, false);
+	if (ret)
+		goto out;
+	ret = regulator_set_current_limit_regmap(rdev, 500000, 500000);
+	if (ret)
+		goto out;
+	ret = regmap_write(map, MT6370_REG_LG_CONTROL, 0x7c);
+	if (ret)
+		goto out;
+	ret = regmap_set_bits(map, MT6370_REG_CHG_CTRL13, MT6370_WDT_EN);
+	if (ret)
+		goto out;
+	ret = mt6370_otg_check_bus(priv);
+	if (ret)
+		goto out;
+
+	priv->sourcing = true;
+	ret = regulator_enable_regmap(rdev);
+	if (ret)
+		goto out;
+	msleep(20);
+	ret = regulator_is_enabled_regmap(rdev);
+	if (ret <= 0) {
+		ret = ret ?: -EIO;
+		goto out;
+	}
+	ret = regmap_write(map, MT6370_REG_CHGHIDDENCTRL6, 0);
+	if (!ret)
+		ret = regulator_set_current_limit_regmap(rdev, priv->otg_oc, priv->otg_oc);
+out:
+	err = mt6370_otg_lock(priv);
+	ret = ret ?: err;
+	if (ret) {
+		if (priv->sourcing)
+			priv->boost_tripped = true;
+		mt6370_otg_stop(priv);
+	} else {
+		mod_delayed_work(priv->wq, &priv->otg_work, HZ);
+	}
+	return ret;
+}
+
+static int mt6370_otg_is_enabled(struct regulator_dev *rdev)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+	int ret;
+
+	if (!priv->wired_enable)
+		return regulator_is_enabled_regmap(rdev);
+
+	guard(mutex)(&priv->attach_lock);
+	ret = regulator_is_enabled_regmap(rdev);
+	/* Do not let the regulator core adopt an unverified running boost. */
+	if (ret > 0 && (!priv->sourcing || priv->otg_fault || priv->boost_tripped))
+		return -EIO;
+	return ret;
+}
+
+static int mt6370_otg_disable(struct regulator_dev *rdev)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+
+	if (!priv->wired_enable)
+		return regulator_disable_regmap(rdev);
+
+	guard(mutex)(&priv->attach_lock);
+	if (!priv->sourcing && !priv->otg_fault)
+		return regulator_disable_regmap(rdev);
+	return mt6370_otg_stop(priv);
+}
+
+static int mt6370_set_boost_limit(struct regulator_dev *rdev, int min_ua, int max_ua)
+{
+	struct mt6370_priv *priv = rdev_get_drvdata(rdev);
+	int ret;
+
+	guard(mutex)(&priv->attach_lock);
+	ret = regulator_set_current_limit_regmap(rdev, min_ua, max_ua);
+	if (ret || !priv->wired_enable)
+		return ret;
+
+	/* Remember the operating limit across the 500 mA soft start. */
+	ret = regulator_get_current_limit_regmap(rdev);
+	if (ret < 0)
+		return ret;
+	priv->otg_oc = ret;
+	return 0;
+}
+
+static void mt6370_boost_work(struct work_struct *work)
+{
+	struct mt6370_priv *priv = container_of(to_delayed_work(work), struct mt6370_priv,
+					       otg_work);
+
+	guard(mutex)(&priv->attach_lock);
+	if (priv->stopping)
+		return;
+	if (priv->otg_fault) {
+		mt6370_otg_stop(priv);
+		return;
+	}
+	if (!priv->sourcing)
+		return;
+
+	/* Reading CHG_STAT during the pack check also services the watchdog. */
+	if (gpiod_get_value_cansleep(priv->wireless_present) != priv->wireless_level ||
+	    regulator_is_enabled_regmap(priv->rdev) != 1 || !mt6370_chg_safe(priv)) {
+		dev_err_ratelimited(priv->dev, "OTG power check failed, disabling boost\n");
+		priv->boost_tripped = true;
+		mt6370_otg_stop(priv);
+		return;
+	}
+
+	queue_delayed_work(priv->wq, &priv->otg_work, msecs_to_jiffies(MT6370_INPUT_POLL_MS));
+}
+
+static irqreturn_t mt6370_boost_handler(int irq, void *data)
+{
+	struct mt6370_priv *priv = data;
+	unsigned int val;
+
+	guard(mutex)(&priv->attach_lock);
+	if (!priv->sourcing || priv->stopping)
+		return IRQ_HANDLED;
+
+	if (irq == priv->irq_nums[MT6370_IRQ_WDTMR] &&
+	    !regmap_read(priv->regmap, MT6370_REG_CHG_STAT, &val))
+		return IRQ_HANDLED;
+
+	dev_err_ratelimited(priv->dev, "OTG fault IRQ %d, disabling boost\n", irq);
+	priv->boost_tripped = true;
+	mt6370_otg_stop(priv);
+	return IRQ_HANDLED;
+}
+
 static const struct regulator_ops mt6370_chg_otg_ops = {
 	.list_voltage = regulator_list_voltage_linear,
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
-	.is_enabled = regulator_is_enabled_regmap,
+	.enable = mt6370_otg_enable,
+	.disable = mt6370_otg_disable,
+	.is_enabled = mt6370_otg_is_enabled,
 	.set_voltage_sel = regulator_set_voltage_sel_regmap,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
-	.set_current_limit = regulator_set_current_limit_regmap,
+	.set_current_limit = mt6370_set_boost_limit,
 	.get_current_limit = regulator_get_current_limit_regmap,
 };
 
@@ -1128,6 +1480,10 @@ static irqreturn_t mt6370_chg_fault_handler(int irq, void *data)
 		if (ret || active) {
 			if (timer && !ret)
 				priv->timer_expired = true;
+			if (priv->sourcing) {
+				priv->boost_tripped = true;
+				mt6370_otg_stop(priv);
+			}
 			mt6370_chg_apply_input(priv, 0, false);
 		}
 
@@ -1157,10 +1513,17 @@ static int mt6370_chg_init_irq(struct mt6370_priv *priv)
 		MT6370_CHG_IRQ(mivr),
 		[MT6370_IRQ_CHG_TMR] = { "chg_tmr", mt6370_chg_fault_handler },
 		[MT6370_IRQ_CHG_VBUSOV] = { "chg_vbusov", mt6370_chg_fault_handler },
+		[MT6370_IRQ_WDTMR] = { "wdtmr", mt6370_boost_handler },
+		[MT6370_IRQ_BST_BATUV] = { "bst_batuv", mt6370_boost_handler },
+		[MT6370_IRQ_BST_MIDOV] = { "bst_midov", mt6370_boost_handler },
+		[MT6370_IRQ_BST_OLP] = { "bst_olp", mt6370_boost_handler },
 	};
 
 	for (i = 0; i < ARRAY_SIZE(mt6370_chg_irqs); i++) {
-		if (i >= MT6370_IRQ_CHG_TMR &&
+		if (i >= MT6370_IRQ_WDTMR) {
+			if (!priv->wired_enable)
+				continue;
+		} else if (i >= MT6370_IRQ_CHG_TMR &&
 		    (!priv->max_input_ua ||
 		     device_property_match_string(priv->dev, "interrupt-names",
 						  mt6370_chg_irqs[i].name) < 0))
@@ -1204,6 +1567,9 @@ static int mt6370_chg_prepare(struct device *dev)
 	 * inherit a raised input limit.
 	 */
 	guard(mutex)(&priv->attach_lock);
+	if (priv->sourcing || priv->otg_fault)
+		return -EBUSY;
+
 	/* A lower PD limit may still be queued on input_work. */
 	if (priv->charging)
 		typec_ua = min(mt6370_typec_current(priv), MT6370_USB_DEFAULT_UA);
@@ -1249,6 +1615,8 @@ static void mt6370_chg_stop(void *data)
 	mutex_lock(&priv->attach_lock);
 	priv->suspended = true;
 	priv->stopping = true;
+	if (priv->sourcing || priv->otg_fault)
+		mt6370_otg_stop(priv);
 	if (priv->max_input_ua) {
 		alarm_cancel(&priv->input_alarm);
 		mt6370_chg_apply_input(priv, 0, false);
@@ -1256,6 +1624,7 @@ static void mt6370_chg_stop(void *data)
 	mutex_unlock(&priv->attach_lock);
 
 	cancel_delayed_work_sync(&priv->input_work);
+	cancel_delayed_work_sync(&priv->otg_work);
 	cancel_work_sync(&priv->bc12_work);
 }
 
@@ -1291,10 +1660,6 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(priv->iio_adcs),
 				     "Failed to get iio adc\n");
 
-	ret = mt6370_chg_init_otg_regulator(priv);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to init OTG regulator\n");
-
 	ret = devm_mutex_init(dev, &priv->attach_lock);
 	if (ret)
 		return ret;
@@ -1317,6 +1682,7 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 
 	INIT_WORK(&priv->bc12_work, mt6370_chg_bc12_work_func);
 	INIT_DELAYED_WORK(&priv->input_work, mt6370_chg_input_work);
+	INIT_DELAYED_WORK(&priv->otg_work, mt6370_boost_work);
 
 	ret = devm_delayed_work_autocancel(dev, &priv->mivr_dwork, mt6370_chg_mivr_dwork_func);
 	if (ret)
@@ -1331,16 +1697,49 @@ static int mt6370_chg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to init psy\n");
 
+	priv->wired_enable = devm_gpiod_get_optional(dev, "wired-enable", GPIOD_OUT_LOW);
+	if (IS_ERR(priv->wired_enable))
+		return dev_err_probe(dev, PTR_ERR(priv->wired_enable), "Missing wired path\n");
+	if (priv->wired_enable) {
+		if (!priv->max_input_ua)
+			return dev_err_probe(dev, -EINVAL, "Missing input policy\n");
+		priv->wireless_present = devm_gpiod_get(dev, "wireless-present", GPIOD_IN);
+		if (IS_ERR(priv->wireless_present))
+			return dev_err_probe(dev, PTR_ERR(priv->wireless_present),
+					     "Missing wireless detection\n");
+		ret = regmap_clear_bits(priv->regmap, MT6370_REG_CHG_CTRL1,
+					MT6370_OTG_PIN_EN_MASK | MT6370_OPA_MODE_MASK);
+		if (ret)
+			return ret;
+	}
+
+	ret = mt6370_chg_init_otg_regulator(priv);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to init OTG regulator\n");
+
 	ret = devm_add_action_or_reset(dev, mt6370_chg_stop, priv);
 	if (ret)
 		return ret;
 
-	scoped_guard(mutex, &priv->attach_lock)
-		priv->suspended = false;
-
 	ret = mt6370_chg_init_irq(priv);
 	if (ret)
 		return ret;
+
+	if (priv->wired_enable) {
+		int irq = gpiod_to_irq(priv->wireless_present);
+
+		if (irq < 0)
+			return irq;
+		ret = devm_request_threaded_irq(dev, irq, NULL, mt6370_boost_handler,
+						IRQF_ONESHOT | IRQF_TRIGGER_RISING |
+						IRQF_TRIGGER_FALLING,
+						"mt6370-wireless-present", priv);
+		if (ret)
+			return dev_err_probe(dev, ret, "Missing wireless IRQ\n");
+	}
+
+	scoped_guard(mutex, &priv->attach_lock)
+		priv->suspended = false;
 
 	mt6370_chg_pwr_rdy_check(priv);
 
