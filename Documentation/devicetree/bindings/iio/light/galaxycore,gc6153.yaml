@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/light/galaxycore,gc6153.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: GalaxyCore GC6153 auxiliary camera light sensor
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The GC6153 is a CMOS image sensor. Some phones use its internal
+  automatic exposure controller as a light meter alongside the main
+  camera. In this configuration only the shutter count is read over
+  I2C and the host does not receive image data.
+
+properties:
+  compatible:
+    const: galaxycore,gc6153
+
+  reg:
+    const: 0x40
+
+  clocks:
+    description: 24 MHz external sensor clock
+    maxItems: 1
+
+  avdd-supply:
+    description: 2.8 V analog supply
+
+  dovdd-supply:
+    description: 1.8 V I/O supply
+
+  powerdown-gpios:
+    description: Active high power-down input
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - avdd-supply
+  - dovdd-supply
+  - powerdown-gpios
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        light-sensor@40 {
+            compatible = "galaxycore,gc6153";
+            reg = <0x40>;
+            clocks = <&camera_clock>;
+            avdd-supply = <&vcama>;
+            dovdd-supply = <&vcamio>;
+            powerdown-gpios = <&gpio 54 GPIO_ACTIVE_HIGH>;
+        };
+    };
