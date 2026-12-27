@@ -36,6 +36,7 @@ static dev_t gnss_first;
 static int gnss_open(struct inode *inode, struct file *file)
 {
 	struct gnss_device *gdev;
+	bool exclusive;
 	int ret = 0;
 
 	gdev = container_of(inode->i_cdev, struct gnss_device, cdev);
@@ -50,11 +51,24 @@ static int gnss_open(struct inode *inode, struct file *file)
 		ret = -ENODEV;
 		goto unlock;
 	}
+	if (READ_ONCE(gdev->io_error)) {
+		ret = -EIO;
+		goto unlock;
+	}
+
+	/* A second reader could consume a reply from the shared FIFO. */
+	exclusive = gdev->supports_exclusive && (file->f_flags & O_EXCL);
+	if (gdev->count && (gdev->exclusive || exclusive)) {
+		ret = -EBUSY;
+		goto unlock;
+	}
 
 	if (gdev->count++ == 0) {
 		ret = gdev->ops->open(gdev);
 		if (ret)
 			gdev->count--;
+		else
+			gdev->exclusive = exclusive;
 	}
 unlock:
 	up_write(&gdev->rwsem);
@@ -76,6 +90,8 @@ static int gnss_release(struct inode *inode, struct file *file)
 	if (--gdev->count == 0) {
 		gdev->ops->close(gdev);
 		kfifo_reset(&gdev->read_fifo);
+		gdev->exclusive = false;
+		WRITE_ONCE(gdev->io_error, false);
 	}
 unlock:
 	up_write(&gdev->rwsem);
@@ -98,12 +114,15 @@ static ssize_t gnss_read(struct file *file, char __user *buf,
 
 		if (gdev->disconnected)
 			return 0;
+		if (READ_ONCE(gdev->io_error))
+			return -EIO;
 
 		if (file->f_flags & O_NONBLOCK)
 			return -EAGAIN;
 
 		ret = wait_event_interruptible(gdev->read_queue,
 				gdev->disconnected ||
+				READ_ONCE(gdev->io_error) ||
 				!kfifo_is_empty(&gdev->read_fifo));
 		if (ret)
 			return -ERESTARTSYS;
@@ -111,9 +130,13 @@ static ssize_t gnss_read(struct file *file, char __user *buf,
 		mutex_lock(&gdev->read_mutex);
 	}
 
-	ret = kfifo_to_user(&gdev->read_fifo, buf, count, &copied);
-	if (ret == 0)
-		ret = copied;
+	if (READ_ONCE(gdev->io_error)) {
+		ret = -EIO;
+	} else {
+		ret = kfifo_to_user(&gdev->read_fifo, buf, count, &copied);
+		if (!ret)
+			ret = copied;
+	}
 
 	mutex_unlock(&gdev->read_mutex);
 
@@ -127,7 +150,7 @@ static ssize_t gnss_write(struct file *file, const char __user *buf,
 	size_t written = 0;
 	int ret;
 
-	if (gdev->disconnected)
+	if (gdev->disconnected || READ_ONCE(gdev->io_error))
 		return -EIO;
 
 	if (!count)
@@ -143,24 +166,15 @@ static ssize_t gnss_write(struct file *file, const char __user *buf,
 		return -ERESTARTSYS;
 
 	for (;;) {
-		size_t n = count - written;
-
-		if (n > GNSS_WRITE_BUF_SIZE)
-			n = GNSS_WRITE_BUF_SIZE;
+		size_t n = min(count - written, gdev->write_buf_size);
 
 		if (copy_from_user(gdev->write_buf, buf, n)) {
 			ret = -EFAULT;
 			goto out_unlock;
 		}
 
-		/*
-		 * Assumes write_raw can always accept GNSS_WRITE_BUF_SIZE
-		 * bytes.
-		 *
-		 * FIXME: revisit
-		 */
 		down_read(&gdev->rwsem);
-		if (!gdev->disconnected)
+		if (!gdev->disconnected && !READ_ONCE(gdev->io_error))
 			ret = gdev->ops->write_raw(gdev, gdev->write_buf, n);
 		else
 			ret = -EIO;
@@ -190,6 +204,9 @@ static __poll_t gnss_poll(struct file *file, poll_table *wait)
 	__poll_t mask = 0;
 
 	poll_wait(file, &gdev->read_queue, wait);
+
+	if (READ_ONCE(gdev->io_error))
+		return gdev->disconnected ? EPOLLHUP : EPOLLERR;
 
 	if (!kfifo_is_empty(&gdev->read_fifo))
 		mask |= EPOLLIN | EPOLLRDNORM;
@@ -257,10 +274,6 @@ struct gnss_device *gnss_allocate_device(struct device *parent)
 	if (ret)
 		goto err_put_device;
 
-	gdev->write_buf = kzalloc(GNSS_WRITE_BUF_SIZE, GFP_KERNEL);
-	if (!gdev->write_buf)
-		goto err_put_device;
-
 	cdev_init(&gdev->cdev, &gnss_fops);
 	gdev->cdev.owner = THIS_MODULE;
 
@@ -279,16 +292,37 @@ void gnss_put_device(struct gnss_device *gdev)
 }
 EXPORT_SYMBOL_GPL(gnss_put_device);
 
+static void gnss_disconnect(struct gnss_device *gdev)
+{
+	down_write(&gdev->rwsem);
+	gdev->disconnected = true;
+	if (gdev->count) {
+		wake_up_interruptible(&gdev->read_queue);
+		gdev->ops->close(gdev);
+	}
+	up_write(&gdev->rwsem);
+}
+
 int gnss_register_device(struct gnss_device *gdev)
 {
 	int ret;
 
-	/* Set a flag which can be accessed without holding the rwsem. */
-	if (gdev->ops->write_raw != NULL)
+	if (gdev->ops->write_raw) {
+		if (!gdev->write_buf_size)
+			gdev->write_buf_size = GNSS_WRITE_BUF_SIZE;
+
+		gdev->write_buf = kzalloc(gdev->write_buf_size, GFP_KERNEL);
+		if (!gdev->write_buf)
+			return -ENOMEM;
+
+		/* Set a flag which can be accessed without holding the rwsem. */
 		gdev->flags |= GNSS_FLAG_HAS_WRITE_RAW;
+	}
 
 	ret = cdev_device_add(&gdev->cdev, &gdev->dev);
 	if (ret) {
+		/* The cdev may already have been opened before device_add() failed. */
+		gnss_disconnect(gdev);
 		dev_err(&gdev->dev, "failed to add device: %d\n", ret);
 		return ret;
 	}
@@ -299,14 +333,7 @@ EXPORT_SYMBOL_GPL(gnss_register_device);
 
 void gnss_deregister_device(struct gnss_device *gdev)
 {
-	down_write(&gdev->rwsem);
-	gdev->disconnected = true;
-	if (gdev->count) {
-		wake_up_interruptible(&gdev->read_queue);
-		gdev->ops->close(gdev);
-	}
-	up_write(&gdev->rwsem);
-
+	gnss_disconnect(gdev);
 	cdev_device_del(&gdev->cdev, &gdev->dev);
 }
 EXPORT_SYMBOL_GPL(gnss_deregister_device);

@@ -46,12 +46,20 @@ struct gnss_device {
 	const struct gnss_operations *ops;
 	unsigned int count;
 	unsigned int disconnected:1;
+	/* Drivers with a shared command/reply stream may opt in before registration. */
+	bool supports_exclusive;
+	/* Protected by rwsem, like count. */
+	bool exclusive;
+	/* Transport error latched until the last open file closes. */
+	bool io_error;
 
 	struct mutex read_mutex;
 	struct kfifo read_fifo;
 	wait_queue_head_t read_queue;
 
 	struct mutex write_mutex;
+	/* Drivers may set this before registration to override the default. */
+	size_t write_buf_size;
 	char *write_buf;
 };
 
