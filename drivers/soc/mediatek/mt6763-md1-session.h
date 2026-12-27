@@ -210,7 +210,7 @@ static int md1_board_query(struct mt6763_md1 *md, struct ccci_ring *ring, int by
  * request to pace it. Wait for the previous fragment to leave the ring
  * before reusing the slot. Never use a peer cursor as an address here.
  */
-static int md1_fragment_drain(struct mt6763_md1 *md, const struct ccci_fifo *tx)
+static int md1_wait_consumer(struct mt6763_md1 *md, const struct ccci_fifo *tx)
 {
 	u32 end = readl(tx->ctrl + 4);
 	int ret;
@@ -227,7 +227,6 @@ static int md1_fragment_drain(struct mt6763_md1 *md, const struct ccci_fifo *tx)
 	rmb();
 	if (readl(tx->ctrl + 4) != end)
 		return -EPROTO;
-	md->drains++;
 	return 0;
 }
 
@@ -278,9 +277,10 @@ static int md1_filesystem(struct mt6763_md1 *md, struct ccci_ring *ring, int byt
 		md->fs_replies++;
 		if (!mode)
 			return 0;
-		ret = md1_fragment_drain(md, &ring->tx);
+		ret = md1_wait_consumer(md, &ring->tx);
 		if (ret)
 			return ret;
+		md->drains++;
 	}
 	return -ELOOP;
 }

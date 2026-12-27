@@ -242,12 +242,65 @@ static bool md1_pause_submissions(struct mt6763_md1 *md, bool pause)
 	return idle;
 }
 
+/* MT6293 CCCI IPC, AP_MOD_CCCIIPC to MD_MOD_IPCORE. The ILM carries
+ * presence flags, never pointers. The local parameter is 12 bytes,
+ * including the two zero bytes and its little-endian length.
+ */
+#define MD1_IPC_TX		36
+#define MD1_IPC_AP_CCCI		0x80000005
+#define MD1_IPC_MD_IPCORE	8
+#define MD1_IPC_AP_STATUS_IND	0x80000073
+
+static int md1_ap_status(struct mt6763_md1 *md, struct ccci_ring *ring, bool sleep)
+{
+	struct md1_session *s = md->session;
+	__le32 frame[13] = {
+		0, cpu_to_le32(sizeof(frame)),
+		cpu_to_le32(BIT(31) | (s->tx_seq[MD1_IPC_TX] << 16) | MD1_IPC_TX),
+		cpu_to_le32(MD1_IPC_MD_IPCORE),
+		cpu_to_le32(MD1_IPC_AP_CCCI), cpu_to_le32(MD1_IPC_MD_IPCORE),
+		0, cpu_to_le32(MD1_IPC_AP_STATUS_IND), cpu_to_le32(1), 0,
+		cpu_to_le32(12 << 16), cpu_to_le32(!sleep), cpu_to_le32(sleep),
+	};
+	int ret;
+
+	/* RUN refreshes its ordinary deadline after unpark. Bound publication
+	 * and consumption together well inside the PM notifier's timeout.
+	 */
+	s->deadline = jiffies + msecs_to_jiffies(100);
+	ret = md1_session_publish(md, ring, 1, frame, sizeof(frame));
+	if (ret)
+		return ret;
+	ret = md1_wait_consumer(md, &ring->tx);
+	if (ret)
+		return ret;
+	if (sleep)
+		md->standby.ap_sleep++;
+	else
+		md->standby.ap_awake++;
+	return 0;
+}
+
+static bool md1_rings_idle(struct ccci_ring *rings)
+{
+	u32 rd, wr;
+
+	for (unsigned int q = 0; q < CCCI_RING_COUNT; q++) {
+		if ((rings[q].rx.size && ccci_fifo_used(&rings[q].rx, &rd, &wr)) ||
+		    (rings[q].tx.size && ccci_fifo_used(&rings[q].tx, &rd, &wr)))
+			return false;
+	}
+	return true;
+}
+
 static int md1_park_session(struct mt6763_md1 *md, struct ccci_ring *rings)
 {
 	struct md1_standby *st = &md->standby;
+	bool indicated = false;
 	int ret = -EBUSY;
-	u32 rd, wr;
 
+	if (atomic_cmpxchg(&st->state, MD1_REQUESTED, MD1_PARKING) != MD1_REQUESTED)
+		return 0;
 	st->stage = 1;
 	if (!md->wwan->managed || md->state != MD1_STATE_READY || md->fault ||
 	    md->hs_stage != CCCI_HS_DONE || READ_ONCE(md->blocked))
@@ -265,17 +318,24 @@ static int md1_park_session(struct mt6763_md1 *md, struct ccci_ring *rings)
 	if (ret)
 		goto reopen;
 	st->stage = 5;
-	for (unsigned int q = 0; q < CCCI_RING_COUNT; q++) {
-		if ((rings[q].rx.size && ccci_fifo_used(&rings[q].rx, &rd, &wr)) ||
-		    (rings[q].tx.size && ccci_fifo_used(&rings[q].tx, &rd, &wr))) {
-			ret = -EAGAIN;
+	ret = -EAGAIN;
+	if (!md1_rings_idle(rings) || atomic_read(&st->event))
+		goto reopen;
+	if (READ_ONCE(ap_status_ind)) {
+		if (atomic_read(&st->state) != MD1_PARKING)
 			goto reopen;
-		}
+		ret = md1_ap_status(md, &rings[1], true);
+		if (ret)
+			goto fault;
+		indicated = true;
+		ret = -EAGAIN;
+		if (!md1_rings_idle(rings) || atomic_read(&st->event))
+			goto reopen;
 	}
 
 	st->stage = 6;
 	st->rx_resumed = false;
-	if (atomic_cmpxchg(&st->state, MD1_REQUESTED, MD1_PARKED) != MD1_REQUESTED)
+	if (atomic_cmpxchg(&st->state, MD1_PARKING, MD1_PARKED) != MD1_PARKING)
 		goto reopen;
 	wake_up_all(&st->wait);
 	/* A signal cannot let the fd owner drop mappings under a PM notifier.
@@ -291,26 +351,55 @@ static int md1_park_session(struct mt6763_md1 *md, struct ccci_ring *rings)
 		st->stage = 8;
 		ret = md1_retained_dma(md, true);
 	}
-	if (ret) {
-		st->faults++;
-		st->error = ret;
-	} else {
-		md1_pause_submissions(md, false);
-		st->resumes++;
-		if (!st->error)
-			st->stage = 0;
+	if (ret)
+		goto fault;
+	if (indicated) {
+		st->stage = 9;
+		ret = md1_ap_status(md, &rings[1], false);
+		if (ret)
+			goto fault;
 	}
+	md1_pause_submissions(md, false);
+	st->resumes++;
+	if (!READ_ONCE(st->error))
+		st->stage = 0;
 	atomic_set_release(&st->state, MD1_RUNNING);
 	wake_up_all(&st->wait);
-	return ret;
+	return 0;
 
 reopen:
+	/* An IRQ or notifier timeout can cancel entry after the sleep
+	 * indication. Balance that message even if the option changed.
+	 */
+	if (indicated) {
+		int err = md1_ap_status(md, &rings[1], false);
+
+		if (err) {
+			ret = err;
+			goto fault;
+		}
+	}
 	md1_pause_submissions(md, false);
 refuse:
-	st->error = ret;
-	atomic_cmpxchg(&st->state, MD1_REQUESTED, MD1_REFUSED);
+	st->park_error = ret;
+	ret = 0;
+	goto finish;
+
+fault:
+	/* A failed doorbell can leave a published frame. Let RUN tear down
+	 * the session with submissions closed instead of retrying it.
+	 */
+	st->faults++;
+	st->park_error = ret;
+finish:
+	if (atomic_cmpxchg(&st->state, MD1_PARKING, MD1_REFUSED) != MD1_PARKING) {
+		/* Preserve the notifier's cancellation reason unless RUN failed. */
+		if (ret)
+			WRITE_ONCE(st->error, ret);
+		atomic_set_release(&st->state, MD1_RUNNING);
+	}
 	wake_up_all(&st->wait);
-	return 0;
+	return ret;
 }
 
 #define MD1_WAKE_SOURCES	5
@@ -347,12 +436,21 @@ static void md1_unpark(struct mt6763_md1 *md)
 		WARN_ON_ONCE(md1_enable_wake(md, --st->armed, false));
 	/* Cancel a late park atomically with the worker's acknowledgment. */
 	atomic_cmpxchg(&st->state, MD1_REQUESTED, MD1_RUNNING);
-	atomic_cmpxchg(&st->state, MD1_REFUSED, MD1_RUNNING);
-	if (atomic_cmpxchg(&st->state, MD1_PARKED, MD1_RESUMING) == MD1_PARKED) {
+	if (atomic_cmpxchg(&st->state, MD1_PARKING, MD1_RESUMING) == MD1_PARKING ||
+	    atomic_cmpxchg(&st->state, MD1_PARKED, MD1_RESUMING) == MD1_PARKED) {
 		wake_up_all(&st->wait);
 		if (!wait_event_timeout(st->wait, atomic_read(&st->state) == MD1_RUNNING, HZ))
 			WRITE_ONCE(st->error, -ETIMEDOUT);
+	} else {
+		atomic_cmpxchg(&st->state, MD1_REFUSED, MD1_RUNNING);
 	}
+}
+
+static bool md1_park_decided(struct md1_standby *st)
+{
+	int state = atomic_read(&st->state);
+
+	return state == MD1_PARKED || state == MD1_REFUSED;
 }
 
 static int md1_prepare_standby(struct mt6763_md1 *md)
@@ -365,18 +463,23 @@ static int md1_prepare_standby(struct mt6763_md1 *md)
 	if (atomic_cmpxchg(&st->state, MD1_RUNNING, MD1_REQUESTED) != MD1_RUNNING)
 		return NOTIFY_BAD;
 	if (mutex_trylock(&md->lock)) {
-		if (!md->fault && md1_idle(md) && md1_gated(md))
+		int state = atomic_read_acquire(&st->state);
+
+		/* RUN could have refused and powered off before we got the lock. */
+		if (state == MD1_REFUSED)
+			ret = st->park_error;
+		else if (state == MD1_REQUESTED && !md->fault && md1_idle(md) && md1_gated(md))
 			ret = 0;
 		mutex_unlock(&md->lock);
 		if (ret)
 			goto abort;
 	} else {
-		if (!wait_event_timeout(st->wait, atomic_read(&st->state) != MD1_REQUESTED, HZ)) {
+		if (!wait_event_timeout(st->wait, md1_park_decided(st), HZ)) {
 			ret = -ETIMEDOUT;
 			goto abort;
 		}
 		if (atomic_read_acquire(&st->state) != MD1_PARKED) {
-			ret = st->error;
+			ret = st->park_error;
 			goto abort;
 		}
 		for (; st->armed < MD1_WAKE_SOURCES; st->armed++) {
@@ -399,7 +502,7 @@ static int md1_prepare_standby(struct mt6763_md1 *md)
 	return NOTIFY_OK;
 
 abort:
-	st->error = ret;
+	WRITE_ONCE(st->error, ret);
 	st->refused++;
 	md1_unpark(md);
 	return NOTIFY_BAD;
@@ -476,6 +579,8 @@ static int md1_standby_show(struct seq_file *s, void *unused)
 		   atomic_read(&st->wdt), READ_ONCE(st->early_rx));
 	seq_printf(s, "tx_8g=%u tx_cfg_restored=%u tx_kicks=%u\n",
 		   READ_ONCE(st->tx_8g), READ_ONCE(st->tx_cfg_restored), READ_ONCE(st->tx_kicks));
+	seq_printf(s, "ap_status=%u ap_sleep=%u ap_awake=%u\n", READ_ONCE(ap_status_ind),
+		   READ_ONCE(st->ap_sleep), READ_ONCE(st->ap_awake));
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(md1_standby);

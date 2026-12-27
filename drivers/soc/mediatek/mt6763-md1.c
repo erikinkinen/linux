@@ -76,6 +76,10 @@ static bool retain_session;
 module_param(retain_session, bool, 0400);
 MODULE_PARM_DESC(retain_session, "Retain the managed MT6293 session across system suspend");
 
+static bool ap_status_ind;
+module_param(ap_status_ind, bool, 0600);
+MODULE_PARM_DESC(ap_status_ind, "Notify MT6293 IPCORE of retained suspend and resume");
+
 static bool peer_notifications;
 module_param(peer_notifications, bool, 0400);
 MODULE_PARM_DESC(peer_notifications, "Accept MT6293 peer notifications during managed WWAN");
@@ -109,6 +113,7 @@ enum md1_park_state {
 	MD1_PARKED,
 	MD1_REFUSED,
 	MD1_RESUMING,
+	MD1_PARKING,
 };
 
 struct md1_standby {
@@ -117,9 +122,11 @@ struct md1_standby {
 	unsigned int armed;
 	u32 entries, resumes, refused, restored, faults;
 	u32 early_rx, tx_kicks, tx_cfg_restored;
+	u32 ap_sleep, ap_awake;
 	bool rx_resumed;
 	bool tx_8g;
 	unsigned int stage;
+	int park_error;
 	int error;
 	atomic_t ccif, cldma, wdt, event;
 };
@@ -304,7 +311,7 @@ static void md1_standby_event(struct mt6763_md1 *md, atomic_t *counter)
 {
 	int state = atomic_read(&md->standby.state);
 
-	if (state == MD1_REQUESTED || state == MD1_PARKED) {
+	if (state == MD1_REQUESTED || state == MD1_PARKING || state == MD1_PARKED) {
 		atomic_set(&md->standby.event, 1);
 		atomic_inc(counter);
 		pm_wakeup_ws_event(md->peer_ws, MSEC_PER_SEC, true);
