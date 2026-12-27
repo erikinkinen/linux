@@ -98,6 +98,8 @@ enum mt6370_irq {
 	MT6370_IRQ_ATTACH_I = 0,
 	MT6370_IRQ_UVP_D_EVT,
 	MT6370_IRQ_MIVR,
+	MT6370_IRQ_CHG_TMR,
+	MT6370_IRQ_CHG_VBUSOV,
 	MT6370_IRQ_MAX
 };
 
@@ -1067,6 +1069,34 @@ static irqreturn_t mt6370_mivr_handler(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+static irqreturn_t mt6370_chg_fault_handler(int irq, void *data)
+{
+	struct mt6370_priv *priv = data;
+	bool timer = irq == priv->irq_nums[MT6370_IRQ_CHG_TMR];
+	unsigned int active;
+	int ret;
+
+	scoped_guard(mutex, &priv->attach_lock) {
+		if (priv->stopping || priv->suspended)
+			return IRQ_HANDLED;
+
+		/* Only a confirmed timeout needs an unplug before restart. */
+		ret = mt6370_chg_field_get(priv, timer ? F_CHG_TMR_STAT :
+					   F_CHG_VBUSOV_STAT, &active);
+		if (ret || active) {
+			if (timer && !ret)
+				priv->timer_expired = true;
+			mt6370_chg_apply_input(priv, 0, false);
+		}
+
+		/* Recheck the cable, fault status and pack before restarting. */
+		mod_delayed_work(priv->wq, &priv->input_work, 0);
+	}
+
+	power_supply_changed(priv->psy);
+	return IRQ_HANDLED;
+}
+
 #define MT6370_CHG_IRQ(_name)						\
 {									\
 	.name = #_name,							\
@@ -1083,9 +1113,17 @@ static int mt6370_chg_init_irq(struct mt6370_priv *priv)
 		MT6370_CHG_IRQ(attach_i),
 		MT6370_CHG_IRQ(uvp_d_evt),
 		MT6370_CHG_IRQ(mivr),
+		[MT6370_IRQ_CHG_TMR] = { "chg_tmr", mt6370_chg_fault_handler },
+		[MT6370_IRQ_CHG_VBUSOV] = { "chg_vbusov", mt6370_chg_fault_handler },
 	};
 
 	for (i = 0; i < ARRAY_SIZE(mt6370_chg_irqs); i++) {
+		if (i >= MT6370_IRQ_CHG_TMR &&
+		    (!priv->max_input_ua ||
+		     device_property_match_string(priv->dev, "interrupt-names",
+						  mt6370_chg_irqs[i].name) < 0))
+			continue;
+
 		ret = platform_get_irq_byname(to_platform_device(priv->dev),
 					      mt6370_chg_irqs[i].name);
 		if (ret < 0)
