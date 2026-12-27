@@ -11,6 +11,7 @@
 #include <linux/mux/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/rational.h>
 #include <linux/sizes.h>
 #include <linux/unaligned.h>
 
@@ -26,11 +27,12 @@
 #define VENC_NAME		"mtk-venc-mt6763"
 #define VENC_MIN_WIDTH		128U
 #define VENC_MIN_HEIGHT		96U
-#define VENC_MAX_WIDTH		640U
-#define VENC_MAX_HEIGHT		480U
+#define VENC_MAX_WIDTH		(extended_geometry ? 1920U : 640U)
+#define VENC_MAX_HEIGHT		(extended_geometry ? 1080U : 480U)
+#define VENC_STEP		(extended_geometry ? 2U : 16U)
 #define VENC_DEFAULT_FPS	30U
 #define VENC_QP			22U
-#define VENC_LEVEL		30U
+#define VENC_LEVEL		(extended_geometry ? 40U : 30U)
 
 #define AVC_MODE		0x00
 #define AVC_SEQUENCE		0x04
@@ -73,12 +75,20 @@
  * Keep the bitstream, input, and two sets of reconstructed Y, UV and
  * motion vectors in separate slots in a single private DMA allocation.
  */
-#define VENC_SLOT_SIZE		SZ_512K
-#define VENC_STREAM_SIZE	(VENC_SLOT_SIZE - SZ_4K)
-#define VENC_INPUT		VENC_SLOT_SIZE
-#define VENC_WORK(n)		(((n) + 2) * VENC_SLOT_SIZE)
-#define VENC_WORK_SIZE		(8 * VENC_SLOT_SIZE)
+#define VENC_SLOTS		8
 #define VENC_GUARD		0xa5
+
+static bool extended_geometry = true;
+module_param(extended_geometry, bool, 0444);
+MODULE_PARM_DESC(extended_geometry, "Allow even H.264 sizes through 1920x1080");
+
+/* Preserve the VGA layout. Every slot fits a padded NV12 picture and a guard. */
+static u32 venc_slot_size(u32 width, u32 height)
+{
+	u32 luma = ALIGN(width, 16) * ALIGN(height, 16);
+
+	return max_t(u32, SZ_512K, ALIGN(luma * 3 / 2 + SZ_4K, SZ_64K));
+}
 
 struct venc_dev {
 	struct device *dev;
@@ -93,7 +103,7 @@ struct venc_dev {
 	bool broken;
 
 	struct mutex lock; /* Serializes ioctls, queue release and suspend. */
-	struct mutex drain_lock; /* Serializes encoder commands with job completion. */
+	struct mutex drain_lock; /* Serializes commands and timing changes with jobs. */
 	struct v4l2_device v4l2;
 	struct video_device vdev;
 	struct v4l2_m2m_dev *m2m;
@@ -107,7 +117,7 @@ struct venc_ctx {
 	struct v4l2_pix_format src;
 	struct v4l2_pix_format dst;
 	u32 sequence[2];
-	u32 fps;
+	struct v4l2_fract interval;
 };
 
 static const struct v4l2_event venc_eos = { .type = V4L2_EVENT_EOS };
@@ -118,7 +128,7 @@ static struct venc_ctx *file_to_ctx(struct file *file)
 }
 
 struct venc_rbsp {
-	u8 data[16];
+	u8 data[24];
 	unsigned int len;
 };
 
@@ -131,30 +141,46 @@ static void venc_put_bits(struct venc_rbsp *rbsp, unsigned int len, u32 bits)
 	}
 }
 
+static void venc_put_ue(struct venc_rbsp *rbsp, u32 value)
+{
+	venc_put_bits(rbsp, 2 * fls(value + 1) - 1, value + 1);
+}
+
 /*
  * VENC produces an Annex B IDR slice, but no parameter sets. Emit a
  * High profile SPS and PPS before every independently usable
- * picture. At most 126 bits follow level_idc for the supported sizes.
+ * picture. At most 148 bits follow level_idc including the crop offsets.
  */
-static unsigned int venc_headers(u8 *out, u32 width, u32 height, u32 fps)
+static unsigned int venc_headers(u8 *out, u32 width, u32 height,
+				 struct v4l2_fract interval)
 {
-	static const u8 sps[] = { 0, 0, 0, 1, 0x67, 100, 0, VENC_LEVEL };
+	const u8 sps[] = { 0, 0, 0, 1, 0x67, 100, 0, VENC_LEVEL };
 	/* PPS 0, CABAC, initial QP 26, deblocking control and 8x8 transform. */
 	static const u8 pps[] = { 0, 0, 0, 1, 0x68, 0xea, 0x43, 0xcb };
-	u32 cols = width / 16;
-	u32 rows = height / 16;
+	u32 cols = DIV_ROUND_UP(width, 16);
+	u32 rows = DIV_ROUND_UP(height, 16);
+	u32 right = (cols * 16 - width) / 2;
+	u32 bottom = (rows * 16 - height) / 2;
 	unsigned int i, len = sizeof(sps);
 	struct venc_rbsp rbsp = {};
 
 	/* SPS 0, 16-bit frame number and type 0 POC, one reference, no gaps. */
 	venc_put_bits(&rbsp, 27, 0x560d8d4);
-	/* Unsigned Exp-Golomb codes for the macroblock dimensions minus one. */
-	venc_put_bits(&rbsp, 2 * fls(cols) - 1, cols);
-	venc_put_bits(&rbsp, 2 * fls(rows) - 1, rows);
-	/* Progressive, direct 8x8 inference, no cropping, timing-only VUI. */
-	venc_put_bits(&rbsp, 9, 0x1a1);
-	venc_put_bits(&rbsp, 32, 1);
-	venc_put_bits(&rbsp, 32, 2 * fps);
+	venc_put_ue(&rbsp, cols - 1);
+	venc_put_ue(&rbsp, rows - 1);
+	/* Progressive 4:2:0 crops in units of two pixels on each axis. */
+	venc_put_bits(&rbsp, 2, 3);
+	venc_put_bits(&rbsp, 1, right || bottom);
+	if (right || bottom) {
+		venc_put_ue(&rbsp, 0);
+		venc_put_ue(&rbsp, right);
+		venc_put_ue(&rbsp, 0);
+		venc_put_ue(&rbsp, bottom);
+	}
+	/* Timing-only VUI. */
+	venc_put_bits(&rbsp, 6, 0x21);
+	venc_put_bits(&rbsp, 32, interval.numerator);
+	venc_put_bits(&rbsp, 32, 2 * interval.denominator);
 	/* Fixed frame rate, no HRD, picture structure or restrictions, stop bit. */
 	venc_put_bits(&rbsp, 6, 0x21);
 
@@ -211,9 +237,10 @@ static void venc_configure(struct venc_ctx *ctx)
 {
 	struct venc_dev *venc = ctx->venc;
 	void __iomem *base = venc->regs;
-	u32 cols = ctx->src.width / 16;
-	u32 rows = ctx->src.height / 16;
-	u32 luma = ctx->src.width * ctx->src.height;
+	u32 cols = DIV_ROUND_UP(ctx->src.width, 16);
+	u32 rows = DIV_ROUND_UP(ctx->src.height, 16);
+	u32 luma = cols * rows * 256;
+	u32 slot = ctx->dst.sizeimage;
 	u32 dma = venc->dma;
 	unsigned int i;
 
@@ -237,13 +264,13 @@ static void venc_configure(struct venc_ctx *ctx)
 	writel(0, base + 0x124);
 	writel(BIT(16), base + 0x128);
 
-	writel(VENC_STREAM_SIZE >> 7, base + AVC_BOUNDS);
+	writel((slot - SZ_4K) >> 7, base + AVC_BOUNDS);
 	writel(dma >> 4, base + AVC_BASE);
-	writel((dma + VENC_INPUT) >> 4, base + AVC_INPUT_Y);
-	writel((dma + VENC_INPUT + luma) >> 4, base + AVC_INPUT_C);
+	writel((dma + slot) >> 4, base + AVC_INPUT_Y);
+	writel((dma + slot + luma) >> 4, base + AVC_INPUT_C);
 	writel(0, base + AVC_INPUT_V);
 	for (i = 0; i < 6; i++)
-		writel((dma + VENC_WORK(i)) >> 4, base + AVC_WORK(i));
+		writel((dma + (i + 2) * slot) >> 4, base + AVC_WORK(i));
 
 	writel(AVC_EVENTS, base + AVC_IRQ_ENABLE);
 	writel(0x0200bfe0, base + AVC_MODE);
@@ -253,6 +280,7 @@ static int venc_submit(struct venc_ctx *ctx, u32 *count)
 {
 	struct venc_dev *venc = ctx->venc;
 	void __iomem *base = venc->regs;
+	u32 capacity = ctx->dst.sizeimage - SZ_4K;
 	unsigned long done;
 	u32 val;
 	int ret = 0;
@@ -260,7 +288,7 @@ static int venc_submit(struct venc_ctx *ctx, u32 *count)
 	venc_reset(base);
 	venc_ack(base);
 	venc_configure(ctx);
-	if (readl(base + AVC_BOUNDS) != VENC_STREAM_SIZE >> 7 ||
+	if (readl(base + AVC_BOUNDS) != capacity >> 7 ||
 	    readl(base + AVC_BASE) != venc->dma >> 4) {
 		ret = -EIO;
 		goto reset;
@@ -283,7 +311,7 @@ static int venc_submit(struct venc_ctx *ctx, u32 *count)
 		if (ret)
 			venc->broken = true;
 		ret = done ? -EIO : -ETIMEDOUT;
-	} else if (!*count || *count > VENC_STREAM_SIZE) {
+	} else if (!*count || *count > capacity) {
 		ret = -EBADMSG;
 	}
 reset:
@@ -318,35 +346,58 @@ suspend:
 	return err < 0 ? err : ret;
 }
 
+/* Keep userspace planes tightly packed. Extend the edges of partial blocks. */
 static void venc_copy_input(struct venc_ctx *ctx, const u8 *src)
 {
-	u8 *dst = ctx->venc->workbuf + VENC_INPUT;
-	unsigned int y = ctx->src.width * ctx->src.height;
-	unsigned int i;
+	u32 width = ctx->src.width, height = ctx->src.height;
+	u32 pitch = ALIGN(width, 16), rows = ALIGN(height, 16);
+	u32 plane = width * height / 4;
+	u8 *dst = ctx->venc->workbuf + ctx->dst.sizeimage;
+	unsigned int i, j;
 
-	memcpy(dst, src, y);
-	dst += y;
-	src += y;
-	switch (ctx->src.pixelformat) {
-	case V4L2_PIX_FMT_NV12:
-		memcpy(dst, src, y / 2);
-		break;
-	case V4L2_PIX_FMT_NV21:
-		for (i = 0; i < y / 2; i += 2) {
-			dst[i] = src[i + 1];
-			dst[i + 1] = src[i];
-		}
-		break;
-	case V4L2_PIX_FMT_YUV420:
-	case V4L2_PIX_FMT_YVU420: {
-		unsigned int uv = ctx->src.pixelformat == V4L2_PIX_FMT_YVU420;
-
-		for (i = 0; i < y / 4; i++) {
-			dst[2 * i + uv] = src[i];
-			dst[2 * i + !uv] = src[i + y / 4];
-		}
-		break;
+	for (i = 0; i < height; i++) {
+		memcpy(dst, src, width);
+		memset(dst + width, src[width - 1], pitch - width);
+		dst += pitch;
+		src += width;
 	}
+	for (; i < rows; i++) {
+		memcpy(dst, dst - pitch, pitch);
+		dst += pitch;
+	}
+
+	for (i = 0; i < height / 2; i++) {
+		switch (ctx->src.pixelformat) {
+		case V4L2_PIX_FMT_NV12:
+			memcpy(dst, src, width);
+			src += width;
+			break;
+		case V4L2_PIX_FMT_NV21:
+			for (j = 0; j < width; j += 2) {
+				dst[j] = src[j + 1];
+				dst[j + 1] = src[j];
+			}
+			src += width;
+			break;
+		case V4L2_PIX_FMT_YUV420:
+		case V4L2_PIX_FMT_YVU420: {
+			unsigned int uv = ctx->src.pixelformat == V4L2_PIX_FMT_YVU420;
+
+			for (j = 0; j < width / 2; j++) {
+				dst[2 * j + uv] = src[j];
+				dst[2 * j + !uv] = src[j + plane];
+			}
+			src += width / 2;
+			break;
+		}
+		}
+		for (j = width; j < pitch; j++)
+			dst[j] = dst[j - 2];
+		dst += pitch;
+	}
+	for (; i < rows / 2; i++) {
+		memcpy(dst, dst - pitch, pitch);
+		dst += pitch;
 	}
 }
 
@@ -355,25 +406,25 @@ static int venc_run(struct venc_ctx *ctx, struct vb2_buffer *src, struct vb2_buf
 	struct venc_dev *venc = ctx->venc;
 	u8 *out = vb2_plane_vaddr(dst, 0);
 	u8 *buf = venc->workbuf;
+	u32 slot = ctx->dst.sizeimage;
 	unsigned int i, len;
 	u32 count;
 	int ret;
 
-	BUILD_BUG_ON(VENC_MAX_WIDTH * VENC_MAX_HEIGHT * 3 / 2 > VENC_STREAM_SIZE);
 	if (venc->broken)
 		return -EIO;
 
 	/* Isolate successive contexts and guard the end of each slot. */
-	memset(buf, 0, VENC_WORK_SIZE);
+	memset(buf, 0, VENC_SLOTS * slot);
 	venc_copy_input(ctx, vb2_plane_vaddr(src, 0));
-	for (i = VENC_STREAM_SIZE; i < VENC_WORK_SIZE; i += VENC_SLOT_SIZE)
+	for (i = slot - SZ_4K; i < VENC_SLOTS * slot; i += slot)
 		memset(buf + i, VENC_GUARD, SZ_4K);
 	dma_wmb();
 	ret = venc_encode(ctx, &count);
 	dma_rmb();
-	for (i = VENC_STREAM_SIZE; i < VENC_WORK_SIZE; i += VENC_SLOT_SIZE) {
+	for (i = slot - SZ_4K; i < VENC_SLOTS * slot; i += slot) {
 		if (memchr_inv(buf + i, VENC_GUARD, SZ_4K)) {
-			dev_err(venc->dev, "encoder overran DMA slot %u\n", i / VENC_SLOT_SIZE);
+			dev_err(venc->dev, "encoder overran DMA slot %u\n", i / slot);
 			venc->broken = true;
 			return -EOVERFLOW;
 		}
@@ -383,7 +434,9 @@ static int venc_run(struct venc_ctx *ctx, struct vb2_buffer *src, struct vb2_buf
 	if (count < 6 || get_unaligned_be32(buf) != 1 || (buf[4] & 0x1f) != 5)
 		return -EBADMSG;
 
-	len = venc_headers(out, ctx->src.width, ctx->src.height, READ_ONCE(ctx->fps));
+	mutex_lock(&venc->drain_lock);
+	len = venc_headers(out, ctx->src.width, ctx->src.height, ctx->interval);
+	mutex_unlock(&venc->drain_lock);
 	memcpy(out + len, buf, count);
 	vb2_set_plane_payload(dst, 0, len + count);
 	return 0;
@@ -582,8 +635,12 @@ static int venc_enum_framesizes(struct file *file, void *fh, struct v4l2_frmsize
 		return -EINVAL;
 	f->type = V4L2_FRMSIZE_TYPE_STEPWISE;
 	f->stepwise = (struct v4l2_frmsize_stepwise) {
-		.min_width = VENC_MIN_WIDTH, .max_width = VENC_MAX_WIDTH, .step_width = 16,
-		.min_height = VENC_MIN_HEIGHT, .max_height = VENC_MAX_HEIGHT, .step_height = 16,
+		.min_width = VENC_MIN_WIDTH,
+		.max_width = VENC_MAX_WIDTH,
+		.step_width = VENC_STEP,
+		.min_height = VENC_MIN_HEIGHT,
+		.max_height = VENC_MAX_HEIGHT,
+		.step_height = VENC_STEP,
 	};
 	return 0;
 }
@@ -597,7 +654,7 @@ static void venc_fill_fmt(struct v4l2_pix_format *pix, u32 width, u32 height, u3
 		.height = height,
 		.pixelformat = fourcc,
 		.bytesperline = coded ? 0 : width,
-		.sizeimage = coded ? VENC_SLOT_SIZE : width * height * 3 / 2,
+		.sizeimage = coded ? venc_slot_size(width, height) : width * height * 3 / 2,
 		.field = V4L2_FIELD_NONE,
 		.colorspace = V4L2_COLORSPACE_SMPTE170M,
 		.ycbcr_enc = V4L2_YCBCR_ENC_601,
@@ -618,7 +675,7 @@ static int venc_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	}
 	width = clamp(pix->width, VENC_MIN_WIDTH, VENC_MAX_WIDTH);
 	height = clamp(pix->height, VENC_MIN_HEIGHT, VENC_MAX_HEIGHT);
-	venc_fill_fmt(pix, ALIGN(width, 16), ALIGN(height, 16),
+	venc_fill_fmt(pix, ALIGN(width, VENC_STEP), ALIGN(height, VENC_STEP),
 		      venc_raw_format(pix->pixelformat) ? pix->pixelformat : venc_formats[0]);
 	return 0;
 }
@@ -631,7 +688,7 @@ static int venc_get_parm(struct file *file, void *fh, struct v4l2_streamparm *pa
 		return -EINVAL;
 	parm->parm.output = (struct v4l2_outputparm) {
 		.capability = V4L2_CAP_TIMEPERFRAME,
-		.timeperframe = { 1, ctx->fps },
+		.timeperframe = ctx->interval,
 	};
 	return 0;
 }
@@ -640,14 +697,26 @@ static int venc_set_parm(struct file *file, void *fh, struct v4l2_streamparm *pa
 {
 	struct v4l2_fract frame = parm->parm.output.timeperframe;
 	struct venc_ctx *ctx = file_to_ctx(file);
-	u32 fps = VENC_DEFAULT_FPS;
+	unsigned long num, den;
 
 	if (parm->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
 		return -EINVAL;
-	if (frame.numerator && frame.denominator)
-		fps = DIV_ROUND_CLOSEST_ULL((u64)frame.denominator, frame.numerator);
-	/* The next IDR carries its own SPS and may start a new frame rate. */
-	WRITE_ONCE(ctx->fps, clamp(fps, 1U, VENC_DEFAULT_FPS));
+	if (!frame.numerator || !frame.denominator ||
+	    frame.denominator >= (u64)frame.numerator * VENC_DEFAULT_FPS) {
+		frame = (struct v4l2_fract) { 1, VENC_DEFAULT_FPS };
+	} else if (frame.numerator >= frame.denominator) {
+		frame = (struct v4l2_fract) { 1, 1 };
+	} else {
+		/* Progressive VUI time_scale is twice the frame rate numerator. */
+		rational_best_approximation(frame.numerator, frame.denominator,
+					    U32_MAX, U32_MAX / 2, &num, &den);
+		frame = (struct v4l2_fract) { num, den };
+	}
+
+	/* Publish a coherent interval to the worker emitting the next SPS. */
+	mutex_lock(&ctx->venc->drain_lock);
+	ctx->interval = frame;
+	mutex_unlock(&ctx->venc->drain_lock);
 	return venc_get_parm(file, fh, parm);
 }
 
@@ -740,7 +809,8 @@ static int venc_init_ctrls(struct venc_ctx *ctx)
 	struct v4l2_ctrl_handler *hdl = &ctx->ctrls;
 	const u32 profile = V4L2_MPEG_VIDEO_H264_PROFILE_HIGH;
 	const u32 entropy = V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC;
-	const u32 level = V4L2_MPEG_VIDEO_H264_LEVEL_3_0;
+	const u32 level = extended_geometry ? V4L2_MPEG_VIDEO_H264_LEVEL_4_0 :
+					      V4L2_MPEG_VIDEO_H264_LEVEL_3_0;
 	struct v4l2_ctrl *ctrl;
 
 	v4l2_ctrl_handler_init(hdl, 6);
@@ -770,7 +840,7 @@ static int venc_open(struct file *file)
 	if (!ctx)
 		return -ENOMEM;
 	ctx->venc = venc;
-	ctx->fps = VENC_DEFAULT_FPS;
+	ctx->interval = (struct v4l2_fract) { 1, VENC_DEFAULT_FPS };
 	venc_fill_fmt(&ctx->src, 320, 240, V4L2_PIX_FMT_NV12);
 	venc_fill_fmt(&ctx->dst, 320, 240, V4L2_PIX_FMT_H264);
 	v4l2_fh_init(&ctx->fh, vdev);
@@ -841,6 +911,7 @@ static int venc_check_ports(struct device *dev)
 static int venc_init_hw(struct platform_device *pdev, struct venc_dev *venc)
 {
 	struct device *dev = &pdev->dev;
+	u32 size = VENC_SLOTS * venc_slot_size(VENC_MAX_WIDTH, VENC_MAX_HEIGHT);
 	int ret;
 
 	ret = venc_check_ports(dev);
@@ -858,10 +929,10 @@ static int venc_init_hw(struct platform_device *pdev, struct venc_dev *venc)
 	venc->mux = devm_mux_state_get(dev, NULL);
 	if (IS_ERR(venc->mux))
 		return dev_err_probe(dev, PTR_ERR(venc->mux), "VENC selector\n");
-	venc->workbuf = dmam_alloc_coherent(dev, VENC_WORK_SIZE, &venc->dma, GFP_KERNEL);
+	venc->workbuf = dmam_alloc_coherent(dev, size, &venc->dma, GFP_KERNEL);
 	if (!venc->workbuf)
 		return -ENOMEM;
-	if (!IS_ALIGNED(venc->dma, SZ_4K) || venc->dma > U32_MAX - (VENC_WORK_SIZE - 1))
+	if (!IS_ALIGNED(venc->dma, SZ_4K) || venc->dma > U32_MAX - (size - 1))
 		return -ERANGE;
 
 	init_completion(&venc->done);
