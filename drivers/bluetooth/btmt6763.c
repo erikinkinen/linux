@@ -4,7 +4,6 @@
 #include <linux/firmware.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
-#include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mt6763-consys.h>
 #include <linux/usb.h>
 #include <net/bluetooth/bluetooth.h>
@@ -17,9 +16,8 @@
 #define MT6763_BT_TX_DEPTH	128
 
 struct btmt6763 {
-	struct device *parent;
 	struct hci_dev *hdev;
-	const struct mt6763_bt_transport *transport;
+	const struct mt6763_stp_transport *transport;
 	struct sk_buff_head queue;
 	struct work_struct tx;
 	struct sk_buff *rx;
@@ -55,6 +53,11 @@ static void btmt6763_receive(void *ctx, const u8 *data, size_t len)
 	struct btmt6763 *bt = ctx;
 	struct hci_dev *hdev = bt->hdev;
 
+	if (!data) {
+		btmt6763_fail(bt);
+		return;
+	}
+
 	bt->rx = h4_recv_skb(hdev, NULL, NULL, bt->rx, data, len,
 			     btmt6763_pkts, ARRAY_SIZE(btmt6763_pkts));
 	if (IS_ERR(bt->rx)) {
@@ -64,28 +67,6 @@ static void btmt6763_receive(void *ctx, const u8 *data, size_t len)
 	}
 
 	hdev->stat.byte_rx += len;
-}
-
-static int btmt6763_open(struct hci_dev *hdev)
-{
-	struct btmt6763 *bt = hci_get_drvdata(hdev);
-	const struct mt6763_bt_transport *t = bt->transport;
-	int ret;
-
-	ret = pm_runtime_resume_and_get(bt->parent);
-	if (ret)
-		return ret;
-
-	ret = t->open(t->btif, bt, btmt6763_receive);
-	if (ret) {
-		pm_runtime_put_sync_suspend(bt->parent);
-		return ret;
-	}
-
-	guard(spinlock_irqsave)(&bt->queue.lock);
-	bt->tx_failed = false;
-	bt->transport_up = true;
-	return 0;
 }
 
 static int btmt6763_flush(struct hci_dev *hdev)
@@ -100,7 +81,7 @@ static int btmt6763_flush(struct hci_dev *hdev)
 static int btmt6763_close(struct hci_dev *hdev)
 {
 	struct btmt6763 *bt = hci_get_drvdata(hdev);
-	const struct mt6763_bt_transport *t = bt->transport;
+	const struct mt6763_stp_transport *t = bt->transport;
 
 	scoped_guard(spinlock_irqsave, &bt->queue.lock) {
 		if (!bt->transport_up)
@@ -109,17 +90,41 @@ static int btmt6763_close(struct hci_dev *hdev)
 		bt->transport_up = false;
 	}
 	btmt6763_flush(hdev);
-	t->close(t->btif);
+	t->close(t->port);
 	kfree_skb(bt->rx);
 	bt->rx = NULL;
-	pm_runtime_put_sync_suspend(bt->parent);
 	return 0;
+}
+
+static int btmt6763_open(struct hci_dev *hdev)
+{
+	struct btmt6763 *bt = hci_get_drvdata(hdev);
+	const struct mt6763_stp_transport *t = bt->transport;
+	int ret;
+
+	/* The previous close drained both the TX worker and STP callbacks. */
+	scoped_guard(spinlock_irqsave, &bt->queue.lock)
+		bt->tx_failed = false;
+
+	ret = t->open(t->port, bt, btmt6763_receive);
+	if (ret)
+		return ret;
+
+	scoped_guard(spinlock_irqsave, &bt->queue.lock) {
+		bt->transport_up = true;
+		if (!bt->tx_failed)
+			return 0;
+	}
+
+	/* Another port failed as soon as the transport started delivering. */
+	btmt6763_close(hdev);
+	return -EHOSTDOWN;
 }
 
 static void btmt6763_tx(struct work_struct *work)
 {
 	struct btmt6763 *bt = container_of(work, struct btmt6763, tx);
-	const struct mt6763_bt_transport *t = bt->transport;
+	const struct mt6763_stp_transport *t = bt->transport;
 	struct hci_dev *hdev = bt->hdev;
 	struct sk_buff *skb;
 	int ret;
@@ -127,27 +132,23 @@ static void btmt6763_tx(struct work_struct *work)
 	while ((skb = skb_dequeue(&bt->queue))) {
 		ret = skb_linearize(skb);
 		if (!ret)
-			ret = t->send(t->btif, skb->data, skb->len);
-		if (ret) {
-			hdev->stat.err_tx++;
-			dev_err_ratelimited(&hdev->dev, "STP send failed: %d\n", ret);
-		} else {
+			ret = t->send(t->port, skb->data, skb->len);
+		if (!ret) {
 			hdev->stat.byte_tx += skb->len;
+			kfree_skb(skb);
+			continue;
 		}
+
+		/*
+		 * HCI has already accounted for this packet. A failed send
+		 * loses a command or a data credit, including when another
+		 * STP client has left the shared transport unavailable.
+		 */
+		hdev->stat.err_tx++;
+		dev_err_ratelimited(&hdev->dev, "STP send failed: %d\n", ret);
 		kfree_skb(skb);
-		if (ret == -ETIMEDOUT) {
-			/*
-			 * A scheduled worker can run again before HCI closes
-			 * the transport. No more packets can enter the STP
-			 * window until the controller has been reopened.
-			 */
-			scoped_guard(spinlock_irqsave, &bt->queue.lock)
-				bt->tx_failed = true;
-			skb_queue_purge(&bt->queue);
-			if (test_bit(HCI_UP, &hdev->flags))
-				hci_reset_dev(hdev);
-			break;
-		}
+		btmt6763_fail(bt);
+		break;
 	}
 }
 
@@ -258,7 +259,6 @@ static int btmt6763_probe(struct platform_device *pdev)
 
 	bt = hci_get_priv(hdev);
 	bt->hdev = hdev;
-	bt->parent = dev->parent;
 	bt->transport = dev_get_platdata(dev);
 	skb_queue_head_init(&bt->queue);
 	INIT_WORK(&bt->tx, btmt6763_tx);
