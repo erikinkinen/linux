@@ -10,6 +10,7 @@
 #include <dt-bindings/iio/adc/mediatek,mt6356-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/usb/pd.h>
 
 / {
 	model = "Volla Phone";
@@ -512,12 +513,17 @@
 
 		mt6370_charger: charger {
 			compatible = "mediatek,mt6370-charger";
+			pinctrl-names = "default";
+			pinctrl-0 = <&mt6370_charger_pins>;
+			wired-enable-gpios = <&pio 14 GPIO_ACTIVE_HIGH>;
+			wireless-present-gpios = <&pio 22 GPIO_ACTIVE_HIGH>;
 			power-supplies = <&mt6370_tcpc>;
 			/* Primary charger alone, within the screen-on limit. */
 			input-current-limit-microamp = <1000000>;
-			interrupts = <68>, <48>, <6>, <27>, <15>;
+			interrupts = <68>, <48>, <6>, <27>, <15>, <35>, <45>, <46>, <47>;
 			interrupt-names = "uvp_d_evt", "attach_i", "mivr",
-					  "chg_tmr", "chg_vbusov";
+					  "chg_tmr", "chg_vbusov", "wdtmr",
+					  "bst_batuv", "bst_midov", "bst_olp";
 			io-channels = <&mt6370_adc MT6370_CHAN_VBUSDIV5>,
 				      <&mt6370_adc MT6370_CHAN_VBUSDIV2>,
 				      <&mt6370_adc MT6370_CHAN_VSYS>,
@@ -528,6 +534,15 @@
 					   "vbat", "ts_bat", "ibus";
 
 			status = "okay";
+
+			mt6370_otg_vbus: usb-otg-vbus-regulator {
+				regulator-name = "mt6370-usb-otg-vbus";
+				regulator-min-microvolt = <5000000>;
+				regulator-max-microvolt = <5000000>;
+				/* Boost protection starts at 500 mA and rises to 1.3 A. */
+				regulator-min-microamp = <500000>;
+				regulator-max-microamp = <1300000>;
+			};
 		};
 
 		flashlight {
@@ -556,10 +571,19 @@
 			connector {
 				compatible = "usb-c-connector";
 				label = "USB-C";
-				power-role = "sink";
-				data-role = "device";
-				pd-disable;
-				typec-power-opmode = "default";
+				vbus-supply = <&mt6370_otg_vbus>;
+				power-role = "dual";
+				try-power-role = "sink";
+				data-role = "dual";
+				source-pdos = <PDO_FIXED(5000, 500,
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_DATA_SWAP |
+							 PDO_FIXED_USB_COMM)>;
+				sink-pdos = <PDO_FIXED(5000, 2000,
+						       PDO_FIXED_DUAL_ROLE |
+						       PDO_FIXED_DATA_SWAP |
+						       PDO_FIXED_USB_COMM)>;
+				op-sink-microwatt = <2500000>;
 
 				port {
 					typec_hs: endpoint {
@@ -604,6 +628,20 @@
 	mt6370_irq_pin: mt6370-irq-pins {
 		pins-irq {
 			pinmux = <MT6763_GPIO91__FUNC_GPIO91>;
+			input-enable;
+		};
+	};
+
+	mt6370_charger_pins: mt6370-charger-pins {
+		pins-wired {
+			pinmux = <MT6763_GPIO14__FUNC_GPIO14>;
+			bias-disable;
+			output-low;
+		};
+
+		pins-wireless {
+			pinmux = <MT6763_GPIO22__FUNC_GPIO22>;
+			bias-pull-down;
 			input-enable;
 		};
 	};
