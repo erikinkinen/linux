@@ -5,8 +5,10 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
@@ -68,10 +70,13 @@ static int dw9714_i2c_write(struct i2c_client *client, u16 data)
 static int dw9714_t_focus_vcm(struct dw9714_device *dw9714_dev, u16 val)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&dw9714_dev->sd);
+	int ret;
 
-	dw9714_dev->current_val = val;
+	ret = dw9714_i2c_write(client, DW9714_VAL(val, DW9714_DEFAULT_S));
+	if (!ret)
+		dw9714_dev->current_val = val;
 
-	return dw9714_i2c_write(client, DW9714_VAL(val, DW9714_DEFAULT_S));
+	return ret;
 }
 
 static int dw9714_set_ctrl(struct v4l2_ctrl *ctrl)
@@ -122,15 +127,48 @@ static void dw9714_subdev_cleanup(struct dw9714_device *dw9714_dev)
 	media_entity_cleanup(&dw9714_dev->sd.entity);
 }
 
+static int dw9714_get_focus_range(struct device *dev, u16 *infinity, u16 *macro)
+{
+	struct nvmem_cell *cell __free(nvmem_cell_put) = nvmem_cell_get(dev, "focus-range");
+	__le16 *range __free(kfree) = NULL;
+	size_t len;
+
+	if (IS_ERR(cell))
+		return PTR_ERR(cell);
+
+	range = nvmem_cell_read(cell, &len);
+	if (IS_ERR(range))
+		return PTR_ERR(range);
+	if (len != 2 * sizeof(*range) ||
+	    le16_to_cpu(range[0]) >= le16_to_cpu(range[1]) ||
+	    le16_to_cpu(range[1]) > DW9714_MAX_FOCUS_POS)
+		return -EINVAL;
+
+	*infinity = le16_to_cpu(range[0]);
+	*macro = le16_to_cpu(range[1]);
+	return 0;
+}
+
 static int dw9714_init_controls(struct dw9714_device *dev_vcm)
 {
 	struct v4l2_ctrl_handler *hdl = &dev_vcm->ctrls_vcm;
 	const struct v4l2_ctrl_ops *ops = &dw9714_vcm_ctrl_ops;
+	u16 infinity = 0, macro = DW9714_MAX_FOCUS_POS;
+	int ret;
 
-	v4l2_ctrl_handler_init(hdl, 1);
+	ret = v4l2_ctrl_handler_init(hdl, 1);
+	if (ret)
+		return ret;
+
+	ret = dw9714_get_focus_range(dev_vcm->sd.dev, &infinity, &macro);
+	if (ret == -EPROBE_DEFER)
+		return ret;
+	if (ret && ret != -ENOENT && ret != -EOPNOTSUPP)
+		dev_warn(dev_vcm->sd.dev, "ignoring invalid focus calibration: %d\n", ret);
 
 	v4l2_ctrl_new_std(hdl, ops, V4L2_CID_FOCUS_ABSOLUTE,
-			  0, DW9714_MAX_FOCUS_POS, DW9714_FOCUS_STEPS, 0);
+			  infinity, macro, DW9714_FOCUS_STEPS, infinity);
+	dev_vcm->current_val = infinity;
 
 	if (hdl->error)
 		dev_err(dev_vcm->sd.dev, "%s fail error: 0x%x\n",
@@ -182,11 +220,6 @@ static int dw9714_probe(struct i2c_client *client)
 				     PTR_ERR(dw9714_dev->powerdown_gpio),
 				     "could not get powerdown gpio\n");
 
-	rval = dw9714_power_up(dw9714_dev);
-	if (rval)
-		return dev_err_probe(&client->dev, rval,
-				     "failed to power up: %d\n", rval);
-
 	v4l2_i2c_subdev_init(&dw9714_dev->sd, client, &dw9714_ops);
 	dw9714_dev->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
 				V4L2_SUBDEV_FL_HAS_EVENTS;
@@ -194,7 +227,7 @@ static int dw9714_probe(struct i2c_client *client)
 
 	rval = dw9714_init_controls(dw9714_dev);
 	if (rval)
-		goto err_cleanup;
+		goto err_ctrls;
 
 	rval = media_entity_pads_init(&dw9714_dev->sd.entity, 0, NULL);
 	if (rval < 0)
@@ -202,20 +235,41 @@ static int dw9714_probe(struct i2c_client *client)
 
 	dw9714_dev->sd.entity.function = MEDIA_ENT_F_LENS;
 
+	/* Leave a calibrated lens parked until first open ramps to infinity. */
+	if (!IS_ENABLED(CONFIG_PM) || !dw9714_dev->current_val) {
+		rval = dw9714_power_up(dw9714_dev);
+		if (rval)
+			goto err_cleanup;
+		if (dw9714_dev->current_val) {
+			rval = dw9714_t_focus_vcm(dw9714_dev, dw9714_dev->current_val);
+			if (rval)
+				goto err_power_down;
+		}
+		rval = pm_runtime_set_active(&client->dev);
+		if (rval)
+			goto err_power_down;
+	}
+
+	pm_runtime_enable(&client->dev);
 	rval = v4l2_async_register_subdev(&dw9714_dev->sd);
 	if (rval < 0)
-		goto err_cleanup;
+		goto err_disable_pm;
 
-	pm_runtime_set_active(&client->dev);
-	pm_runtime_enable(&client->dev);
 	pm_runtime_idle(&client->dev);
 
 	return 0;
 
-err_cleanup:
+err_disable_pm:
+	pm_runtime_disable(&client->dev);
+	if (pm_runtime_status_suspended(&client->dev))
+		goto err_cleanup;
+	pm_runtime_set_suspended(&client->dev);
+err_power_down:
 	dw9714_power_down(dw9714_dev);
-	v4l2_ctrl_handler_free(&dw9714_dev->ctrls_vcm);
+err_cleanup:
 	media_entity_cleanup(&dw9714_dev->sd.entity);
+err_ctrls:
+	v4l2_ctrl_handler_free(&dw9714_dev->ctrls_vcm);
 
 	return rval;
 }
