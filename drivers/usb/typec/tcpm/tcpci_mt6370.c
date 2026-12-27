@@ -9,6 +9,8 @@
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_wakeirq.h>
 #include <linux/regmap.h>
@@ -17,6 +19,8 @@
 #include <linux/usb/tcpm.h>
 
 #define MT6370_REG_SYSCTRL8	0x9B
+#define MT6370_REG_CHG_CTRL1	0x111
+#define MT6370_OPA_MODE		BIT(0)
 
 #define MT6370_AUTOIDLE_MASK	BIT(3)
 
@@ -26,6 +30,10 @@
 struct mt6370_priv {
 	struct device *dev;
 	struct regulator *vbus;
+	struct mutex vbus_lock;	/* Serialize TCPM requests with shutdown. */
+	bool vbus_vote;
+	bool local_boost;
+	bool shutting_down;
 	struct tcpci *tcpci;
 	struct tcpci_data tcpci_data;
 };
@@ -74,24 +82,170 @@ static int mt6370_tcpc_set_vconn(struct tcpci *tcpci, struct tcpci_data *data,
 				  enable ? 0 : MT6370_AUTOIDLE_MASK);
 }
 
+static int mt6370_tcpc_stop_source(struct mt6370_priv *priv)
+{
+	int ret, err;
+
+	/* Try both paths even if the controller does not respond. */
+	ret = regmap_write(priv->tcpci_data.regmap, TCPC_COMMAND,
+			   TCPC_CMD_DISABLE_SRC_VBUS);
+	if (ret)
+		dev_err(priv->dev, "Failed to disable VBUS sourcing: %d\n", ret);
+
+	if (!priv->vbus_vote)
+		return ret;
+
+	err = regulator_disable(priv->vbus);
+	if (err)
+		dev_err(priv->dev, "Failed to release VBUS supply: %d\n", err);
+	else
+		priv->vbus_vote = false;
+
+	return ret ?: err;
+}
+
+static int mt6370_tcpc_start_source(struct mt6370_priv *priv)
+{
+	struct regmap *map = priv->tcpci_data.regmap;
+	int ret;
+
+	if (!priv->vbus) {
+		struct regulator *vbus = regulator_get_optional(priv->dev, "vbus");
+
+		if (IS_ERR(vbus))
+			return PTR_ERR(vbus);
+		priv->vbus = vbus;
+	}
+
+	ret = regmap_write(map, TCPC_COMMAND, TCPC_CMD_DISABLE_SINK_VBUS);
+	if (ret)
+		goto stop_source;
+
+	if (!priv->vbus_vote) {
+		ret = regulator_enable(priv->vbus);
+		if (ret)
+			goto stop_source;
+		priv->vbus_vote = true;
+	}
+
+	/* A retained vote may follow an ambiguous disable failure. */
+	ret = regulator_is_enabled(priv->vbus);
+	if (ret <= 0) {
+		ret = ret ?: -EIO;
+		goto stop_source;
+	}
+
+	ret = regmap_write(map, TCPC_COMMAND, TCPC_CMD_SRC_VBUS_DEFAULT);
+	if (!ret)
+		return 0;
+
+stop_source:
+	/* TCPM can skip detach if the source request failed during attach. */
+	mt6370_tcpc_stop_source(priv);
+	return ret;
+}
+
+/*
+ * Own the TCPCI commands so a failed source request can unwind our vote.
+ * A positive return tells tcpci_set_vbus() the commands have been handled.
+ */
 static int mt6370_tcpc_set_vbus(struct tcpci *tcpci, struct tcpci_data *data,
 				bool source, bool sink)
 {
 	struct mt6370_priv *priv = container_of(data, struct mt6370_priv,
 						tcpci_data);
+	int ret, err;
+
+	guard(mutex)(&priv->vbus_lock);
+	if (priv->shutting_down)
+		return -ESHUTDOWN;
+	if (source && sink)
+		return -EINVAL;
+	if (source)
+		return mt6370_tcpc_start_source(priv) ?: 1;
+
+	ret = mt6370_tcpc_stop_source(priv);
+	if (sink && !ret) {
+		if (priv->vbus) {
+			/* Another consumer may still hold the boost supply on. */
+			ret = regulator_is_enabled(priv->vbus);
+		} else {
+			unsigned int val;
+
+			/* The sibling charger may still be waiting for our psy. */
+			ret = regmap_read(data->regmap, MT6370_REG_CHG_CTRL1, &val);
+			if (!ret)
+				ret = val & MT6370_OPA_MODE;
+		}
+		if (ret > 0)
+			ret = -EBUSY;
+		if (!ret) {
+			ret = regmap_write(data->regmap, TCPC_COMMAND, TCPC_CMD_SINK_VBUS);
+			if (!ret)
+				return 1;
+		}
+	}
+
+	err = regmap_write(data->regmap, TCPC_COMMAND, TCPC_CMD_DISABLE_SINK_VBUS);
+	if (err)
+		dev_err(priv->dev, "Failed to disable VBUS sinking: %d\n", err);
+	return ret ?: err ?: 1;
+}
+
+static void mt6370_tcpc_release_vbus(void *data)
+{
+	struct mt6370_priv *priv = data;
+
+	guard(mutex)(&priv->vbus_lock);
+	priv->shutting_down = true;
+	/* A failed controller disable can outlive our regulator vote. */
+	mt6370_tcpc_stop_source(priv);
+	if (priv->local_boost && priv->vbus && !priv->vbus_vote) {
+		regulator_put(priv->vbus);
+		priv->vbus = NULL;
+	}
+}
+
+/*
+ * A charger monitoring our advertised input current cannot register its
+ * boost regulator before TCPM publishes the power supply. Resolve just
+ * that circular link at source attach, keeping regular probe deferral
+ * for external regulators.
+ */
+static bool mt6370_tcpc_local_boost(struct device *dev)
+{
+	struct device_node *port __free(device_node) =
+		of_get_child_by_name(dev->of_node, "connector");
+	struct device_node *supply __free(device_node) =
+		of_parse_phandle(port, "vbus-supply", 0);
+	struct device_node *charger __free(device_node) = of_get_parent(supply);
+	struct device_node *input __free(device_node) =
+		of_parse_phandle(charger, "power-supplies", 0);
+
+	return input && input == dev->of_node && charger->parent == dev->parent->of_node &&
+	       of_device_is_compatible(charger, "mediatek,mt6370-charger");
+}
+
+static int mt6370_tcpc_get_vbus(struct mt6370_priv *priv)
+{
+	struct device *dev = priv->dev;
 	int ret;
 
-	ret = regulator_is_enabled(priv->vbus);
-	if (ret < 0)
-		return ret;
+	priv->local_boost = mt6370_tcpc_local_boost(dev);
+	if (!priv->local_boost) {
+		priv->vbus = devm_regulator_get_optional(dev, "vbus");
+		if (IS_ERR(priv->vbus)) {
+			ret = PTR_ERR(priv->vbus);
+			if (ret == -ENODEV)
+				return 0;
+			return dev_err_probe(dev, ret, "Failed to get VBUS supply\n");
+		}
+	}
 
-	if (ret && !source)
-		return regulator_disable(priv->vbus);
-
-	if (!ret && source)
-		return regulator_enable(priv->vbus);
-
-	return 0;
+	mutex_init(&priv->vbus_lock);
+	priv->tcpci_data.set_vbus = mt6370_tcpc_set_vbus;
+	/* Run after TCPM unregisters, before releasing the regulator. */
+	return devm_add_action_or_reset(dev, mt6370_tcpc_release_vbus, priv);
 }
 
 static irqreturn_t mt6370_irq_handler(int irq, void *dev_id)
@@ -152,9 +306,9 @@ static int mt6370_tcpc_probe(struct platform_device *pdev)
 	priv->tcpci_data.init = mt6370_tcpc_init;
 	priv->tcpci_data.set_vconn = mt6370_tcpc_set_vconn;
 
-	priv->vbus = devm_regulator_get_optional(dev, "vbus");
-	if (!IS_ERR(priv->vbus))
-		priv->tcpci_data.set_vbus = mt6370_tcpc_set_vbus;
+	ret = mt6370_tcpc_get_vbus(priv);
+	if (ret)
+		return ret;
 
 	priv->tcpci = tcpci_register_port(dev, &priv->tcpci_data);
 	if (IS_ERR(priv->tcpci))
@@ -172,8 +326,17 @@ static int mt6370_tcpc_probe(struct platform_device *pdev)
 
 	device_init_wakeup(dev, true);
 	dev_pm_set_wake_irq(dev, irq);
+	platform_set_drvdata(pdev, priv);
 
 	return 0;
+}
+
+static void mt6370_tcpc_shutdown(struct platform_device *pdev)
+{
+	struct mt6370_priv *priv = platform_get_drvdata(pdev);
+
+	if (priv->tcpci_data.set_vbus)
+		mt6370_tcpc_release_vbus(priv);
 }
 
 static void mt6370_tcpc_remove(struct platform_device *pdev)
@@ -195,6 +358,7 @@ static struct platform_driver mt6370_tcpc_driver = {
 	},
 	.probe = mt6370_tcpc_probe,
 	.remove = mt6370_tcpc_remove,
+	.shutdown = mt6370_tcpc_shutdown,
 };
 module_platform_driver(mt6370_tcpc_driver);
 
