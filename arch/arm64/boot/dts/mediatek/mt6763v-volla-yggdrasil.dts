@@ -502,6 +502,17 @@
 	pinctrl-0 = <&i2c3_pins>;
 	status = "okay";
 
+	nfc@8 {
+		compatible = "st,st21nfcd";
+		reg = <0x08>;
+		interrupt-parent = <&pio>;
+		interrupts = <0 IRQ_TYPE_LEVEL_HIGH>;
+		reset-gpios = <&pio 25 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_pins>;
+		wakeup-source;
+	};
+
 	proximity@47 {
 		compatible = "sensortek,stk3332";
 		reg = <0x47>;
@@ -512,6 +523,21 @@
 	light-sensor@57 {
 		compatible = "sensortek,v2000";
 		reg = <0x57>;
+	};
+};
+
+&pio {
+	nfc_pins: nfc-pins {
+		pins-irq {
+			pinmux = <MT6763_GPIO0__FUNC_GPIO0>;
+			bias-pull-down;
+			input-enable;
+		};
+
+		pins-reset {
+			pinmux = <MT6763_GPIO25__FUNC_GPIO25>;
+			output-low;
+		};
 	};
 };
 
