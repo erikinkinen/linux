@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6763-isp.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6763 first-pass image signal processor
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The CAM_A processor has its own timing generator, command queues,
+  raw image outputs and statistics engines. Its memory ports belong
+  to local arbiter 2. SENINF and CAMSV have separate register banks
+  and share the camera power domain and clock gates with CAM_A.
+
+properties:
+  compatible:
+    const: mediatek,mt6763-isp
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    items:
+      - description: Camera processing clock
+      - description: Camera timing generator clock
+
+  clock-names:
+    items:
+      - const: cam
+      - const: camtg
+
+  power-domains:
+    maxItems: 1
+
+  iommus:
+    items:
+      - description: Raw image output (IMGO)
+      - description: Resized raw output (RRZO)
+      - description: Exposure and white balance statistics (AAO)
+      - description: Autofocus statistics (AFO)
+      - description: Lens shading input (LSCI)
+      - description: Additional lens shading input (LSC3I)
+      - description: Local contrast statistics (LCSO)
+      - description: Compressed image metadata (UFEO)
+      - description: Bad pixel correction input (BPCI)
+      - description: Phase detection output (PDO)
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - power-domains
+  - iommus
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/memory/mediatek,mt6763-memory-port.h>
+    #include <dt-bindings/power/mediatek,mt6763-power.h>
+
+    image-processor@1a004000 {
+        compatible = "mediatek,mt6763-isp";
+        reg = <0x1a004000 0x1000>;
+        interrupts = <GIC_SPI 236 IRQ_TYPE_LEVEL_LOW>;
+        clocks = <&camsys CLK_CAMSYS_CAM_CGPDN>,
+                 <&camsys CLK_CAMSYS_CAMTG_CGPDN>;
+        clock-names = "cam", "camtg";
+        power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
+        iommus = <&iommu MT6763_M4U_PORT_CAM_IMGO>,
+                 <&iommu MT6763_M4U_PORT_CAM_RRZO>,
+                 <&iommu MT6763_M4U_PORT_CAM_AAO>,
+                 <&iommu MT6763_M4U_PORT_CAM_AFO>,
+                 <&iommu MT6763_M4U_PORT_CAM_LSCI_0>,
+                 <&iommu MT6763_M4U_PORT_CAM_LSC3I>,
+                 <&iommu MT6763_M4U_PORT_CAM_LCSO>,
+                 <&iommu MT6763_M4U_PORT_CAM_UFEO>,
+                 <&iommu MT6763_M4U_PORT_CAM_BPCI>,
+                 <&iommu MT6763_M4U_PORT_CAM_PDO>;
+    };
