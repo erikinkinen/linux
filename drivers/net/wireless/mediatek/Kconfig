@@ -18,10 +18,16 @@ config MT6763_WLAN
 	tristate "MediaTek MT6763 integrated WLAN"
 	depends on MTK_MT6763_CONSYS && CFG80211
 	select CRC32
+	select CRYPTO
+	select CRYPTO_AES
+	select CRYPTO_CMAC
+	select CRYPTO_LIB_SHA256
 	help
 	  Support the MT6763 Gen2 AHB WLAN interface in station mode.
 	  This driver supports 2.4 GHz legacy rates and WPA2-Personal
-	  with CCMP. It requires the device's own radio calibration and
+	  with CCMP. Protected management frames and WPA3-Personal
+	  external authentication are experimental module options.
+	  It requires the device's own radio calibration and
 	  WIFI_RAM_CODE_6755 firmware under mediatek/mt6763.
 
 	  To compile this driver as a module, choose M here. The module
