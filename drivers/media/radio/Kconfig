@@ -29,6 +29,19 @@ config RADIO_MAXIRADIO
 	  To compile this driver as a module, choose M here: the
 	  module will be called radio-maxiradio.
 
+config RADIO_MT6763
+	tristate "MediaTek MT6763 integrated FM receiver"
+	depends on MTK_MT6763_CONSYS
+	select CRYPTO_LIB_SHA256
+	select FW_LOADER
+	help
+	  Receive FM broadcasts on a board with the MT6625/MT6627 analog
+	  die and the MT6763 STP transport. The receiver needs the matching
+	  v1 DSP patch and coefficients. Audio is available separately on
+	  the MT6763 audio front end's stereo writeback input.
+
+	  If built as a module, it will be called radio-mt6763.
+
 config RADIO_SAA7706H
 	tristate "SAA7706H Car Radio DSP"
 	depends on I2C
