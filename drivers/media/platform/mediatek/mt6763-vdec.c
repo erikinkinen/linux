@@ -4,10 +4,12 @@
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/iommu.h>
+#include <linux/irq.h>
 #include <linux/module.h>
 #include <linux/mux/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/scatterlist.h>
 
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
@@ -40,26 +42,37 @@ static int vdec_enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *fmt
 	return 0;
 }
 
+static bool extended_geometry = true;
+module_param(extended_geometry, bool, 0444);
+MODULE_PARM_DESC(extended_geometry, "Allow H.264 pictures up to 1920x1088");
+
+static bool cached_workbuf = true;
+module_param(cached_workbuf, bool, 0444);
+MODULE_PARM_DESC(cached_workbuf, "Use a cacheable, explicitly synchronized VDEC scratch buffer");
+
 static int vdec_enum_framesizes(struct file *file, void *priv, struct v4l2_frmsizeenum *f)
 {
+	const struct mt6763_geometry *g = file_to_ctx(file)->vdec->geometry;
+
 	if (f->index || f->pixel_format != V4L2_PIX_FMT_H264_SLICE)
 		return -EINVAL;
 	f->type = V4L2_FRMSIZE_TYPE_STEPWISE;
 	f->stepwise = (struct v4l2_frmsize_stepwise) {
-		.min_width = 64, .max_width = MT6763_MAX_WIDTH, .step_width = 16,
-		.min_height = 64, .max_height = MT6763_MAX_HEIGHT, .step_height = 32,
+		.min_width = 64, .max_width = g->max_width, .step_width = 16,
+		.min_height = 64, .max_height = g->max_height, .step_height = g->height_step,
 	};
 	return 0;
 }
 
-static void vdec_coded_format(struct v4l2_pix_format_mplane *pix)
+static void vdec_coded_format(struct mt6763_ctx *ctx, struct v4l2_pix_format_mplane *pix)
 {
-	u32 w = clamp_t(u32, pix->width, 64, MT6763_MAX_WIDTH);
-	u32 h = clamp_t(u32, pix->height, 64, MT6763_MAX_HEIGHT);
+	const struct mt6763_geometry *g = ctx->vdec->geometry;
+	u32 w = clamp_t(u32, pix->width, 64, g->max_width);
+	u32 h = clamp_t(u32, pix->height, 64, g->max_height);
 
 	*pix = (struct v4l2_pix_format_mplane) {
 		.width = ALIGN(w, 16),
-		.height = ALIGN(h, 32),
+		.height = ALIGN(h, g->height_step),
 		.field = V4L2_FIELD_NONE,
 		.pixelformat = V4L2_PIX_FMT_H264_SLICE,
 		.num_planes = 1,
@@ -76,6 +89,8 @@ static void vdec_capture_format(struct mt6763_ctx *ctx)
 	struct v4l2_pix_format_mplane *pix = &ctx->dst_fmt;
 
 	*pix = ctx->src_fmt;
+	/* An odd number of coded macroblock rows ends in a half-full MM21 tile. */
+	pix->height = MT6763_MM21_HEIGHT(pix->height);
 	pix->pixelformat = V4L2_PIX_FMT_MM21;
 	pix->num_planes = 2;
 	pix->plane_fmt[0].bytesperline = pix->width;
@@ -96,7 +111,7 @@ static int vdec_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	if (!V4L2_TYPE_IS_OUTPUT(f->type))
 		return vdec_get_fmt(file, priv, f);
-	vdec_coded_format(&f->fmt.pix_mp);
+	vdec_coded_format(file_to_ctx(file), &f->fmt.pix_mp);
 	return 0;
 }
 
@@ -108,10 +123,19 @@ static int vdec_set_fmt(struct file *file, void *priv, struct v4l2_format *f)
 	if (vb2_is_busy(v4l2_m2m_get_dst_vq(m2m)))
 		return -EBUSY;
 	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
-		if (vb2_is_busy(v4l2_m2m_get_src_vq(m2m)))
+		struct vb2_queue *src = v4l2_m2m_get_src_vq(m2m);
+
+		/*
+		 * Resolution changes reuse the fixed-size H.264 slice buffers.
+		 * OUTPUT requires requests, so uses_requests covers even a QBUF
+		 * before the request is submitted. STREAMOFF clears it.
+		 */
+		if (vb2_is_streaming(src) || src->uses_requests ||
+		    (vb2_is_busy(src) &&
+		     f->fmt.pix_mp.pixelformat != ctx->src_fmt.pixelformat))
 			return -EBUSY;
 		ctx->src_fmt = f->fmt.pix_mp;
-		vdec_coded_format(&ctx->src_fmt);
+		vdec_coded_format(ctx, &ctx->src_fmt);
 		vdec_capture_format(ctx);
 	}
 	return vdec_get_fmt(file, priv, f);
@@ -367,9 +391,9 @@ static int vdec_open(struct file *file)
 	if (!ctx)
 		return -ENOMEM;
 	ctx->vdec = vdec;
-	ctx->src_fmt.width = MT6763_MAX_WIDTH;
-	ctx->src_fmt.height = MT6763_MAX_HEIGHT;
-	vdec_coded_format(&ctx->src_fmt);
+	ctx->src_fmt.width = MT6763_VGA_WIDTH;
+	ctx->src_fmt.height = MT6763_VGA_HEIGHT;
+	vdec_coded_format(ctx, &ctx->src_fmt);
 	vdec_capture_format(ctx);
 	v4l2_fh_init(&ctx->fh, &vdec->video);
 	ret = vdec_init_ctrls(ctx);
@@ -435,6 +459,67 @@ static int vdec_check_ports(struct device *dev)
 	return ports == (GENMASK(10, 7) | GENMASK(4, 0)) ? 0 : -EINVAL;
 }
 
+static void vdec_free_cached(void *data)
+{
+	struct mt6763_vdec *vdec = data;
+
+	dma_vunmap_noncontiguous(vdec->dev, vdec->workbuf);
+	dma_free_noncontiguous(vdec->dev, vdec->geometry->work_size, vdec->work_sgt,
+			       DMA_BIDIRECTIONAL);
+}
+
+/* Preserve the single, private linear IOVA and all inter-region guards.
+ * Only the CPU mapping changes. VDEC reads the input slice and reference,
+ * writes the output and uses the rest as read/write scratch space.
+ */
+static int vdec_alloc_cached(struct device *dev, struct mt6763_vdec *vdec)
+{
+	size_t size = vdec->geometry->work_size;
+	struct sg_table *sgt;
+	int ret;
+
+	sgt = dma_alloc_noncontiguous(dev, size, DMA_BIDIRECTIONAL, GFP_KERNEL, 0);
+	if (!sgt)
+		return -ENOMEM;
+	if (sgt->nents != 1 || sg_dma_len(sgt->sgl) < size) {
+		ret = -ERANGE;
+		goto free_dma;
+	}
+	vdec->workbuf = dma_vmap_noncontiguous(dev, size, sgt);
+	if (!vdec->workbuf) {
+		ret = -ENOMEM;
+		goto free_dma;
+	}
+	vdec->work_sgt = sgt;
+	vdec->dma = sg_dma_address(sgt->sgl);
+	dma_sync_sgtable_for_cpu(dev, sgt, DMA_BIDIRECTIONAL);
+	return devm_add_action_or_reset(dev, vdec_free_cached, vdec);
+
+free_dma:
+	dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
+	return ret;
+}
+
+static int vdec_init_irq(struct platform_device *pdev, struct mt6763_vdec *vdec)
+{
+	struct device *dev = &pdev->dev;
+	int irq, ret;
+
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+
+	init_waitqueue_head(&vdec->picture_wait);
+	ret = devm_request_irq(dev, irq, mt6763_h264_irq, IRQF_NO_AUTOEN,
+			       dev_name(dev), vdec);
+	if (ret)
+		return dev_err_probe(dev, ret, "VDEC interrupt\n");
+	/* CIRQ has no irq_disable. Mask at once, including before power-off. */
+	irq_set_status_flags(irq, IRQ_DISABLE_UNLAZY);
+	vdec->irq = irq;
+	return 0;
+}
+
 static int vdec_init_hw(struct platform_device *pdev, struct mt6763_vdec *vdec)
 {
 	struct device *dev = &pdev->dev;
@@ -455,11 +540,25 @@ static int vdec_init_hw(struct platform_device *pdev, struct mt6763_vdec *vdec)
 	vdec->mux = devm_mux_state_get(dev, NULL);
 	if (IS_ERR(vdec->mux))
 		return dev_err_probe(dev, PTR_ERR(vdec->mux), "VDEC selector\n");
-	vdec->workbuf = dmam_alloc_coherent(dev, MT6763_WORK_SIZE, &vdec->dma, GFP_KERNEL);
-	if (!vdec->workbuf)
-		return -ENOMEM;
-	if (!IS_ALIGNED(vdec->dma, SZ_4K) || vdec->dma > U32_MAX - (MT6763_WORK_SIZE - 1))
+
+	vdec->geometry = mt6763_h264_geometry(extended_geometry);
+	if (cached_workbuf) {
+		ret = vdec_alloc_cached(dev, vdec);
+		if (ret)
+			return ret;
+	} else {
+		vdec->workbuf = dmam_alloc_coherent(dev, vdec->geometry->work_size,
+						    &vdec->dma, GFP_KERNEL);
+		if (!vdec->workbuf)
+			return -ENOMEM;
+	}
+	if (!IS_ALIGNED(vdec->dma, SZ_4K) ||
+	    vdec->dma > U32_MAX - (vdec->geometry->work_size - 1))
 		return -ERANGE;
+
+	ret = vdec_init_irq(pdev, vdec);
+	if (ret)
+		return ret;
 
 	return devm_pm_runtime_enable(dev);
 }

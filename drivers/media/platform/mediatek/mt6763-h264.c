@@ -9,12 +9,24 @@
 
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/highmem.h>
+#include <linux/hrtimer.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
+#include <linux/moduleparam.h>
 #include <linux/mux/consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/unaligned.h>
 
 #include "mt6763-vdec.h"
+
+static bool completion_irq = true;
+module_param(completion_irq, bool, 0644);
+MODULE_PARM_DESC(completion_irq, "Try the VDEC picture interrupt before polling");
+
+static bool stage_timing;
+module_param(stage_timing, bool, 0644);
+MODULE_PARM_DESC(stage_timing, "Sample VDEC buffer and hardware timings in microseconds");
 
 #define VLD_CMD			0x008c
 #define VLD_RP			0x00b0
@@ -85,16 +97,40 @@
 #define VLD_WRAP_OFFSET		0x54000
 #define PP_WRAP_OFFSET		0x75000
 #define MV_OFFSET		0xb6000
-#define MV_SIZE			SZ_128K
-#define REF_OFFSET		0xd7000
-#define REF_MV_OFFSET		0x1bb000
-#define OUT_OFFSET		0x149000
-#define MAX_Y			(MT6763_MAX_WIDTH * MT6763_MAX_HEIGHT)
 #define GUARD			0xa5
+
+static_assert(FIFO_OFFSET + FIFO_SIZE + SZ_4K <= PRED_OFFSET);
+static_assert(PRED_OFFSET + SZ_64K + SZ_4K <= VLD_WRAP_OFFSET);
+static_assert(VLD_WRAP_OFFSET + SZ_128K + SZ_4K <= PP_WRAP_OFFSET);
+static_assert(PP_WRAP_OFFSET + SZ_256K + SZ_4K <= MV_OFFSET);
+
+/* MV, reference picture, output picture, reference MV. Each ends in a guard. */
+#define MAX_Y(w, h)		((w) * MT6763_MM21_HEIGHT(h))
+#define PIC_SPAN(w, h)		(ALIGN(MAX_Y(w, h) * 3 / 2, SZ_4K) + SZ_4K)
+#define MV_SPAN(mv)		((mv) + SZ_4K)
+#define DEFINE_GEOMETRY(name, w, h, step, mv, work)				\
+	static_assert(MAX_Y(w, h) / 4 + 512 <= (mv));				\
+	static_assert(MV_OFFSET + 2 * (MV_SPAN(mv) + PIC_SPAN(w, h)) <= (work));	\
+	static const struct mt6763_geometry name = {				\
+		.max_width = (w), .max_height = (h), .height_step = (step),	\
+		.work_size = (work), .mv_size = (mv),				\
+		.ref_offset = MV_OFFSET + MV_SPAN(mv),				\
+		.out_offset = MV_OFFSET + MV_SPAN(mv) + PIC_SPAN(w, h),		\
+		.ref_mv_offset = MV_OFFSET + MV_SPAN(mv) + 2 * PIC_SPAN(w, h),	\
+	}
+
+DEFINE_GEOMETRY(vga, MT6763_VGA_WIDTH, MT6763_VGA_HEIGHT, 32, SZ_128K, SZ_2M);
+DEFINE_GEOMETRY(fhd, 1920, 1088, 16, SZ_512K, SZ_8M);
+
+const struct mt6763_geometry *mt6763_h264_geometry(bool extended)
+{
+	return extended ? &fhd : &vga;
+}
 
 struct avc_frame {
 	unsigned int width;
 	unsigned int height;
+	unsigned int y_size; /* Includes all MM21 tile rows. */
 	unsigned int header_bits;
 	unsigned int frame_bits;
 	unsigned int poc_bits;
@@ -104,6 +140,7 @@ struct avc_frame {
 	u32 params;
 	u32 frame_num;
 	u32 poc;
+	u32 ref_distance;
 	u32 ref_num;
 	u64 ref_ts;
 	bool predicted;
@@ -188,10 +225,28 @@ static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps
 		return -EINVAL;
 
 	if (f->predicted) {
-		/* One default reference, no list modification or adaptive marking. */
-		if (get_bits(&b, 1) && get_ue(&b))
+		/* A slice can override a two-entry PPS with one active L0 slot. */
+		if (get_bits(&b, 1)) {
+			if (get_ue(&b))
+				return -EINVAL;
+			f->lists = 0;
+		} else if (f->lists) {
 			return -EINVAL;
-		if (get_bits(&b, 1) || (ref && get_bits(&b, 1)))
+		}
+
+		/* Resolve a single short-term list edit before programming VLD. */
+		if (get_bits(&b, 1)) {
+			u32 idc = get_ue(&b);
+			u32 delta_minus1 = get_ue(&b);
+			u32 max_pic_num = BIT(f->frame_bits);
+
+			if (idc > 1 || delta_minus1 >= max_pic_num - 1 || get_ue(&b) != 3)
+				return -EINVAL;
+			f->ref_distance = delta_minus1 + 1;
+			if (idc == 1)
+				f->ref_distance = max_pic_num - f->ref_distance;
+		}
+		if (ref && get_bits(&b, 1))
 			return -EINVAL;
 	} else {
 		if (get_ue(&b) != dec->idr_pic_id)
@@ -234,6 +289,54 @@ static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps
 	return 0;
 }
 
+/*
+ * The DPB lives in CAPTURE buffers. For a progressive P picture only the
+ * first L0 entry reaches MC. Pick the most recent short-term picture by
+ * default, or the one named by the slice. Compare ages before truncating
+ * wrapped PicNum values for the hardware.
+ */
+static int select_reference(struct avc_frame *f, const struct v4l2_ctrl_h264_decode_params *dec,
+			    unsigned int limit)
+{
+	const struct v4l2_h264_dpb_entry *first = NULL, *selected = NULL;
+	u32 max_pic_num = BIT(f->frame_bits);
+	u32 nearest = max_pic_num;
+	unsigned int i, refs = 0;
+
+	for (i = 0; i < ARRAY_SIZE(dec->dpb); i++) {
+		const struct v4l2_h264_dpb_entry *entry = &dec->dpb[i];
+		u32 age;
+
+		if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE))
+			continue;
+		refs++;
+		if (!f->predicted || refs > limit ||
+		    entry->flags != (V4L2_H264_DPB_ENTRY_FLAG_VALID |
+				     V4L2_H264_DPB_ENTRY_FLAG_ACTIVE) ||
+		    entry->fields != V4L2_H264_FRAME_REF)
+			return -EINVAL;
+		if (first && (first->frame_num == entry->frame_num ||
+			      first->reference_ts == entry->reference_ts))
+			return -EINVAL;
+		first = entry;
+		age = (f->frame_num - entry->frame_num) & (max_pic_num - 1);
+		if (entry->frame_num >= max_pic_num || !age ||
+		    entry->pic_num != f->frame_num - age)
+			return -EINVAL;
+		if (f->ref_distance ? age == f->ref_distance : age < nearest) {
+			nearest = age;
+			selected = entry;
+		}
+	}
+	if (!f->predicted)
+		return 0;
+	if (!selected)
+		return -EINVAL;
+	f->ref_num = selected->pic_num & GENMASK(18, 0);
+	f->ref_ts = selected->reference_ts;
+	return 0;
+}
+
 static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int bytes)
 {
 	const struct v4l2_ctrl_h264_sps *sps = ctx->sps->p_cur.p_h264_sps;
@@ -241,7 +344,7 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 	const struct v4l2_ctrl_h264_decode_params *dec = ctx->decode->p_cur.p_h264_decode_params;
 	unsigned int modes = V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE |
 			     V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE;
-	unsigned int i, refs = 0;
+	int ret;
 
 	/* Also accept self-contained High profile IDRs with CABAC and 8x8 transforms. */
 	if (sps->profile_idc == 100) {
@@ -254,13 +357,16 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 
 	if (sps->chroma_format_idc != 1 ||
 	    sps->bit_depth_luma_minus8 || sps->bit_depth_chroma_minus8 ||
-	    sps->max_num_ref_frames != 1 ||
+	    (sps->max_num_ref_frames != 1 &&
+	     (sps->max_num_ref_frames != 2 || sps->profile_idc != 66 ||
+	      sps->pic_order_cnt_type != 2)) ||
 	    sps->log2_max_frame_num_minus4 > 12 ||
 	    sps->flags != (V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY |
 			   V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE))
 		return -EINVAL;
 	f->width = ctx->src_fmt.width;
 	f->height = ctx->src_fmt.height;
+	f->y_size = f->width * MT6763_MM21_HEIGHT(f->height);
 	if (sps->pic_width_in_mbs_minus1 + 1 != f->width / 16 ||
 	    sps->pic_height_in_map_units_minus1 + 1 != f->height / 16)
 		return -EINVAL;
@@ -290,7 +396,7 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 		return -EINVAL;
 	f->lists = pps->num_ref_idx_l0_default_active_minus1 |
 		   (pps->num_ref_idx_l1_default_active_minus1 << 5);
-	if (f->predicted && f->lists)
+	if (f->predicted && pps->num_ref_idx_l1_default_active_minus1)
 		return -EINVAL;
 
 	f->pps = ((pps->pic_init_qp_minus26 & 0x3f) << 5) |
@@ -313,23 +419,11 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 	if (!f->predicted && (dec->flags != V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC ||
 			      !dec->nal_ref_idc || f->frame_num))
 		return -EINVAL;
-	for (i = 0; i < ARRAY_SIZE(dec->dpb); i++) {
-		const struct v4l2_h264_dpb_entry *entry = &dec->dpb[i];
 
-		if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE))
-			continue;
-		if (entry->flags != (V4L2_H264_DPB_ENTRY_FLAG_VALID |
-				     V4L2_H264_DPB_ENTRY_FLAG_ACTIVE) ||
-		    entry->fields != V4L2_H264_FRAME_REF)
-			return -EINVAL;
-		f->ref_num = entry->pic_num & GENMASK(18, 0);
-		f->ref_ts = entry->reference_ts;
-		refs++;
-	}
-	if (refs != f->predicted)
-		return -EINVAL;
-
-	return parse_slice(f, pps, dec, ctx->vdec->workbuf + FIFO_OFFSET + 4, bytes - 4);
+	ret = parse_slice(f, pps, dec, ctx->vdec->workbuf + FIFO_OFFSET + 4, bytes - 4);
+	if (ret)
+		return ret;
+	return select_reference(f, dec, sps->max_num_ref_frames);
 }
 
 static int wait_sram(void __iomem *base)
@@ -431,11 +525,11 @@ static int setup_reference(void __iomem *base, const struct avc_frame *f, u32 y,
 
 static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 {
+	const struct mt6763_geometry *g = vdec->geometry;
 	void __iomem *base = vdec->regs;
 	u32 mb_cols = f->width / 16, mb_rows = f->height / 16;
-	u32 dma = vdec->dma, luma = dma + OUT_OFFSET, mv = dma + MV_OFFSET;
-	u32 y_size = f->width * f->height;
-	u32 chroma = luma + y_size, end = chroma + y_size / 2;
+	u32 dma = vdec->dma, luma = dma + g->out_offset, mv = dma + MV_OFFSET;
+	u32 chroma = luma + f->y_size, end = chroma + f->y_size / 2;
 	unsigned int bits = f->header_bits;
 	u32 val;
 	int ret;
@@ -458,7 +552,7 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	val = readl(base + AVC_SLICE_TYPE) & GENMASK(12, 0);
 	writel(f->predicted ? val : val | (2 << 13), base + AVC_SLICE_TYPE);
 	if (f->predicted) {
-		ret = setup_reference(base, f, dma + REF_OFFSET, dma + REF_MV_OFFSET);
+		ret = setup_reference(base, f, dma + g->ref_offset, dma + g->ref_mv_offset);
 		if (ret)
 			return ret;
 	} else {
@@ -491,7 +585,7 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	writel(1, base + MC_LIMIT_ENABLE);
 	writel(BIT(17), base + 0x15e4);
 	writel(luma, base + MC_OUTPUT_Y);
-	writel(y_size, base + MC_CHROMA_OFFSET);
+	writel(f->y_size, base + MC_CHROMA_OFFSET);
 	writel(mb_cols, base + 0x1980);
 	writel(0xf900a03b, base + 0x22c8);
 	writel(mv >> 4, base + MV_OUTPUT);
@@ -519,7 +613,7 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	writel(luma, base + MISC_Y_START);
 	writel(end, base + MISC_Y_END);
 	writel(mv, base + MISC_MV_START);
-	writel(mv + MV_SIZE, base + MISC_MV_END);
+	writel(mv + g->mv_size, base + MISC_MV_END);
 	writel(0xae00e007, base + AVC_MODE);
 	return (readl(base + MISC_INT) & MISC_INT_DONE) ? -EIO : 0;
 }
@@ -539,6 +633,94 @@ static int vld_stop(void __iomem *base)
 	return ret;
 }
 
+/* A level IRQ must stay masked until the worker acknowledges MISC_INT. */
+static bool mask_picture_irq(struct mt6763_vdec *vdec)
+{
+	if (!atomic_xchg(&vdec->irq_armed, 0))
+		return false;
+	disable_irq_nosync(vdec->irq);
+	return true;
+}
+
+irqreturn_t mt6763_h264_irq(int irq, void *data)
+{
+	struct mt6763_vdec *vdec = data;
+
+	/* Mask even unexpected assertions. Only a latched DONE can wake us. */
+	if (mask_picture_irq(vdec) && (readl(vdec->regs + MISC_INT) & MISC_INT_DONE)) {
+		WRITE_ONCE(vdec->picture_done, true);
+		wake_up(&vdec->picture_wait);
+	}
+
+	return IRQ_HANDLED;
+}
+
+static int start_picture(struct mt6763_vdec *vdec, u32 *status)
+{
+	const s64 budget_us = 200000;
+	void __iomem *intr = vdec->regs + MISC_INT;
+	/* Keep the same policy until we have drained this picture's IRQ. */
+	bool use_irq = READ_ONCE(completion_irq);
+	bool signalled = false;
+	u32 start_status = 0;
+	s64 left = budget_us;
+	ktime_t deadline;
+	int ret = -ETIMEDOUT;
+
+	if (use_irq) {
+		WRITE_ONCE(vdec->picture_done, false);
+		atomic_set(&vdec->irq_armed, 1);
+		enable_irq(vdec->irq);
+	}
+	writel(1, vdec->regs + AVC_START);
+
+	/* Some boards latch DONE without delivering an IRQ. Share one budget. */
+	if (use_irq) {
+		ktime_t start = ktime_get();
+		u32 sample;
+
+		deadline = ktime_add_us(start, left);
+		/* Flush the START write via the non-destructive DONE latch. */
+		start_status = readl(intr);
+		sample = start_status;
+		/*
+		 * Like the MT6763 Android WAITISR path, touch MISC_INT between
+		 * waits. IRQ delivery can coincide with this read. Bound
+		 * the latency of a missing IRQ independently of the tick rate.
+		 */
+		while (!(sample & MISC_INT_DONE) && ktime_us_delta(ktime_get(), start) < 10000) {
+			signalled = !wait_event_hrtimeout(vdec->picture_wait,
+							  READ_ONCE(vdec->picture_done),
+							  ns_to_ktime(250 * NSEC_PER_USEC));
+			if (signalled)
+				break;
+			sample = readl(intr);
+		}
+		left = ktime_us_delta(deadline, ktime_get());
+	}
+
+	/* A zero poll timeout means forever. */
+	if (left > 0)
+		ret = readl_poll_timeout(intr, *status, *status & MISC_INT_DONE, 20, left);
+
+	if (use_irq) {
+		/* The IRQ may have won the race during polling. Drain before ACK. */
+		mask_picture_irq(vdec);
+		synchronize_irq(vdec->irq);
+		/* Cover descheduling and DONE racing the last poll. */
+		if (ret) {
+			*status = readl(intr);
+			if (*status & MISC_INT_DONE)
+				ret = 0;
+		}
+		dev_dbg(vdec->dev,
+			"picture IRQ %d, MISC_INT %#x, start %#x, wait %d, elapsed %lld us\n",
+			READ_ONCE(vdec->picture_done), *status,
+			start_status, signalled, budget_us - left);
+	}
+	return ret;
+}
+
 static int submit_picture(struct mt6763_vdec *vdec, const struct avc_frame *f)
 {
 	void __iomem *base = vdec->regs;
@@ -553,9 +735,7 @@ static int submit_picture(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	if (ret)
 		return ret;
 
-	/* Picture completion is latched even when the interrupt line is masked. */
-	writel(1, base + AVC_START);
-	ret = readl_poll_timeout(intr, status, status & MISC_INT_DONE, 20, 200000);
+	ret = start_picture(vdec, &status);
 	if (ret)
 		return ret;
 
@@ -604,8 +784,8 @@ static int avc_reference(struct mt6763_ctx *ctx, struct vb2_buffer *dst,
 {
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
 	struct vb2_buffer *ref = vb2_find_buffer(q, f->ref_ts);
-	u8 *frame = ctx->vdec->workbuf + REF_OFFSET;
-	unsigned int size = f->width * f->height;
+	u8 *frame = ctx->vdec->workbuf + ctx->vdec->geometry->ref_offset;
+	unsigned int size = f->y_size;
 
 	if (!ref || ref == dst || ref->state == VB2_BUF_STATE_ACTIVE ||
 	    ref->state == VB2_BUF_STATE_ERROR || ref->num_planes != 2 ||
@@ -649,27 +829,27 @@ static int prepare_fifo(struct mt6763_ctx *ctx, struct avc_frame *f, struct vb2_
 int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_buffer *dst)
 {
 	struct mt6763_vdec *vdec = ctx->vdec;
+	const struct mt6763_geometry *g = vdec->geometry;
 	struct avc_frame frame = {};
 	u8 *buf = vdec->workbuf;
+	bool sample = READ_ONCE(stage_timing) &&
+		      (ctx->sequence[1] == 1 || !(ctx->sequence[1] % 16));
+	ktime_t start, prepared, synced, done, readable;
 	unsigned int bytes, i;
 	int ret;
 	const unsigned int guard[] = {
 		0, PRED_OFFSET - SZ_4K, VLD_WRAP_OFFSET - SZ_4K, PP_WRAP_OFFSET - SZ_4K,
-		MV_OFFSET - SZ_4K, REF_OFFSET - SZ_4K, OUT_OFFSET - SZ_4K,
-		REF_MV_OFFSET - SZ_4K, REF_MV_OFFSET + MV_SIZE,
+		MV_OFFSET - SZ_4K, g->ref_offset - SZ_4K, g->out_offset - SZ_4K,
+		g->ref_mv_offset - SZ_4K, g->ref_mv_offset + g->mv_size,
 	};
 
-	BUILD_BUG_ON(FIFO_OFFSET + FIFO_SIZE > PRED_OFFSET - SZ_4K);
-	BUILD_BUG_ON(MAX_Y / 4 + 512 > MV_SIZE);
-	BUILD_BUG_ON(MV_OFFSET + MV_SIZE > REF_OFFSET - SZ_4K);
-	BUILD_BUG_ON(REF_OFFSET + MAX_Y * 3 / 2 > OUT_OFFSET - SZ_4K);
-	BUILD_BUG_ON(OUT_OFFSET + MAX_Y * 3 / 2 > REF_MV_OFFSET - SZ_4K);
-	BUILD_BUG_ON(REF_MV_OFFSET + MV_SIZE + SZ_4K > MT6763_WORK_SIZE);
 	if (vdec->broken)
 		return -EIO;
 
+	if (sample)
+		start = ktime_get();
 	/* Separate each context's data, and keep the hardware off userspace pages. */
-	memset(buf, 0, MT6763_WORK_SIZE);
+	memset(buf, 0, g->work_size);
 	ret = prepare_fifo(ctx, &frame, src);
 	if (ret)
 		return ret;
@@ -679,22 +859,47 @@ int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_b
 			return ret;
 	}
 
-	bytes = frame.width * frame.height;
+	bytes = frame.y_size;
 	for (i = 0; i < ARRAY_SIZE(guard); i++)
 		memset(buf + guard[i], GUARD, SZ_4K);
-	memset(buf + OUT_OFFSET + bytes * 3 / 2, GUARD, SZ_4K);
+	memset(buf + g->out_offset + bytes * 3 / 2, GUARD, SZ_4K);
+	if (sample)
+		prepared = ktime_get();
+	if (vdec->work_sgt) {
+		flush_kernel_vmap_range(buf, g->work_size);
+		dma_sync_sgtable_for_device(vdec->dev, vdec->work_sgt, DMA_BIDIRECTIONAL);
+	}
 	dma_wmb();
+	if (sample)
+		synced = ktime_get();
 	ret = decode(vdec, &frame);
+	if (sample)
+		done = ktime_get();
 	dma_rmb();
+	/* Reclaim the whole mapping on errors too, before inspecting guards
+	 * or allowing the next request to clear the working set.
+	 */
+	if (vdec->work_sgt) {
+		invalidate_kernel_vmap_range(buf, g->work_size);
+		dma_sync_sgtable_for_cpu(vdec->dev, vdec->work_sgt, DMA_BIDIRECTIONAL);
+	}
+	if (sample)
+		readable = ktime_get();
 	for (i = 0; i < ARRAY_SIZE(guard); i++)
 		if (memchr_inv(buf + guard[i], GUARD, SZ_4K))
 			goto overrun;
-	if (memchr_inv(buf + OUT_OFFSET + bytes * 3 / 2, GUARD, SZ_4K))
+	if (memchr_inv(buf + g->out_offset + bytes * 3 / 2, GUARD, SZ_4K))
 		goto overrun;
 	if (ret)
 		return ret;
-	memcpy(vb2_plane_vaddr(dst, 0), buf + OUT_OFFSET, bytes);
-	memcpy(vb2_plane_vaddr(dst, 1), buf + OUT_OFFSET + bytes, bytes / 2);
+	memcpy(vb2_plane_vaddr(dst, 0), buf + g->out_offset, bytes);
+	memcpy(vb2_plane_vaddr(dst, 1), buf + g->out_offset + bytes, bytes / 2);
+	if (sample)
+		dev_info(vdec->dev,
+			 "frame %u cached=%d us prepare=%lld to_dev=%lld decode=%lld to_cpu=%lld copy=%lld\n",
+			 ctx->sequence[1], !!vdec->work_sgt, ktime_us_delta(prepared, start),
+			 ktime_us_delta(synced, prepared), ktime_us_delta(done, synced),
+			 ktime_us_delta(readable, done), ktime_us_delta(ktime_get(), readable));
 	return 0;
 
 overrun:
