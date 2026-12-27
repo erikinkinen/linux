@@ -16,6 +16,17 @@ if GNSS
 config GNSS_SERIAL
 	tristate
 
+config GNSS_MT6763
+	tristate "MediaTek MT6763 integrated GNSS receiver"
+	depends on MTK_MT6763_CONSYS
+	help
+	  Enable the GNSS receiver behind the MT6763 connectivity processor.
+	  It shares the BTIF transport with Bluetooth and FM and requires a
+	  board with a host-controlled GNSS low-noise amplifier.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called gnss-mt6763.
+
 config GNSS_MTK_SERIAL
 	tristate "Mediatek GNSS receiver support"
 	depends on SERIAL_DEV_BUS
