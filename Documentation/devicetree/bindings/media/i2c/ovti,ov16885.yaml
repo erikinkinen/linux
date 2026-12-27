@@ -15,13 +15,49 @@ description:
 
 allOf:
   - $ref: /schemas/media/video-interface-devices.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: volla,ov16885
+    then:
+      properties:
+        reg:
+          minItems: 2
+      required:
+        - reg-names
+        - nvmem-layout
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        reg-names: false
+        nvmem-layout: false
 
 properties:
   compatible:
-    const: ovti,ov16885
+    oneOf:
+      - const: ovti,ov16885
+      - items:
+          - const: volla,ov16885
+          - const: ovti,ov16885
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: Image sensor
+      - description: Module calibration EEPROM sharing the sensor power rails
+
+  reg-names:
+    items:
+      - const: sensor
+      - const: calibration
+
+  nvmem-layout:
+    $ref: /schemas/nvmem/layouts/fixed-layout.yaml
+    description:
+      The Volla module stores the infinity and macro DAC codes in four
+      bytes at offset 0x11. Each code is a little-endian 16-bit value.
 
   clocks:
     description: External sensor clock.
