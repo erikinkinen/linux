@@ -43,16 +43,22 @@ properties:
       a workaround needs to be applied at this time.
       In summary, "MT6370_IRQ_OVPCTRL_UVP_D", "MT6370_IRQ_ATTACH" and
       "MT6370_IRQ_CHG_MIVR" are required in this charger driver.
+    minItems: 3
     items:
       - description: irq of "USB is plugged in"
       - description: irq of "BC1.2 is done"
       - description: irq of "Minimum Input Voltage Regulation loop is active"
+      - description: Charging safety timer event
+      - description: Charger input overvoltage event
 
   interrupt-names:
+    minItems: 3
     items:
       - const: uvp_d_evt
       - const: attach_i
       - const: mivr
+      - const: chg_tmr
+      - const: chg_vbusov
 
   io-channels:
     description: |
