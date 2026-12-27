@@ -224,6 +224,10 @@
 };
 
 &consys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&consys_lna_pins>;
+	fm-lna-gpios = <&pio 28 GPIO_ACTIVE_HIGH>;
+	gnss-lna-gpios = <&pio 107 GPIO_ACTIVE_HIGH>;
 	nvmem-cells = <&wifi_cal>, <&bt_addr>;
 	nvmem-cell-names = "wifi-calibration", "bd-address";
 	vcn18-supply = <&mt6356_vcn18>;
@@ -278,6 +282,15 @@
 };
 
 &pio {
+	consys_lna_pins: consys-lna-pins {
+		pins-lna {
+			pinmux = <MT6763_GPIO28__FUNC_GPIO28>,
+				 <MT6763_GPIO107__FUNC_GPIO107>;
+			bias-disable;
+			output-low;
+		};
+	};
+
 	hp_det_pin: hp-det-pins {
 		pins {
 			pinmux = <MT6763_GPIO9__FUNC_GPIO9>;
