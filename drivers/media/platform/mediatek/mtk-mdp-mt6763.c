@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MediaTek MT6763 single-tile media data path.
+ * MediaTek MT6763 media data path.
  *
- * The read DMA can feed WROT through PATH0 without a resizer or firmware.
- * Keep the format packed and the tile within WROT's line buffer.
+ * RDMA0 feeds WROT0 directly or through RSZ0. The independent WDMA
+ * path goes through RSZ1 in relay mode and cannot rotate the image.
  */
 
 #include <linux/clk.h>
@@ -31,9 +31,22 @@
 #include <media/videobuf2-dma-contig.h>
 
 #include "mdp3/mdp_reg_rdma.h"
+#include "mdp3/mdp_reg_rsz.h"
+#include "mdp3/mdp_reg_wdma.h"
 #include "mdp3/mdp_reg_wrot.h"
 
 #define MDP_RDMA0_MOUT_EN	0xf84
+#define MDP_RSZ0_MOUT_EN	0xf8c
+#define MDP_RSZ1_MOUT_EN	0xf90
+#define MDP_PATH1_SOUT_SEL	0xfac
+#define MDP_RSZ0_SEL_IN		0xfc0
+#define MDP_RSZ1_SEL_IN		0xfc4
+#define MDP_WDMA_SEL_IN		0xfd4
+#define MDP_PATH1_SEL_IN	0xfe4
+#define RDMA0_TO_RSZ0		BIT(0)
+#define RDMA0_TO_RSZ1		BIT(1)
+#define RSZ0_TO_PATH0		BIT(0)
+#define RSZ1_TO_PATH1		BIT(2)
 #define MDP_PATH0_SOUT_SEL	0xfa8
 #define MDP_WROT0_SEL_IN	0xfd0
 #define MDP_PATH0_SEL_IN	0xfe0
@@ -47,13 +60,40 @@
 #define WROT_ROT_180		BIT(21)
 #define WROT_CHROMA_REVERSE	BIT(28)
 #define MDP_MIN_WIDTH		32
-#define MDP_MAX_WIDTH		512
+#define MDP_TILE_WIDTH		512
+#define MDP_MAX_WIDTH		1920
 #define MDP_MIN_HEIGHT		16
 #define MDP_MAX_HEIGHT		2048
+
+static bool tile_frames = true;
+module_param(tile_frames, bool, 0444);
+MODULE_PARM_DESC(tile_frames, "Allow horizontal tiling for wide MMAP frames");
+
+static bool scale_frames = true;
+module_param(scale_frames, bool, 0444);
+MODULE_PARM_DESC(scale_frames, "Allow single-tile resizing");
+
+static bool use_wdma;
+module_param(use_wdma, bool, 0644);
+MODULE_PARM_DESC(use_wdma, "Use experimental write DMA for unscaled, unrotated UYVY output");
+
+struct mdp_tile {
+	u32 left;
+	u32 width;
+	bool rotate;
+	bool scale;
+	bool wdma;
+};
 
 struct mdp_dev {
 	struct device *dev;
 	struct clk_bulk_data clks[3];
+	struct clk *rsz_clk;
+	struct clk *wdma_clk;
+	void __iomem *rsz0;
+	void __iomem *rsz1;
+	void __iomem *wdma;
+	u32 events[3];
 	void __iomem *rdma;
 	void __iomem *wrot;
 	struct regmap *mmsys;
@@ -91,7 +131,7 @@ static u32 mdp_format(u32 fourcc)
 	return fourcc == V4L2_PIX_FMT_YUYV ? MDP_FMT_YUYV : MDP_FMT_UYVY;
 }
 
-static int mdp_reset(struct mdp_dev *mdp)
+static int mdp_reset(struct mdp_dev *mdp, bool wdma)
 {
 	u32 val;
 	int rdma_ret, ret;
@@ -102,6 +142,14 @@ static int mdp_reset(struct mdp_dev *mdp)
 	writel(0, mdp->rdma + MDP_RDMA_RESET);
 	if (rdma_ret)
 		dev_err_ratelimited(mdp->dev, "RDMA reset failed\n");
+
+	if (wdma) {
+		writel(1, mdp->wdma + WDMA_RST);
+		ret = readl_poll_timeout(mdp->wdma + WDMA_FLOW_CTRL_DBG, val,
+					 (val & GENMASK(9, 0)) == 1, 1, 10000);
+		writel(0, mdp->wdma + WDMA_RST);
+		return rdma_ret ?: ret;
+	}
 
 	writel(1, mdp->wrot + VIDO_SOFT_RST);
 	ret = readl_poll_timeout(mdp->wrot + VIDO_SOFT_RST_STAT, val,
@@ -116,29 +164,54 @@ static int mdp_reset(struct mdp_dev *mdp)
 	return rdma_ret ?: ret;
 }
 
-static int mdp_connect(struct mdp_dev *mdp)
+static int mdp_connect(struct mdp_dev *mdp, const struct mdp_tile *tile)
 {
+	bool wdma = tile->wdma;
+	u32 src = RDMA0_TO_PATH0;
 	int ret;
 
-	ret = regmap_update_bits(mdp->mmsys, MDP_WROT0_SEL_IN, BIT(0), 0);
+	ret = regmap_update_bits(mdp->mmsys, wdma ? MDP_WDMA_SEL_IN : MDP_WROT0_SEL_IN,
+				 BIT(0), 0);
 	if (ret)
 		return ret;
-	ret = regmap_update_bits(mdp->mmsys, MDP_PATH0_SOUT_SEL, BIT(0), 0);
+	ret = regmap_update_bits(mdp->mmsys, wdma ? MDP_PATH1_SOUT_SEL : MDP_PATH0_SOUT_SEL,
+				 BIT(0), 0);
 	if (ret)
 		return ret;
-	ret = regmap_update_bits(mdp->mmsys, MDP_PATH0_SEL_IN, GENMASK(1, 0),
-				 PATH0_FROM_RDMA0);
+	ret = regmap_update_bits(mdp->mmsys, wdma ? MDP_PATH1_SEL_IN : MDP_PATH0_SEL_IN,
+				 GENMASK(1, 0), wdma || tile->scale ? 0 : PATH0_FROM_RDMA0);
 	if (ret)
 		return ret;
-	return regmap_update_bits(mdp->mmsys, MDP_RDMA0_MOUT_EN,
-				  GENMASK(2, 0), RDMA0_TO_PATH0);
+	if (wdma || tile->scale) {
+		src = wdma ? RDMA0_TO_RSZ1 : RDMA0_TO_RSZ0;
+		ret = regmap_update_bits(mdp->mmsys, wdma ? MDP_RSZ1_SEL_IN : MDP_RSZ0_SEL_IN,
+					 wdma ? GENMASK(2, 0) : BIT(0), 1);
+		if (ret)
+			return ret;
+		ret = regmap_update_bits(mdp->mmsys, wdma ? MDP_RSZ1_MOUT_EN : MDP_RSZ0_MOUT_EN,
+					 wdma ? GENMASK(4, 0) : GENMASK(2, 0),
+					 wdma ? RSZ1_TO_PATH1 : RSZ0_TO_PATH0);
+		if (ret)
+			return ret;
+	}
+	return regmap_update_bits(mdp->mmsys, MDP_RDMA0_MOUT_EN, GENMASK(2, 0), src);
 }
 
-static void mdp_config_rdma(struct mdp_ctx *ctx, dma_addr_t addr)
+static void mdp_disconnect(struct mdp_dev *mdp, const struct mdp_tile *tile)
+{
+	regmap_clear_bits(mdp->mmsys, MDP_RDMA0_MOUT_EN, GENMASK(2, 0));
+	if (tile->wdma)
+		regmap_clear_bits(mdp->mmsys, MDP_RSZ1_MOUT_EN, RSZ1_TO_PATH1);
+	if (tile->scale)
+		regmap_clear_bits(mdp->mmsys, MDP_RSZ0_MOUT_EN, RSZ0_TO_PATH0);
+}
+
+static void mdp_config_rdma(struct mdp_ctx *ctx, dma_addr_t addr,
+			    const struct mdp_tile *tile)
 {
 	void __iomem *base = ctx->mdp->rdma;
 	const struct v4l2_pix_format *fmt = &ctx->src;
-	u32 size = fmt->height << 16 | fmt->width;
+	u32 size = fmt->height << 16 | tile->width;
 
 	writel(0x10071, base + MDP_RDMA_GMCIF_CON);
 	/* Keep the address control bits at their hardware defaults. */
@@ -158,25 +231,27 @@ static void mdp_config_rdma(struct mdp_ctx *ctx, dma_addr_t addr)
 	writel(0, base + MDP_RDMA_ULTRA_TH_LOW_CON_1);
 
 	writel(0x1010, base + MDP_RDMA_CON);
-	writel(0, base + MDP_RDMA_SRC_OFFSET_0);
+	writel(tile->left * 2, base + MDP_RDMA_SRC_OFFSET_0);
 	writel(size, base + MDP_RDMA_MF_SRC_SIZE);
 	writel(size, base + MDP_RDMA_MF_CLIP_SIZE);
 	writel(0, base + MDP_RDMA_MF_OFFSET_1);
 	writel(1, base + MDP_RDMA_EN);
 }
 
-static void mdp_config_wrot(struct mdp_ctx *ctx, dma_addr_t addr)
+static void mdp_config_wrot(struct mdp_ctx *ctx, dma_addr_t addr,
+			    const struct mdp_tile *tile)
 {
 	void __iomem *base = ctx->mdp->wrot;
 	const struct v4l2_pix_format *fmt = &ctx->dst;
-	u32 size = fmt->height << 16 | fmt->width;
+	u32 width = tile->scale ? fmt->width : tile->width;
+	u32 size = fmt->height << 16 | width;
 	u32 ctrl = 0x80005000 | mdp_format(fmt->pixelformat);
-	u32 offset = 0;
+	u32 offset = tile->left * 2;
 
-	if (v4l2_ctrl_g_ctrl(ctx->rotate)) {
-		/* In reverse scan the starting address points to the last byte. */
+	if (tile->rotate) {
+		/* Mirror the strip in the full frame and start at its last byte. */
 		ctrl |= WROT_ROT_180 | WROT_CHROMA_REVERSE;
-		offset = fmt->sizeimage - 1;
+		offset = fmt->sizeimage - 1 - offset;
 	}
 
 	writel(addr, base + VIDO_BASE_ADDR);
@@ -192,8 +267,74 @@ static void mdp_config_wrot(struct mdp_ctx *ctx, dma_addr_t addr)
 	writel(size, base + VIDO_TAR_SIZE);
 	writel(0, base + VIDO_CROP_OFST);
 	/* 32 lines at the maximum tile width fill the 16K pixel buffer. */
-	writel(fmt->width << 16 | 32 << 8, base + VIDO_MAIN_BUF_SIZE);
+	writel(width << 16 | 32 << 8, base + VIDO_MAIN_BUF_SIZE);
 	writel(BIT(0), base + VIDO_ROT_EN);
+}
+
+static void mdp_config_wdma(struct mdp_ctx *ctx, dma_addr_t addr,
+			    const struct mdp_tile *tile)
+{
+	void __iomem *base = ctx->mdp->wdma;
+	const struct v4l2_pix_format *fmt = &ctx->dst;
+	u32 size = fmt->height << 16 | tile->width;
+
+	writel(0x10101050, base + WDMA_BUF_CON2);
+	writel(MDP_FMT_UYVY << 4, base + WDMA_CFG);
+	writel(addr, base + WDMA_DST_ADDR);
+	writel(fmt->bytesperline, base + WDMA_DST_W_IN_BYTE);
+	writel(tile->left * 2, base + WDMA_DST_ADDR_OFFSET);
+	writel(size, base + WDMA_SRC_SIZE);
+	writel(size, base + WDMA_CLIP_SIZE);
+	writel(0, base + WDMA_CLIP_COORD);
+	writel(BIT(31) | BIT(0), base + WDMA_EN);
+}
+
+/* MT6763 six-tap FIR filter banks, indexed by the Q15 source step. */
+static u32 mdp_rsz_table(u32 step)
+{
+	static const u32 limits[] = { 36408, 40960, 46811, 54613, 59578, 65536 };
+	unsigned int i;
+
+	if (step <= BIT(15))
+		return 27;
+	for (i = 0; i < ARRAY_SIZE(limits); i++)
+		if (step <= limits[i])
+			break;
+	return 20 + i;
+}
+
+static void mdp_config_rsz(struct mdp_ctx *ctx)
+{
+	void __iomem *base = ctx->mdp->rsz0;
+	const struct v4l2_pix_format *src = &ctx->src;
+	const struct v4l2_pix_format *dst = &ctx->dst;
+	u32 x = (src->width - 1) << 15, y = (src->height - 1) << 15;
+	u32 step_x = x / (dst->width - 1), step_y = y / (dst->height - 1);
+	u32 ctrl = mdp_rsz_table(step_x) << 16 | mdp_rsz_table(step_y) << 21;
+
+	/* Centre the residual error from rounding down the two steps. */
+	x = (x - (dst->width - 1) * step_x) / 2;
+	y = (y - (dst->height - 1) * step_y) / 2;
+	if (src->width != dst->width)
+		ctrl |= BIT(0);
+	if (src->height != dst->height)
+		ctrl |= BIT(1);
+	if (src->width < dst->width)
+		ctrl |= BIT(4); /* Vertical first keeps the line buffer narrow. */
+
+	writel(ctrl, base + PRZ_CONTROL_1);
+	writel(BIT(12), base + PRZ_CONTROL_2); /* No padding for even width. */
+	writel(src->height << 16 | src->width, base + PRZ_INPUT_IMAGE);
+	writel(dst->height << 16 | dst->width, base + PRZ_OUTPUT_IMAGE);
+	writel(step_x, base + PRZ_HORIZONTAL_COEFF_STEP);
+	writel(step_y, base + PRZ_VERTICAL_COEFF_STEP);
+	writel(0, base + PRZ_LUMA_HORIZONTAL_INTEGER_OFFSET);
+	writel(x, base + PRZ_LUMA_HORIZONTAL_SUBPIXEL_OFFSET);
+	writel(0, base + PRZ_CHROMA_HORIZONTAL_INTEGER_OFFSET);
+	writel(x, base + PRZ_CHROMA_HORIZONTAL_SUBPIXEL_OFFSET);
+	writel(0, base + PRZ_LUMA_VERTICAL_INTEGER_OFFSET);
+	writel(y, base + PRZ_LUMA_VERTICAL_SUBPIXEL_OFFSET);
+	writel(1, base + PRZ_ENABLE);
 }
 
 static void mdp_cmdq_done(struct mbox_client *cl, void *msg)
@@ -219,16 +360,17 @@ static int mdp_init_cmdq(struct mdp_dev *mdp)
 {
 	struct cmdq_pkt *pkt = &mdp->pkt;
 	struct device *dev = mdp->dev;
-	u32 events[2];
+	int count = mdp->wdma ? 3 : 2;
 	int ret;
 
 	ret = of_property_read_u32_array(dev->of_node, "mediatek,gce-events",
-					 events, ARRAY_SIZE(events));
+					 mdp->events, count);
 	if (ret)
 		return ret;
 
-	if (events[0] >= CMDQ_MAX_EVENT || events[1] >= CMDQ_MAX_EVENT)
-		return -EINVAL;
+	for (int i = 0; i < count; i++)
+		if (mdp->events[i] >= CMDQ_MAX_EVENT)
+			return -EINVAL;
 
 	init_completion(&mdp->done);
 	mdp->cmdq = cmdq_mbox_create(dev, 0);
@@ -246,20 +388,27 @@ static int mdp_init_cmdq(struct mdp_dev *mdp)
 	}
 	cmdq_get_mbox_priv(mdp->cmdq->chan, &pkt->priv);
 
-	ret = devm_add_action_or_reset(dev, mdp_free_cmdq, mdp);
-	if (ret)
-		return ret;
+	return devm_add_action_or_reset(dev, mdp_free_cmdq, mdp);
+}
 
-	/* All frames use the same one-shot trigger and completion events. */
-	ret = cmdq_pkt_clear_event(pkt, events[0]);
+static int mdp_prepare_cmdq(struct mdp_dev *mdp, bool wdma)
+{
+	struct cmdq_pkt *pkt = &mdp->pkt;
+	u32 read_done = mdp->events[0];
+	u32 write_done = mdp->events[wdma ? 2 : 1];
+	int ret;
+
+	/* Only the serialized M2M worker updates the idle packet. */
+	pkt->cmd_buf_size = 0;
+	ret = cmdq_pkt_clear_event(pkt, read_done);
 	if (!ret)
-		ret = cmdq_pkt_clear_event(pkt, events[1]);
+		ret = cmdq_pkt_clear_event(pkt, write_done);
 	if (!ret)
 		ret = mtk_mutex_enable_by_cmdq(mdp->mutex, pkt);
 	if (!ret)
-		ret = cmdq_pkt_wfe(pkt, events[0], true);
+		ret = cmdq_pkt_wfe(pkt, read_done, true);
 	if (!ret)
-		ret = cmdq_pkt_wfe(pkt, events[1], true);
+		ret = cmdq_pkt_wfe(pkt, write_done, true);
 	if (!ret)
 		ret = cmdq_pkt_eoc(pkt);
 	if (!ret)
@@ -299,60 +448,127 @@ put_gce:
 	return ret;
 }
 
-static int mdp_run(struct mdp_ctx *ctx, dma_addr_t src, dma_addr_t dst)
+static int mdp_run_tile(struct mdp_ctx *ctx, dma_addr_t src, dma_addr_t dst,
+			const struct mdp_tile *tile)
 {
 	struct mdp_dev *mdp = ctx->mdp;
+	struct clk *clk = tile->wdma ? mdp->wdma_clk : tile->scale ? mdp->rsz_clk : NULL;
+	void __iomem *rsz = tile->wdma ? mdp->rsz1 : tile->scale ? mdp->rsz0 : NULL;
+	unsigned int output = tile->wdma ? MUTEX_MOD_IDX_MDP_WDMA : MUTEX_MOD_IDX_MDP_WROT0;
+	unsigned int scaler = tile->wdma ? MUTEX_MOD_IDX_MDP_RSZ1 : MUTEX_MOD_IDX_MDP_RSZ0;
 	int ret;
 
 	if (!mdp->cmdq)
 		return -EIO;
-
+	ret = mdp_prepare_cmdq(mdp, tile->wdma);
+	if (ret)
+		return ret;
 	ret = pm_runtime_resume_and_get(mdp->dev);
 	if (ret < 0)
 		return ret;
 	ret = clk_bulk_prepare_enable(ARRAY_SIZE(mdp->clks), mdp->clks);
 	if (ret)
 		goto put_pm;
-	ret = mtk_mutex_prepare(mdp->mutex);
+	ret = clk_prepare_enable(clk);
 	if (ret)
 		goto disable_clks;
+	ret = mtk_mutex_prepare(mdp->mutex);
+	if (ret)
+		goto disable_extra;
 
-	ret = mdp_reset(mdp);
+	if (rsz) {
+		/* RSZ1 stays in relay mode while RDMA uses the shared SRAM. */
+		writel(0, rsz + PRZ_ENABLE);
+		writel(BIT(16), rsz + PRZ_ENABLE);
+		writel(0, rsz + PRZ_ENABLE);
+	}
+	ret = mdp_reset(mdp, tile->wdma);
 	if (ret)
 		goto unprepare;
 	ret = mtk_mutex_write_mod(mdp->mutex, MUTEX_MOD_IDX_MDP_RDMA0, false);
 	if (ret)
 		goto unprepare;
-	ret = mtk_mutex_write_mod(mdp->mutex, MUTEX_MOD_IDX_MDP_WROT0, false);
+	ret = mtk_mutex_write_mod(mdp->mutex, output, false);
 	if (ret)
 		goto clear_rdma;
+	if (rsz) {
+		ret = mtk_mutex_write_mod(mdp->mutex, scaler, false);
+		if (ret)
+			goto clear_output;
+	}
 	ret = mtk_mutex_write_sof(mdp->mutex, MUTEX_SOF_IDX_SINGLE_MODE);
 	if (ret)
-		goto clear_wrot;
-	ret = mdp_connect(mdp);
+		goto clear_rsz;
+	ret = mdp_connect(mdp, tile);
 	if (ret)
-		goto clear_wrot;
+		goto disconnect;
 
-	mdp_config_rdma(ctx, src);
-	mdp_config_wrot(ctx, dst);
+	mdp_config_rdma(ctx, src, tile);
+	if (tile->scale)
+		mdp_config_rsz(ctx);
+	if (tile->wdma)
+		mdp_config_wdma(ctx, dst, tile);
+	else
+		mdp_config_wrot(ctx, dst, tile);
 	ret = mdp_trigger(mdp);
 	mtk_mutex_disable(mdp->mutex);
 	writel(0, mdp->rdma + MDP_RDMA_EN);
-	writel(0, mdp->wrot + VIDO_ROT_EN);
-	if (ret && mdp_reset(mdp))
+	if (rsz)
+		writel(0, rsz + PRZ_ENABLE);
+	if (tile->wdma)
+		writel(0, mdp->wdma + WDMA_EN);
+	else
+		writel(0, mdp->wrot + VIDO_ROT_EN);
+	if (ret && mdp_reset(mdp, tile->wdma))
 		dev_err_ratelimited(mdp->dev, "DMA recovery failed\n");
-	regmap_clear_bits(mdp->mmsys, MDP_RDMA0_MOUT_EN, RDMA0_TO_PATH0);
-clear_wrot:
-	mtk_mutex_write_mod(mdp->mutex, MUTEX_MOD_IDX_MDP_WROT0, true);
+disconnect:
+	mdp_disconnect(mdp, tile);
+clear_rsz:
+	if (rsz)
+		mtk_mutex_write_mod(mdp->mutex, scaler, true);
+clear_output:
+	mtk_mutex_write_mod(mdp->mutex, output, true);
 clear_rdma:
 	mtk_mutex_write_mod(mdp->mutex, MUTEX_MOD_IDX_MDP_RDMA0, true);
 unprepare:
 	mtk_mutex_unprepare(mdp->mutex);
+disable_extra:
+	clk_disable_unprepare(clk);
 disable_clks:
 	clk_bulk_disable_unprepare(ARRAY_SIZE(mdp->clks), mdp->clks);
 put_pm:
 	pm_runtime_put_sync(mdp->dev);
 	return ret;
+}
+
+static bool mdp_scaling(struct mdp_ctx *ctx)
+{
+	return ctx->src.width != ctx->dst.width || ctx->src.height != ctx->dst.height;
+}
+
+static int mdp_run(struct mdp_ctx *ctx, dma_addr_t src, dma_addr_t dst)
+{
+	struct mdp_tile tile = { .rotate = v4l2_ctrl_g_ctrl(ctx->rotate) };
+	int ret;
+
+	tile.scale = mdp_scaling(ctx);
+	/* WROT format 5 is YUYV, but MT6763 WDMA writes luma only for 5. */
+	tile.wdma = ctx->mdp->wdma && READ_ONCE(use_wdma) && !tile.rotate &&
+		    !tile.scale && ctx->dst.pixelformat == V4L2_PIX_FMT_UYVY;
+	while (tile.left < ctx->src.width) {
+		tile.width = ctx->src.width - tile.left;
+		/* Keep even a short final strip within the tested width limits. */
+		if (tile.width > MDP_TILE_WIDTH)
+			tile.width = min_t(u32, MDP_TILE_WIDTH,
+					   tile.width - MDP_MIN_WIDTH);
+
+		ret = mdp_run_tile(ctx, src, dst, &tile);
+		if (ret)
+			return ret;
+		tile.left += tile.width;
+	}
+
+	return 0;
 }
 
 static void mdp_work(struct work_struct *work)
@@ -396,7 +612,12 @@ static int mdp_queue_setup(struct vb2_queue *vq, unsigned int *num_buffers,
 			   struct device *alloc_devs[])
 {
 	struct mdp_ctx *ctx = vb2_get_drv_priv(vq);
-	u32 size = mdp_pix(ctx, vq->type)->sizeimage;
+	const struct v4l2_pix_format *fmt = mdp_pix(ctx, vq->type);
+	u32 size = fmt->sizeimage;
+
+	/* Reimporting a source as destination could overwrite unread strips. */
+	if ((fmt->width > MDP_TILE_WIDTH || mdp_scaling(ctx)) && vq->memory != VB2_MEMORY_MMAP)
+		return -EINVAL;
 
 	if (*num_planes)
 		return *num_planes == 1 && sizes[0] >= size ? 0 : -EINVAL;
@@ -529,9 +750,21 @@ static int mdp_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	u32 height = ctx->src.height;
 
 	if (V4L2_TYPE_IS_OUTPUT(f->type)) {
-		width = clamp(pix->width, MDP_MIN_WIDTH, MDP_MAX_WIDTH);
+		u32 max_width = tile_frames ? MDP_MAX_WIDTH : MDP_TILE_WIDTH;
+
+		width = clamp(pix->width, MDP_MIN_WIDTH, max_width);
 		width = ALIGN(width, 8);
 		height = clamp(pix->height, MDP_MIN_HEIGHT, MDP_MAX_HEIGHT);
+	} else if (scale_frames && ctx->mdp->rsz0 && width <= MDP_TILE_WIDTH &&
+		   pix->width && pix->height) {
+		/* Keep both sides in one strip until boundary phases are known. */
+		u32 min_w = max_t(u32, MDP_MIN_WIDTH, width / 2);
+		u32 max_w = min_t(u32, MDP_TILE_WIDTH, 2 * width);
+		u32 min_h = max_t(u32, MDP_MIN_HEIGHT, DIV_ROUND_UP(height, 2));
+		u32 max_h = min_t(u32, MDP_MAX_HEIGHT, 2 * height);
+
+		width = ALIGN(clamp(pix->width, min_w, max_w), 8);
+		height = clamp(pix->height, min_h, max_h);
 	}
 	mdp_fill_fmt(pix, width, height, pix->pixelformat);
 	return 0;
@@ -557,6 +790,11 @@ static int mdp_set_fmt(struct file *file, void *fh, struct v4l2_format *f)
 			return -EBUSY;
 		mdp_fill_fmt(&ctx->dst, f->fmt.pix.width, f->fmt.pix.height,
 			     ctx->dst.pixelformat);
+	} else if ((ctx->src.width != f->fmt.pix.width ||
+		    ctx->src.height != f->fmt.pix.height) &&
+		   vb2_is_busy(v4l2_m2m_get_src_vq(m2m)) &&
+		   v4l2_m2m_get_src_vq(m2m)->memory != VB2_MEMORY_MMAP) {
+		return -EBUSY;
 	}
 	*mdp_pix(ctx, f->type) = f->fmt.pix;
 	return 0;
@@ -734,6 +972,25 @@ static int mdp_probe(struct platform_device *pdev)
 	mdp->wrot = devm_platform_ioremap_resource_byname(pdev, "wrot0");
 	if (IS_ERR(mdp->wrot))
 		return PTR_ERR(mdp->wrot);
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "rsz0")) {
+		mdp->rsz0 = devm_platform_ioremap_resource_byname(pdev, "rsz0");
+		if (IS_ERR(mdp->rsz0))
+			return PTR_ERR(mdp->rsz0);
+		mdp->rsz_clk = devm_clk_get(dev, "rsz0");
+		if (IS_ERR(mdp->rsz_clk))
+			return dev_err_probe(dev, PTR_ERR(mdp->rsz_clk), "No RSZ0 clock\n");
+	}
+	if (platform_get_resource_byname(pdev, IORESOURCE_MEM, "wdma")) {
+		mdp->rsz1 = devm_platform_ioremap_resource_byname(pdev, "rsz1");
+		if (IS_ERR(mdp->rsz1))
+			return PTR_ERR(mdp->rsz1);
+		mdp->wdma = devm_platform_ioremap_resource_byname(pdev, "wdma");
+		if (IS_ERR(mdp->wdma))
+			return PTR_ERR(mdp->wdma);
+		mdp->wdma_clk = devm_clk_get(dev, "wdma");
+		if (IS_ERR(mdp->wdma_clk))
+			return dev_err_probe(dev, PTR_ERR(mdp->wdma_clk), "No WDMA clock\n");
+	}
 	mdp->mmsys = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,mmsys");
 	if (IS_ERR(mdp->mmsys))
 		return dev_err_probe(dev, PTR_ERR(mdp->mmsys), "No MMSYS\n");
