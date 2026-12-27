@@ -602,6 +602,23 @@
 			status = "disabled";
 		};
 
+		dip: image-processor@15022000 {
+			compatible = "mediatek,mt6763-dip";
+			reg = <0 0x15022000 0 0x3000>;
+			interrupts = <GIC_SPI 251 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&imgsys CLK_IMG_DIP>;
+			power-domains = <&spm MT6763_POWER_DOMAIN_ISP>;
+			iommus = <&iommu MT6763_M4U_PORT_CAM_IMGI>,
+				 <&iommu MT6763_M4U_PORT_CAM_IMG2O>,
+				 <&iommu MT6763_M4U_PORT_CAM_IMG3O>,
+				 <&iommu MT6763_M4U_PORT_CAM_VIPI>,
+				 <&iommu MT6763_M4U_PORT_CAM_LCEI>,
+				 <&iommu MT6763_M4U_PORT_CAM_RP>,
+				 <&iommu MT6763_M4U_PORT_CAM_WR>,
+				 <&iommu MT6763_M4U_PORT_CAM_RB>;
+			status = "disabled";
+		};
+
 		vencsys: clock-controller@17000000 {
 			compatible = "mediatek,mt6763-vencsys", "syscon";
 			reg = <0 0x17000000 0 0x1000>;
@@ -720,6 +737,27 @@
 			clock-names = "apb", "smi";
 			power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
 
+			status = "disabled";
+		};
+
+		cam_a: image-processor@1a004000 {
+			compatible = "mediatek,mt6763-isp";
+			reg = <0 0x1a004000 0 0x1000>;
+			interrupts = <GIC_SPI 236 IRQ_TYPE_LEVEL_LOW>;
+			clocks = <&camsys CLK_CAMSYS_CAM_CGPDN>,
+				 <&camsys CLK_CAMSYS_CAMTG_CGPDN>;
+			clock-names = "cam", "camtg";
+			power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
+			iommus = <&iommu MT6763_M4U_PORT_CAM_IMGO>,
+				 <&iommu MT6763_M4U_PORT_CAM_RRZO>,
+				 <&iommu MT6763_M4U_PORT_CAM_AAO>,
+				 <&iommu MT6763_M4U_PORT_CAM_AFO>,
+				 <&iommu MT6763_M4U_PORT_CAM_LSCI_0>,
+				 <&iommu MT6763_M4U_PORT_CAM_LSC3I>,
+				 <&iommu MT6763_M4U_PORT_CAM_LCSO>,
+				 <&iommu MT6763_M4U_PORT_CAM_UFEO>,
+				 <&iommu MT6763_M4U_PORT_CAM_BPCI>,
+				 <&iommu MT6763_M4U_PORT_CAM_PDO>;
 			status = "disabled";
 		};
 
