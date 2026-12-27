@@ -10,6 +10,7 @@
 #include <dt-bindings/iio/adc/mediatek,mt6356-auxadc.h>
 #include <dt-bindings/iio/adc/mediatek,mt6370_adc.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interface-devices.h>
 #include <dt-bindings/usb/pd.h>
 
 / {
@@ -18,6 +19,13 @@
 		     "mediatek,mt6763v", "mediatek,mt6763";
 
 	aliases {
+		/* Preserve the PMIC adapter number when enabling the camera bus. */
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c5;
+		i2c5 = &i2c4;
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		serial0 = &uart0;
@@ -68,6 +76,15 @@
 			memory-region = <&md1_fw>, <&md1_shared>, <&md1_ccb>;
 			memory-region-names = "firmware", "shared", "ccb";
 		};
+	};
+
+	front_avdd: regulator-front-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "front-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 79 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
 	};
 
 	rng {
@@ -283,6 +300,10 @@
 };
 
 &pio {
+	/* CMMCLK0 is shared by the main and auxiliary rear sensors. */
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam0_mclk_pins>;
+
 	consys_lna_pins: consys-lna-pins {
 		pins-lna {
 			pinmux = <MT6763_GPIO28__FUNC_GPIO28>,
@@ -433,25 +454,44 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
+	rear_lens: camera-lens@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		nvmem-cells = <&rear_focus_range>;
+		nvmem-cell-names = "focus-range";
+		vcc-supply = <&mt6356_vldo28>;
+	};
+
 	rear_camera: camera@36 {
-		compatible = "ovti,ov16885";
-		reg = <0x36>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&cam0_mclk_pins>;
+		compatible = "volla,ov16885", "ovti,ov16885";
+		reg = <0x36>, <0x51>;
+		reg-names = "sensor", "calibration";
+		orientation = <MEDIA_ORIENTATION_BACK>;
+		rotation = <270>;
+		flash-leds = <&rear_flash>;
+		lens-focus = <&rear_lens>;
 		clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
-		assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
-		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D52>;
 		reset-gpios = <&pio 101 GPIO_ACTIVE_LOW>;
 		enable-gpios = <&pio 20 GPIO_ACTIVE_HIGH>;
 		avdd-supply = <&mt6356_vcama>;
 		dovdd-supply = <&mt6356_vcamio>;
 		dvdd-supply = <&mt6356_vcamd>;
 
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			rear_focus_range: focus-range@11 {
+				reg = <0x11 4>;
+			};
+		};
+
 		port {
 			ov16885_out: endpoint {
 				remote-endpoint = <&seninf_in0>;
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <384000000>;
+				link-frequencies = /bits/ 64 <384000000 360000000 480000000>;
 			};
 		};
 	};
@@ -472,6 +512,47 @@
 	light-sensor@57 {
 		compatible = "sensortek,v2000";
 		reg = <0x57>;
+	};
+};
+
+&i2c4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	front_camera: camera@10 {
+		compatible = "samsung,s5k3p9";
+		reg = <0x10>;
+		orientation = <MEDIA_ORIENTATION_FRONT>;
+		rotation = <90>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_mclk_pins>;
+		clocks = <&topckgen CLK_TOP_MUX_CAMTG2>;
+		reset-gpios = <&pio 102 GPIO_ACTIVE_LOW>;
+		powerdown-gpios = <&pio 98 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&front_avdd>;
+		dovdd-supply = <&mt6356_vcamio>;
+		dvdd-supply = <&mt6356_vcamd>;
+
+		port {
+			s5k3p9_out: endpoint {
+				remote-endpoint = <&seninf_in1>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <600000000>;
+			};
+		};
+	};
+
+	light-sensor@40 {
+		compatible = "galaxycore,gc6153";
+		reg = <0x40>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&aux_camera_pins>;
+		clocks = <&topckgen CLK_TOP_MUX_CAMTG>;
+		powerdown-gpios = <&pio 54 GPIO_ACTIVE_HIGH>;
+		avdd-supply = <&mt6356_vcama>;
+		dovdd-supply = <&mt6356_vcamio>;
 	};
 };
 
@@ -550,7 +631,7 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			led@0 {
+			rear_flash: led@0 {
 				reg = <0>;
 				led-sources = <0>;
 				function = LED_FUNCTION_FLASH;
@@ -646,9 +727,22 @@
 		};
 	};
 
+	aux_camera_pins: aux-camera-pins {
+		pins-reset {
+			pinmux = <MT6763_GPIO78__FUNC_GPIO78>;
+			output-low;
+		};
+	};
+
 	cam0_mclk_pins: cam0-mclk-pins {
 		pins-mclk {
 			pinmux = <MT6763_GPIO99__FUNC_CMMCLK0>;
+		};
+	};
+
+	cam1_mclk_pins: cam1-mclk-pins {
+		pins-mclk {
+			pinmux = <MT6763_GPIO100__FUNC_CMMCLK1>;
 		};
 	};
 
@@ -683,6 +777,15 @@
 				 <MT6763_GPIO50__FUNC_SCL3>;
 			bias-pull-up;
 			input-enable;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins-bus {
+			pinmux = <MT6763_GPIO105__FUNC_SCL4>,
+				 <MT6763_GPIO106__FUNC_SDA4>;
+			input-enable;
+			bias-pull-up;
 		};
 	};
 };
@@ -1001,7 +1104,7 @@
 
 			mt6356_vcamd: ldo-vcamd {
 				regulator-name = "vcamd";
-				regulator-min-microvolt = <1200000>;
+				regulator-min-microvolt = <1000000>;
 				regulator-max-microvolt = <1200000>;
 				regulator-enable-ramp-delay = <264>;
 			};
@@ -1037,6 +1140,13 @@
 				regulator-max-microvolt = <3300000>;
 				regulator-always-on;
 				regulator-boot-on;
+			};
+
+			mt6356_vldo28: ldo-vldo28 {
+				regulator-name = "vldo28";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+				regulator-enable-ramp-delay = <264>;
 			};
 
 			mt6356_vibr: ldo-vibr {
@@ -1093,14 +1203,39 @@
 &seninf {
 	status = "okay";
 
-	port {
-		seninf_in0: endpoint {
-			remote-endpoint = <&ov16885_out>;
-			clock-lanes = <2>;
-			data-lanes = <1 3 0 4>;
-			link-frequencies = /bits/ 64 <384000000>;
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			seninf_in0: endpoint {
+				remote-endpoint = <&ov16885_out>;
+				clock-lanes = <2>;
+				data-lanes = <1 3 0 4>;
+				link-frequencies = /bits/ 64 <384000000 360000000 480000000>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			seninf_in1: endpoint {
+				remote-endpoint = <&s5k3p9_out>;
+				clock-lanes = <2>;
+				data-lanes = <1 3 0 4>;
+				link-frequencies = /bits/ 64 <600000000>;
+			};
 		};
 	};
+};
+
+&topckgen {
+	assigned-clocks = <&topckgen CLK_TOP_MUX_CAMTG>,
+			  <&topckgen CLK_TOP_MUX_CAMTG2>;
+	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D52>,
+				 <&topckgen CLK_TOP_UNIVPLL_D52>;
 };
 
 &systimer {
