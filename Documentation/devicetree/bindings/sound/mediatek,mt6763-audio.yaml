@@ -29,6 +29,7 @@ properties:
       layout provides 36 KiB for 16-bit audio.
 
   clocks:
+    minItems: 8
     items:
       - description: Audio infrastructure clock
       - description: Audio clock selector
@@ -38,8 +39,10 @@ properties:
       - description: DAC pre-distortion clock
       - description: ADC clock
       - description: 26 MHz MTKAIF bit clock
+      - description: I2S interface gate for the FM receiver
 
   clock-names:
+    minItems: 8
     items:
       - const: infra
       - const: aud
@@ -49,6 +52,7 @@ properties:
       - const: dac-predis
       - const: adc
       - const: mtkaif
+      - const: i2s
 
 required:
   - compatible
