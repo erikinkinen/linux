@@ -35,6 +35,7 @@ properties:
       - description: Connectivity processor configuration
       - description: Radio analog front end
       - description: Wi-Fi AHB interface
+      - description: Dedicated Wi-Fi channel of the AP DMA controller
 
   reg-names:
     minItems: 2
@@ -42,6 +43,7 @@ properties:
       - const: mcu
       - const: afe
       - const: wlan
+      - const: wlan-dma
 
   interrupts:
     minItems: 2
@@ -51,11 +53,16 @@ properties:
       - description: Wi-Fi host interrupt
 
   clocks:
-    maxItems: 1
-    description: Shared 26 MHz crystal oscillator
+    minItems: 1
+    items:
+      - description: Shared 26 MHz crystal oscillator
+      - description: Clock gate for the AP DMA controller
 
   clock-names:
-    const: xo
+    minItems: 1
+    items:
+      - const: xo
+      - const: wlan-dma
 
   resets:
     maxItems: 1
@@ -71,6 +78,14 @@ properties:
   mediatek,infracfg:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: Always-on infrastructure syscon for the DRAM window remap
+
+  fm-lna-gpios:
+    maxItems: 1
+    description: Enable for the FM antenna low-noise amplifier
+
+  gnss-lna-gpios:
+    maxItems: 1
+    description: Enable for the GNSS antenna low-noise amplifier
 
   vcn18-supply:
     description: 1.8 V connectivity supply
@@ -126,7 +141,29 @@ allOf:
   - if:
       properties:
         reg:
+          minItems: 4
+    then:
+      properties:
+        reg-names:
+          minItems: 4
+        clocks:
+          minItems: 2
+        clock-names:
+          minItems: 2
+    else:
+      properties:
+        reg-names:
+          maxItems: 3
+        clocks:
+          maxItems: 1
+        clock-names:
+          maxItems: 1
+
+  - if:
+      properties:
+        reg:
           minItems: 3
+          maxItems: 4
     then:
       properties:
         reg-names:
