@@ -30,6 +30,20 @@ properties:
     maximum: 3250000
     multipleOf: 50000
 
+  wired-enable-gpios:
+    description: |
+      Selects the wired power path while a USB cable is attached, both
+      when charging and when supplying VBUS to a peripheral. This switch
+      is independent of the boost regulator's enable control.
+    maxItems: 1
+
+  wireless-present-gpios:
+    description: |
+      DC status signal from a wireless receiver on the shared power
+      path. The signal can be asserted by wired power. A transition
+      during USB sourcing indicates a possible change of supply.
+    maxItems: 1
+
   interrupts:
     description: |
       Specify what irqs are needed to be handled by MT6370 Charger driver.
@@ -50,6 +64,10 @@ properties:
       - description: irq of "Minimum Input Voltage Regulation loop is active"
       - description: Charging safety timer event
       - description: Charger input overvoltage event
+      - description: Charger watchdog timer event
+      - description: Boost battery undervoltage event
+      - description: Boost output overvoltage event
+      - description: Boost overload event
 
   interrupt-names:
     minItems: 3
@@ -59,6 +77,10 @@ properties:
       - const: mivr
       - const: chg_tmr
       - const: chg_vbusov
+      - const: wdtmr
+      - const: bst_batuv
+      - const: bst_midov
+      - const: bst_olp
 
   io-channels:
     description: |
