@@ -515,8 +515,9 @@
 			power-supplies = <&mt6370_tcpc>;
 			/* Primary charger alone, within the screen-on limit. */
 			input-current-limit-microamp = <1000000>;
-			interrupts = <68>, <48>, <6>;
-			interrupt-names = "uvp_d_evt", "attach_i", "mivr";
+			interrupts = <68>, <48>, <6>, <27>, <15>;
+			interrupt-names = "uvp_d_evt", "attach_i", "mivr",
+					  "chg_tmr", "chg_vbusov";
 			io-channels = <&mt6370_adc MT6370_CHAN_VBUSDIV5>,
 				      <&mt6370_adc MT6370_CHAN_VBUSDIV2>,
 				      <&mt6370_adc MT6370_CHAN_VSYS>,
