@@ -847,6 +847,10 @@
 	status = "okay";
 };
 
+&cam_a {
+	status = "okay";
+};
+
 &camsys {
 	status = "okay";
 };
@@ -878,6 +882,10 @@
 			cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
 		};
 	};
+};
+
+&dip {
+	status = "okay";
 };
 
 &imgsys {
