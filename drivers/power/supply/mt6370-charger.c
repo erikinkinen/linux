@@ -54,7 +54,7 @@
 #define MT6370_MIVR_IBUS_TH_100_mA	100000
 #define MT6370_ADC_CHAN_IBUS		5
 #define MT6370_ADC_CHAN_MAX		9
-#define MT6370_USB_DEFAULT_UA		500000
+#define MT6370_USB_DEFAULT_UA		500000U
 #define MT6370_INPUT_POLL_MS		5000
 
 enum mt6370_chg_reg_field {
@@ -123,6 +123,7 @@ struct mt6370_priv {
 	u32 user_input_ua;
 	u32 typec_ua;
 	unsigned long input_ready;
+	bool pd;
 	bool charging;
 	bool timer_expired;
 	bool suspended;
@@ -284,19 +285,36 @@ static int mt6370_chg_otg_of_parse_cb(struct device_node *of,
 }
 
 /*
- * A default Rp may be reported as zero. Neither that result nor the
- * charger's independent BC1.2 classification authorises a higher limit.
- * Only use the two explicit 5 V Type-C current advertisements.
+ * TCPM reports the partner's PD capabilities in USB_TYPE, even when the
+ * contract is fixed. ONLINE distinguishes a fixed supply from active PPS
+ * and AVS. Only consume fixed 5 V offers on this input path.
  */
-static u32 mt6370_typec_current(struct power_supply *psy)
+static u32 mt6370_typec_current(struct mt6370_priv *priv)
 {
+	struct power_supply *psy = priv->psy;
 	union power_supply_propval val;
+
+	lockdep_assert_held(&priv->attach_lock);
+
+	/* Preserve the last PD classification if the supplier read fails. */
+	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
+		return 0;
+	switch (val.intval) {
+	case POWER_SUPPLY_USB_TYPE_PD:
+	case POWER_SUPPLY_USB_TYPE_PD_DRP:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS:
+	case POWER_SUPPLY_USB_TYPE_PD_SPR_AVS:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS:
+		priv->pd = true;
+		break;
+	default:
+		priv->pd = false;
+		if (val.intval != POWER_SUPPLY_USB_TYPE_C)
+			return 0;
+	}
 
 	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val) ||
 	    val.intval != 1)
-		return 0;
-	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_USB_TYPE, &val) ||
-	    val.intval != POWER_SUPPLY_USB_TYPE_C)
 		return 0;
 	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) ||
 	    val.intval != 5000000)
@@ -304,6 +322,10 @@ static u32 mt6370_typec_current(struct power_supply *psy)
 	if (power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
 		return 0;
 
+	if (priv->pd)
+		return val.intval >= 100000 && val.intval <= 5000000 ? val.intval : 0;
+
+	/* Default Rp may read zero. BC1.2 alone cannot raise the limit. */
 	return val.intval == 1500000 || val.intval == 3000000 ? val.intval : 0;
 }
 
@@ -378,13 +400,19 @@ static int mt6370_chg_apply_input(struct mt6370_priv *priv, u32 typec_ua, bool e
 
 	lockdep_assert_held(&priv->attach_lock);
 
+	/* A missing or invalid PD limit cannot authorize even USB default current. */
+	if (priv->pd && !typec_ua) {
+		enable = false;
+		limit = mt6370_chg_ranges[MT6370_RANGE_F_IAICR].min;
+	}
+
 	ret = mt6370_chg_field_set(priv, F_IAICR, limit);
 	if (!ret)
 		ret = mt6370_chg_field_set(priv, F_CHG_EN, enable);
 	if (ret) {
 		/* Avoid leaving a previous source's higher limit in effect. */
 		mt6370_chg_field_set(priv, F_CHG_EN, 0);
-		limit = min(priv->user_input_ua, MT6370_USB_DEFAULT_UA);
+		limit = min(limit, MT6370_USB_DEFAULT_UA);
 		mt6370_chg_field_set(priv, F_IAICR, limit);
 		dev_err_ratelimited(priv->dev, "Failed to set input limit: %d\n", ret);
 	}
@@ -423,6 +451,15 @@ static void mt6370_chg_update_attach(struct mt6370_priv *priv, bool online)
 	queue_work(priv->wq, &priv->bc12_work);
 }
 
+static int mt6370_chg_usb_type(struct mt6370_priv *priv)
+{
+	lockdep_assert_held(&priv->attach_lock);
+
+	if (!priv->typec_ua)
+		return priv->psy_usb_type;
+	return priv->pd ? POWER_SUPPLY_USB_TYPE_PD : POWER_SUPPLY_USB_TYPE_C;
+}
+
 static void mt6370_chg_input_work(struct work_struct *work)
 {
 	struct mt6370_priv *priv = container_of(to_delayed_work(work), struct mt6370_priv,
@@ -430,7 +467,7 @@ static void mt6370_chg_input_work(struct work_struct *work)
 	unsigned long delay = msecs_to_jiffies(MT6370_INPUT_POLL_MS);
 	unsigned int old_ua, typec_ua = 0;
 	bool changed, was_charging, enable = false;
-	int present, ret;
+	int present, old_type, ret;
 
 	mutex_lock(&priv->attach_lock);
 	if (priv->suspended) {
@@ -439,9 +476,11 @@ static void mt6370_chg_input_work(struct work_struct *work)
 	}
 
 	old_ua = priv->typec_ua;
+	old_type = mt6370_chg_usb_type(priv);
 	was_charging = priv->charging;
 	present = mt6370_chg_vbus_present(priv);
 	if (!present) {
+		priv->pd = false;
 		priv->timer_expired = false;
 		priv->input_blocked = false;
 	}
@@ -450,11 +489,12 @@ static void mt6370_chg_input_work(struct work_struct *work)
 
 	if (present > 0 && priv->attach && mt6370_chg_safe(priv)) {
 		enable = true;
-		/* TCPM can still be debouncing a different cable at VBUS rise. */
-		if (time_before(jiffies, priv->input_ready))
+		typec_ua = mt6370_typec_current(priv);
+		/* Apply a lower PD limit immediately, debounce any increase. */
+		if (time_before(jiffies, priv->input_ready)) {
+			typec_ua = min(typec_ua, MT6370_USB_DEFAULT_UA);
 			delay = msecs_to_jiffies(100);
-		else
-			typec_ua = mt6370_typec_current(priv->psy);
+		}
 	}
 
 	ret = mt6370_chg_apply_input(priv, typec_ua, enable);
@@ -462,7 +502,8 @@ static void mt6370_chg_input_work(struct work_struct *work)
 		delay = HZ;
 	if (present || ret)
 		queue_delayed_work(priv->wq, &priv->input_work, delay);
-	changed = old_ua != priv->typec_ua || was_charging != priv->charging;
+	changed = old_ua != priv->typec_ua || was_charging != priv->charging ||
+		  old_type != mt6370_chg_usb_type(priv);
 	mutex_unlock(&priv->attach_lock);
 
 	if (changed)
@@ -800,7 +841,7 @@ static int mt6370_chg_get_property(struct power_supply *psy,
 		return mt6370_chg_field_get(priv, F_IEOC, &val->intval);
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		mutex_lock(&priv->attach_lock);
-		val->intval = priv->typec_ua ? POWER_SUPPLY_USB_TYPE_C : priv->psy_usb_type;
+		val->intval = mt6370_chg_usb_type(priv);
 		mutex_unlock(&priv->attach_lock);
 		return 0;
 	default:
@@ -877,6 +918,7 @@ static const struct power_supply_desc mt6370_chg_psy_desc = {
 	.external_power_changed = mt6370_chg_external_power_changed,
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_C) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD) |
 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
@@ -1149,6 +1191,7 @@ static void mt6370_chg_wake(struct alarm *alarm, ktime_t now)
 static int mt6370_chg_prepare(struct device *dev)
 {
 	struct mt6370_priv *priv = dev_get_drvdata(dev);
+	u32 typec_ua = 0;
 	bool keep;
 	int ret;
 
@@ -1161,12 +1204,16 @@ static int mt6370_chg_prepare(struct device *dev)
 	 * inherit a raised input limit.
 	 */
 	guard(mutex)(&priv->attach_lock);
+	/* A lower PD limit may still be queued on input_work. */
+	if (priv->charging)
+		typec_ua = min(mt6370_typec_current(priv), MT6370_USB_DEFAULT_UA);
 	priv->suspended = true;
 	keep = pm_suspend_in_progress() && alarmtimer_has_rtcdev() &&
 	       priv->charging && priv->attach && !priv->input_blocked &&
+	       (!priv->pd || typec_ua) &&
 	       mt6370_chg_vbus_present(priv) > 0 && mt6370_chg_safe(priv) &&
 	       alarm_start_timer(&priv->input_alarm, ktime_set(10, 0), true);
-	ret = mt6370_chg_apply_input(priv, 0, keep);
+	ret = mt6370_chg_apply_input(priv, typec_ua, keep);
 	if (ret) {
 		alarm_cancel(&priv->input_alarm);
 		priv->suspended = false;
