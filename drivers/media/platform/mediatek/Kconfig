@@ -69,3 +69,16 @@ config VIDEO_MEDIATEK_CAM_MT6763
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-cam-mt6763.
+
+config VIDEO_MEDIATEK_DIP_MT6763
+	tristate "MediaTek MT6763 digital image processor bring-up"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on VIDEO_DEV && OF && PM
+	depends on MTK_IOMMU || COMPILE_TEST
+	help
+	  Check the MT6763 camera second-pass processor's clock, local
+	  arbiter and registers. Verify idle command queue lengths and
+	  DMA FIFO settings. No frame processing or video nodes yet.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called mtk-dip-mt6763.
