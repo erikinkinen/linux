@@ -889,6 +889,19 @@ config VIDEO_S5K3M5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
 
+config VIDEO_S5K3P9
+	tristate "Samsung S5K3P9 sensor support"
+	depends on PM && GPIOLIB && REGULATOR
+	select CRC32
+	select V4L2_CCI_I2C
+	select FW_LOADER
+	help
+	  Support the Samsung S5K3P9 four-lane CSI-2 Bayer sensor.
+	  Streaming requires the samsung/s5k3p9-3109.bin firmware.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3p9.
+
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"
 	help
