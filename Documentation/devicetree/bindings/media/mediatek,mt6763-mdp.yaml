@@ -11,50 +11,69 @@ maintainers:
 
 description:
   The media data path reads images from memory and writes packed or rotated
-  pixels back to memory. MMSYS routes RDMA0 to WROT0. The display mutex
-  starts the engines together and the command queue waits for both engines
-  to finish before returning the buffers.
+  pixels back to memory. MMSYS routes RDMA0 to WROT0 directly or through
+  the first resizer, or to WDMA through the second resizer. The display
+  mutex starts the engines together and the command queue waits for both
+  DMA engines to finish before returning the buffers.
 
 properties:
   compatible:
     const: mediatek,mt6763-mdp
 
   reg:
+    minItems: 2
     items:
       - description: Read DMA engine
       - description: Rotation and write DMA engine
+      - description: Image resizer
+      - description: Second resizer
+      - description: Dedicated write DMA engine
 
   reg-names:
+    minItems: 2
     items:
       - const: rdma0
       - const: wrot0
+      - const: rsz0
+      - const: rsz1
+      - const: wdma
 
   clocks:
+    minItems: 3
     items:
       - description: Read DMA engine
       - description: Write DMA engine
       - description: Shared RDMA and resizer line buffer
+      - description: Image resizer
+      - description: Dedicated write DMA engine
 
   clock-names:
+    minItems: 3
     items:
       - const: rdma0
       - const: wrot0
       - const: rsz1
+      - const: rsz0
+      - const: wdma
 
   iommus:
+    minItems: 2
     items:
       - description: Read port on LARB0
       - description: Write port on LARB0
+      - description: Dedicated write port on LARB0
 
   mboxes:
     maxItems: 1
 
   mediatek,gce-events:
+    minItems: 2
     $ref: /schemas/types.yaml#/definitions/uint32-array
     description: Global command engine events for frame completion.
     items:
       - description: RDMA0 frame done
       - description: WROT0 write frame done
+      - description: WDMA write frame done
 
   mediatek,mmsys:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -92,17 +111,24 @@ examples:
     mdp@14001000 {
         compatible = "mediatek,mt6763-mdp";
         reg = <0x14001000 0x1000>,
-              <0x14005000 0x1000>;
-        reg-names = "rdma0", "wrot0";
+              <0x14005000 0x1000>,
+              <0x14003000 0x1000>,
+              <0x14004000 0x1000>,
+              <0x14006000 0x1000>;
+        reg-names = "rdma0", "wrot0", "rsz0", "rsz1", "wdma";
         clocks = <&mmsys CLK_MMSYS_MDP_RDMA0>,
                  <&mmsys CLK_MMSYS_MDP_WROT0>,
-                 <&mmsys CLK_MMSYS_MDP_RSZ1>;
-        clock-names = "rdma0", "wrot0", "rsz1";
+                 <&mmsys CLK_MMSYS_MDP_RSZ1>,
+                 <&mmsys CLK_MMSYS_MDP_RSZ0>,
+                 <&mmsys CLK_MMSYS_MDP_WDMA>;
+        clock-names = "rdma0", "wrot0", "rsz1", "rsz0", "wdma";
         iommus = <&iommu MT6763_M4U_PORT_MDP_RDMA0>,
-                 <&iommu MT6763_M4U_PORT_MDP_WROT0>;
+                 <&iommu MT6763_M4U_PORT_MDP_WROT0>,
+                 <&iommu MT6763_M4U_PORT_MDP_WDMA0>;
         mboxes = <&gce 6 0>;
         mediatek,gce-events = <CMDQ_EVENT_MDP_RDMA0_EOF>,
-                              <CMDQ_EVENT_MDP_WROT0_EOF>;
+                              <CMDQ_EVENT_MDP_WROT0_EOF>,
+                              <CMDQ_EVENT_MDP_WDMA_EOF>;
         mediatek,mmsys = <&mmsys>;
         mediatek,mutex = <&mutex>;
         power-domains = <&spm MT6763_POWER_DOMAIN_DISP>;
