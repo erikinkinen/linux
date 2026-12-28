@@ -20,7 +20,10 @@ properties:
     const: mediatek,mt6763-isp
 
   reg:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: CAM_A first-pass image processor
+      - description: CAM_UNI shared resizer line buffer control
 
   interrupts:
     maxItems: 1
@@ -71,7 +74,7 @@ examples:
 
     image-processor@1a004000 {
         compatible = "mediatek,mt6763-isp";
-        reg = <0x1a004000 0x1000>;
+        reg = <0x1a004000 0x1000>, <0x1a003000 0x1000>;
         interrupts = <GIC_SPI 236 IRQ_TYPE_LEVEL_LOW>;
         clocks = <&camsys CLK_CAMSYS_CAM_CGPDN>,
                  <&camsys CLK_CAMSYS_CAMTG_CGPDN>;

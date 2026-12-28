@@ -11,7 +11,8 @@ maintainers:
 
 description:
   Two CSI-2 D-PHYs feed the sensor interface (SENINF). Its multiplexer
-  routes one input at a time to the CAMSV0 timing generator and DMA engine.
+  routes one input at a time to the CAMSV0 timing generator and DMA engine
+  or to the separate CAM_A first-pass image processor.
 
 properties:
   compatible:
@@ -63,6 +64,10 @@ properties:
   iommus:
     maxItems: 1
     description: CAMSV0 image output
+
+  mediatek,isp:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: CAM_A image processor connected to camera multiplexer output 0
 
   port:
     $ref: "#/$defs/input"
