@@ -366,6 +366,11 @@ static int vb2_vmalloc_map_dmabuf(void *mem_priv)
 	ret = dma_buf_vmap_unlocked(buf->dbuf, &map);
 	if (ret)
 		return -EFAULT;
+	/* The vb2 vaddr operation can only expose a normal CPU pointer. */
+	if (map.is_iomem) {
+		dma_buf_vunmap_unlocked(buf->dbuf, &map);
+		return -EOPNOTSUPP;
+	}
 	buf->vaddr = map.vaddr;
 
 	return 0;
