@@ -63,9 +63,11 @@ config VIDEO_MEDIATEK_CAM_MT6763
 	select VIDEO_V4L2_SUBDEV_API
 	select V4L2_FWNODE
 	select VIDEOBUF2_DMA_CONTIG
+	select VIDEOBUF2_VMALLOC
 	help
 	  Capture Bayer images over a four-lane CSI-2 interface on MT6763
-	  using SENINF and CAMSV0. No image processing firmware is required.
+	  using SENINF and CAMSV0. CAM_A can supply an additional ten-bit
+	  capture format when its first-pass driver is available.
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-cam-mt6763.

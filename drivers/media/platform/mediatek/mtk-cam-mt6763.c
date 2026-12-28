@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * MediaTek MT6763 four-lane CSI-2 capture via SENINF and CAMSV0.
+ * MediaTek MT6763 four-lane CSI-2 capture via SENINF, CAMSV0 and CAM_A.
  *
- * Only the unprocessed, single-exposure Bayer path is supported. CAMSV
- * converts ten-bit sensor samples to eight bits before writing memory.
+ * CAMSV converts ten-bit samples to eight bits. The optional CAM_A
+ * path preserves ten bits and shares the same sensor and media links.
  */
 
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -27,6 +29,9 @@
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
 #include <media/videobuf2-v4l2.h>
+#include <media/videobuf2-vmalloc.h>
+
+#include "mtk-isp-mt6763.h"
 
 #define MTK_CAM_NAME			"mtk-cam-mt6763"
 #define MTK_CAM_CODE			MEDIA_BUS_FMT_SGRBG10_1X10
@@ -118,13 +123,15 @@ struct mtk_cam_mode {
 	u32 settle;
 };
 
-/* Fixed RAW10 input, packed to one byte per sample. SENINF runs at 208 MHz. */
+/* Fixed RAW10 input. SENINF runs at 208 MHz. */
 static const struct mtk_cam_mode mtk_cam_modes[] = {
 	{ 2304, 1728, 384000000, 21 },
 	{ 4608, 3456, 360000000, 25 },
 	{ 1920, 1080, 480000000, 21 },
 	{ 2328, 1752, 600000000, 21 },
 };
+
+#define MTK_CAM_MAX_FORMATS (2 * ARRAY_SIZE(mtk_cam_modes))
 
 struct mtk_cam_buf {
 	struct vb2_v4l2_buffer vb;
@@ -133,6 +140,13 @@ struct mtk_cam_buf {
 
 static const char * const mtk_cam_clocks[] = {
 	"gals", "larb", "seninf", "cam", "camtg", "cam-seninf", "camsv0",
+};
+
+struct mtk_cam_stats {
+	struct video_device video;
+	struct vb2_queue queue;
+	struct list_head buffers;
+	bool streaming;
 };
 
 struct mtk_cam {
@@ -148,6 +162,7 @@ struct mtk_cam {
 	struct mtk_cam_mode modes[ARRAY_SIZE(mtk_cam_modes)];
 	unsigned int num_modes;
 	const struct mtk_cam_mode *mode;
+	struct v4l2_pix_format pix;
 
 	struct v4l2_subdev bridge;
 	struct media_pad pads[2];
@@ -156,6 +171,7 @@ struct mtk_cam {
 	struct device_link *sensor_link;
 	struct video_device video;
 	struct media_pad sink;
+	struct mtk_cam_stats stats;
 	struct vb2_queue queue;
 
 	spinlock_t qlock; /* Protects the capture list and streaming flag. */
@@ -175,14 +191,18 @@ struct mtk_cam {
 
 /*
  * Each CSI port has a fixed media path and its own format and queue. Both
- * paths feed the same MUX0, CAMSV0 timing generator, IRQ and DMA engine.
+ * paths feed MUX0 and share the CAMSV0 and CAM_A output engines.
  */
 struct mtk_cam_hw {
 	struct media_device media;
 	struct v4l2_device v4l2;
 	struct clk_bulk_data clks[ARRAY_SIZE(mtk_cam_clocks)];
 	struct mutex lock; /* All queues, sensor (un)binding and engine ownership. */
+	struct mutex isp_lock; /* Serialize worker and format queries without the queue lock. */
 	struct mtk_cam *active;
+	struct device *isp;
+	struct device_link *isp_link;
+	struct workqueue_struct *capture_wq;
 	struct mtk_cam *ports[2];
 	void __iomem *seninf;
 	void __iomem *camsv;
@@ -282,6 +302,186 @@ static void mtk_cam_seninf_disable(struct mtk_cam *cam)
 	mtk_cam_update(cam->phy + PHY_BANK_SIZE, PHY_RX_EN | PHY_BG_EN, 0);
 }
 
+/* The statistics queue is optional and never backpressures image capture. */
+static void mtk_cam_stats_done(struct mtk_cam *cam, const struct mt6763_isp_frame *frame,
+			       u32 sequence)
+{
+	struct mtk_cam_stats *stats = &cam->stats;
+	struct mtk_cam_buf *buf;
+	struct vb2_buffer *vb;
+	u8 *dst;
+
+	if (!stats->streaming || list_empty(&stats->buffers) || !frame->aao || !frame->afo)
+		return;
+
+	buf = list_first_entry(&stats->buffers, struct mtk_cam_buf, list);
+	list_del(&buf->list);
+	vb = &buf->vb.vb2_buf;
+	dst = vb2_plane_vaddr(vb, 0);
+	memcpy(dst, frame->aao, MT6763_AAO_BYTES);
+	memcpy(dst + MT6763_AAO_BYTES, frame->afo, MT6763_AFO_BYTES);
+	vb->timestamp = frame->timestamp;
+	buf->vb.sequence = sequence;
+	buf->vb.field = V4L2_FIELD_NONE;
+	vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+}
+
+/*
+ * CAM_A can be a module while SENINF is built in. Keep only a device
+ * reference between calls. Never block on driver removal from the worker
+ * that streamoff and system suspend wait for.
+ */
+static const struct mt6763_isp_ops *mtk_cam_lock_isp(struct mtk_cam_hw *hw)
+{
+	struct device *dev = hw->isp;
+	const struct mt6763_isp_ops *ops = NULL;
+
+	mutex_lock(&hw->isp_lock);
+	if (!dev || !device_trylock(dev)) {
+		mutex_unlock(&hw->isp_lock);
+		return NULL;
+	}
+
+	if (device_is_bound(dev) && !strcmp(dev->driver->name, "mtk-isp-mt6763"))
+		ops = dev_get_drvdata(dev);
+	if (!ops) {
+		device_unlock(dev);
+		mutex_unlock(&hw->isp_lock);
+	}
+
+	return ops;
+}
+
+static void mtk_cam_unlock_isp(struct mtk_cam_hw *hw)
+{
+	device_unlock(hw->isp);
+	mutex_unlock(&hw->isp_lock);
+}
+
+static void mtk_cam_frame_sync(void *priv, u32 sequence)
+{
+	struct mtk_cam *cam = priv;
+	struct v4l2_event event = {
+		.type = V4L2_EVENT_FRAME_SYNC,
+		.u.frame_sync.frame_sequence = sequence,
+	};
+
+	v4l2_subdev_notify_event(&cam->bridge, &event);
+}
+
+static bool mtk_cam_more(void *priv)
+{
+	struct mtk_cam *cam = priv;
+	bool more;
+
+	spin_lock(&cam->qlock);
+	more = cam->streaming && !list_is_singular(&cam->buffers) && !list_empty(&cam->buffers);
+	spin_unlock(&cam->qlock);
+	return more;
+}
+
+static int mtk_cam_store(struct mtk_cam *cam, struct vb2_buffer *vb,
+			 const struct mt6763_isp_frame *frame)
+{
+	struct dma_buf *dbuf = vb->planes[0].dbuf;
+	struct iosys_map map;
+	void *dst;
+	int ret;
+
+	if (vb2_plane_size(vb, 0) < cam->pix.sizeimage)
+		return -EINVAL;
+
+	/* CAM_A writes only to its private, guarded IOMMU mapping. */
+	if (dbuf) {
+		ret = dma_buf_vmap_unlocked(dbuf, &map);
+		if (ret)
+			return ret;
+		ret = -EOPNOTSUPP;
+		if (map.is_iomem)
+			goto unmap;
+		ret = dma_buf_begin_cpu_access(dbuf, DMA_TO_DEVICE);
+		if (ret)
+			goto unmap;
+		dst = map.vaddr;
+	} else {
+		dst = vb2_plane_vaddr(vb, 0);
+		if (!dst)
+			return -EFAULT;
+	}
+
+	frame->unpack(frame->pixels, dst, cam->pix.width, cam->pix.height);
+	if (!dbuf)
+		return 0;
+
+	ret = dma_buf_end_cpu_access(dbuf, DMA_TO_DEVICE);
+unmap:
+	dma_buf_vunmap_unlocked(dbuf, &map);
+	return ret;
+}
+
+/* Return statistics before their image, with the same sequence and timestamp. */
+static int mtk_cam_deliver(void *priv, const struct mt6763_isp_frame *frame)
+{
+	struct mtk_cam *cam = priv;
+	struct mtk_cam_buf *buf;
+	struct vb2_buffer *vb;
+	int ret;
+
+	spin_lock(&cam->qlock);
+	buf = list_first_entry(&cam->buffers, struct mtk_cam_buf, list);
+	spin_unlock(&cam->qlock);
+	vb = &buf->vb.vb2_buf;
+	ret = mtk_cam_store(cam, vb, frame);
+	if (ret)
+		return ret;
+
+	vb->timestamp = frame->timestamp;
+	buf->vb.sequence = cam->sequence++;
+	buf->vb.field = V4L2_FIELD_NONE;
+	spin_lock(&cam->qlock);
+	list_del(&buf->list);
+	mtk_cam_stats_done(cam, frame, buf->vb.sequence);
+	spin_unlock(&cam->qlock);
+	vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
+	return 0;
+}
+
+static int mtk_cam_isp_capture(struct mtk_cam *cam)
+{
+	const struct mt6763_isp_ops *ops = mtk_cam_lock_isp(cam->hw);
+	struct mt6763_isp_job job = {
+		.priv = cam,
+		.sequence = cam->sequence,
+		.output_width = cam->pix.width,
+		.output_height = cam->pix.height,
+		.sof = mtk_cam_frame_sync,
+		.more = mtk_cam_more,
+		.deliver = mtk_cam_deliver,
+	};
+	int ret;
+
+	if (!ops)
+		return -ENODEV;
+
+	/*
+	 * Hold the stream lock for the entire job, but let format queries
+	 * and unbind proceed while we wait for frames. The ISP's remove
+	 * callback stops rearming and waits for this job to drain.
+	 */
+	if (!mutex_trylock(ops->stream_lock)) {
+		mtk_cam_unlock_isp(cam->hw);
+		return -EBUSY;
+	}
+	mtk_cam_unlock_isp(cam->hw);
+	spin_lock(&cam->qlock);
+	job.statistics = cam->stats.streaming;
+	spin_unlock(&cam->qlock);
+	ret = ops->capture(cam->hw->isp, cam->mode->width, cam->mode->height,
+			   cam->pix.pixelformat, cam->pix.bytesperline, &job);
+	mutex_unlock(ops->stream_lock);
+	return ret;
+}
+
 static u32 mtk_cam_size(const struct mtk_cam_mode *mode)
 {
 	return mode->width * mode->height;
@@ -376,13 +576,8 @@ static irqreturn_t mtk_cam_irq(int irq, void *data)
 
 	/* One frame sync per armed buffer, including coalesced SOF/DONE. */
 	if ((status & CAMSV_IRQ_SOF) && !cam->sof_seen && !cam->irq_status) {
-		struct v4l2_event event = {
-			.type = V4L2_EVENT_FRAME_SYNC,
-			.u.frame_sync.frame_sequence = cam->sequence,
-		};
-
 		cam->sof_seen = true;
-		v4l2_subdev_notify_event(&cam->bridge, &event);
+		mtk_cam_frame_sync(cam, cam->sequence);
 	}
 	if (!(status & (CAMSV_IRQ_DONE | CAMSV_IRQ_ERRORS)))
 		return IRQ_HANDLED;
@@ -396,23 +591,11 @@ static irqreturn_t mtk_cam_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static void mtk_cam_capture(struct work_struct *work)
+static int mtk_cam_sv_capture(struct mtk_cam *cam, struct vb2_buffer *vb)
 {
-	struct mtk_cam *cam = container_of(work, struct mtk_cam, work);
-	struct mtk_cam_buf *buf;
-	struct vb2_buffer *vb;
 	unsigned long timeout;
 	int ret;
 
-	spin_lock(&cam->qlock);
-	if (!cam->streaming || cam->faulted || list_empty(&cam->buffers)) {
-		spin_unlock(&cam->qlock);
-		return;
-	}
-	buf = list_first_entry(&cam->buffers, struct mtk_cam_buf, list);
-	spin_unlock(&cam->qlock);
-
-	vb = &buf->vb.vb2_buf;
 	cam->irq_status = 0;
 	ret = mtk_cam_sv_arm(cam, vb2_dma_contig_plane_dma_addr(vb, 0));
 	if (!ret) {
@@ -433,12 +616,47 @@ static void mtk_cam_capture(struct work_struct *work)
 	 */
 	if (mtk_cam_sv_reset(cam))
 		ret = -ETIMEDOUT;
+	if (ret)
+		dev_err(cam->dev, "CAMSV capture failed (%d), status %#x, TG %#x\n",
+			ret, cam->irq_status, readl(cam->camsv + CAMSV_TG_STATUS));
+
+	return ret;
+}
+
+static void mtk_cam_capture(struct work_struct *work)
+{
+	struct mtk_cam *cam = container_of(work, struct mtk_cam, work);
+	struct mtk_cam_buf *buf;
+	struct vb2_buffer *vb;
+	int ret;
+
+	spin_lock(&cam->qlock);
+	if (!cam->streaming || cam->faulted || list_empty(&cam->buffers)) {
+		spin_unlock(&cam->qlock);
+		return;
+	}
+	buf = list_first_entry(&cam->buffers, struct mtk_cam_buf, list);
+	spin_unlock(&cam->qlock);
+
+	vb = &buf->vb.vb2_buf;
+	if (cam->pix.pixelformat == V4L2_PIX_FMT_SGRBG10) {
+		ret = mtk_cam_isp_capture(cam);
+		if (!ret) {
+			spin_lock(&cam->qlock);
+			if (cam->streaming && !list_empty(&cam->buffers))
+				queue_work(cam->hw->capture_wq, &cam->work);
+			spin_unlock(&cam->qlock);
+			return;
+		}
+	} else {
+		ret = mtk_cam_sv_capture(cam, vb);
+	}
 	if (ret) {
 		spin_lock(&cam->qlock);
 		cam->faulted = true;
+		if (cam->stats.streaming)
+			vb2_queue_error(&cam->stats.queue);
 		spin_unlock(&cam->qlock);
-		dev_err(cam->dev, "CAMSV capture failed (%d), status %#x, TG %#x\n",
-			ret, cam->irq_status, readl(cam->camsv + CAMSV_TG_STATUS));
 		vb2_queue_error(&cam->queue);
 		return;
 	}
@@ -449,7 +667,7 @@ static void mtk_cam_capture(struct work_struct *work)
 	spin_lock(&cam->qlock);
 	list_del(&buf->list);
 	if (cam->streaming && !list_empty(&cam->buffers))
-		schedule_work(&cam->work);
+		queue_work(cam->hw->capture_wq, &cam->work);
 	spin_unlock(&cam->qlock);
 	vb2_buffer_done(vb, VB2_BUF_STATE_DONE);
 }
@@ -459,7 +677,7 @@ static int mtk_cam_queue_setup(struct vb2_queue *queue, unsigned int *nbufs,
 			       struct device *alloc_devs[])
 {
 	struct mtk_cam *cam = vb2_get_drv_priv(queue);
-	u32 size = mtk_cam_size(cam->mode);
+	u32 size = cam->pix.sizeimage;
 
 	if (*nplanes)
 		return *nplanes == 1 && sizes[0] >= size ? 0 : -EINVAL;
@@ -472,7 +690,7 @@ static int mtk_cam_queue_setup(struct vb2_queue *queue, unsigned int *nbufs,
 static int mtk_cam_buf_prepare(struct vb2_buffer *vb)
 {
 	struct mtk_cam *cam = vb2_get_drv_priv(vb->vb2_queue);
-	u32 size = mtk_cam_size(cam->mode);
+	u32 size = cam->pix.sizeimage;
 
 	if (vb2_plane_size(vb, 0) < size)
 		return -EINVAL;
@@ -489,7 +707,7 @@ static void mtk_cam_buf_queue(struct vb2_buffer *vb)
 	spin_lock(&cam->qlock);
 	list_add_tail(&buf->list, &cam->buffers);
 	if (cam->streaming)
-		schedule_work(&cam->work);
+		queue_work(cam->hw->capture_wq, &cam->work);
 	spin_unlock(&cam->qlock);
 }
 
@@ -561,6 +779,12 @@ static int mtk_cam_power_on(struct mtk_cam *cam)
 
 	if (!ret)
 		ret = mtk_cam_sv_reset(cam);
+	if (!ret && cam->pix.pixelformat == V4L2_PIX_FMT_SGRBG10) {
+		/* CAMSV is idle. Switch MUX0 from output 2 to CAM_A (0). */
+		writel(0x76543210, cam->seninf + SENINF_TOP_CAM_MUX);
+		if (readl(cam->seninf + SENINF_TOP_CAM_MUX) != 0x76543210)
+			ret = -EIO;
+	}
 	if (!ret)
 		return 0;
 
@@ -635,7 +859,7 @@ static int mtk_cam_start_streaming(struct vb2_queue *q, unsigned int count)
 	spin_lock(&cam->qlock);
 	cam->streaming = true;
 	spin_unlock(&cam->qlock);
-	schedule_work(&cam->work);
+	queue_work(cam->hw->capture_wq, &cam->work);
 
 	return 0;
 
@@ -665,6 +889,8 @@ static void mtk_cam_stop_streaming(struct vb2_queue *q)
 			mtk_cam_quiesce(cam);
 		cam->paused = false;
 		WRITE_ONCE(cam->hw->active, NULL);
+		if (cam->stats.streaming)
+			vb2_queue_error(&cam->stats.queue);
 		video_device_pipeline_stop(&cam->video);
 	}
 	mtk_cam_return_buffers(cam, VB2_BUF_STATE_ERROR);
@@ -685,26 +911,103 @@ static int mtk_cam_querycap(struct file *file, void *priv, struct v4l2_capabilit
 	return 0;
 }
 
+/*
+ * Filter per sensor. The full-resolution mode can exceed the CAM_A
+ * single-pipe limit even when the same sensor supports smaller modes.
+ */
+static unsigned int mtk_cam_formats(struct mtk_cam *cam, u32 fourcc,
+				    struct v4l2_pix_format *formats)
+{
+	const struct mt6763_isp_ops *ops = NULL;
+	unsigned int i, n = 0;
+
+	if (fourcc == V4L2_PIX_FMT_SGRBG10) {
+		ops = mtk_cam_lock_isp(cam->hw);
+		if (!ops)
+			return 0;
+	} else if (fourcc != V4L2_PIX_FMT_SGRBG8) {
+		return 0;
+	}
+
+	for (i = 0; i < cam->num_modes; i++) {
+		const struct mtk_cam_mode *mode = &cam->modes[i];
+		u32 stride = mode->width;
+		u32 format;
+
+		if (ops && (ops->format(mode->width, mode->height, &format, &stride) ||
+			    format != fourcc || stride != mode->width * 2))
+			continue;
+
+		formats[n++] = (struct v4l2_pix_format) {
+			.width = mode->width,
+			.height = mode->height,
+			.pixelformat = fourcc,
+			.field = V4L2_FIELD_NONE,
+			.bytesperline = stride,
+			.sizeimage = stride * mode->height,
+			.colorspace = V4L2_COLORSPACE_RAW,
+			.quantization = V4L2_QUANTIZATION_FULL_RANGE,
+			.xfer_func = V4L2_XFER_FUNC_NONE,
+		};
+	}
+	if (ops && ops->resize) {
+		unsigned int native = n;
+
+		for (i = 0; i < native; i++) {
+			struct v4l2_pix_format scaled = formats[i];
+			u32 height = mt6763_isp_scaled_height(scaled.width, scaled.height);
+			unsigned int j;
+
+			if (!height)
+				continue;
+			for (j = native; j < n; j++)
+				if (formats[j].height == height)
+					break;
+			if (j < n)
+				continue;
+			scaled.width = 1280;
+			scaled.height = height;
+			scaled.bytesperline = scaled.width * 2;
+			scaled.sizeimage = scaled.bytesperline * height;
+			formats[n++] = scaled;
+		}
+	}
+	if (ops)
+		mtk_cam_unlock_isp(cam->hw);
+
+	return n;
+}
+
 static int mtk_cam_enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *fmt)
 {
-	if (fmt->index || (fmt->mbus_code && fmt->mbus_code != MTK_CAM_CODE))
+	struct v4l2_pix_format formats[MTK_CAM_MAX_FORMATS];
+	struct mtk_cam *cam = video_drvdata(file);
+
+	if (fmt->mbus_code && fmt->mbus_code != MTK_CAM_CODE)
 		return -EINVAL;
 
-	fmt->pixelformat = V4L2_PIX_FMT_SGRBG8;
+	if (!fmt->index)
+		fmt->pixelformat = V4L2_PIX_FMT_SGRBG8;
+	else if (fmt->index == 1 && mtk_cam_formats(cam, V4L2_PIX_FMT_SGRBG10, formats))
+		fmt->pixelformat = V4L2_PIX_FMT_SGRBG10;
+	else
+		return -EINVAL;
+
 	return 0;
 }
 
 static int mtk_cam_enum_framesizes(struct file *file, void *priv,
 				   struct v4l2_frmsizeenum *size)
 {
+	struct v4l2_pix_format formats[MTK_CAM_MAX_FORMATS];
 	struct mtk_cam *cam = video_drvdata(file);
 
-	if (size->index >= cam->num_modes || size->pixel_format != V4L2_PIX_FMT_SGRBG8)
+	if (size->index >= mtk_cam_formats(cam, size->pixel_format, formats))
 		return -EINVAL;
 
 	size->type = V4L2_FRMSIZE_TYPE_DISCRETE;
-	size->discrete.width = cam->modes[size->index].width;
-	size->discrete.height = cam->modes[size->index].height;
+	size->discrete.width = formats[size->index].width;
+	size->discrete.height = formats[size->index].height;
 	return 0;
 }
 
@@ -713,34 +1016,29 @@ static const struct mtk_cam_mode *mtk_cam_find_mode(struct mtk_cam *cam, u32 wid
 	return v4l2_find_nearest_size(cam->modes, cam->num_modes, width, height, width, height);
 }
 
-static void mtk_cam_fill_fmt(struct v4l2_format *f, const struct mtk_cam_mode *mode)
-{
-	f->fmt.pix = (struct v4l2_pix_format) {
-		.width = mode->width,
-		.height = mode->height,
-		.pixelformat = V4L2_PIX_FMT_SGRBG8,
-		.field = V4L2_FIELD_NONE,
-		.bytesperline = mode->width,
-		.sizeimage = mtk_cam_size(mode),
-		.colorspace = V4L2_COLORSPACE_RAW,
-		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
-		.xfer_func = V4L2_XFER_FUNC_NONE,
-	};
-}
-
 static int mtk_cam_get_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct mtk_cam *cam = video_drvdata(file);
 
-	mtk_cam_fill_fmt(f, cam->mode);
+	f->fmt.pix = cam->pix;
 	return 0;
+}
+
+static void mtk_cam_choose_fmt(struct mtk_cam *cam, struct v4l2_pix_format *pix)
+{
+	struct v4l2_pix_format formats[MTK_CAM_MAX_FORMATS];
+	unsigned int n;
+
+	n = mtk_cam_formats(cam, pix->pixelformat, formats);
+	if (!n)
+		n = mtk_cam_formats(cam, V4L2_PIX_FMT_SGRBG8, formats);
+
+	*pix = *v4l2_find_nearest_size(formats, n, width, height, pix->width, pix->height);
 }
 
 static int mtk_cam_try_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
-	struct mtk_cam *cam = video_drvdata(file);
-
-	mtk_cam_fill_fmt(f, mtk_cam_find_mode(cam, f->fmt.pix.width, f->fmt.pix.height));
+	mtk_cam_choose_fmt(video_drvdata(file), &f->fmt.pix);
 	return 0;
 }
 
@@ -748,11 +1046,25 @@ static int mtk_cam_set_fmt(struct file *file, void *priv, struct v4l2_format *f)
 {
 	struct mtk_cam *cam = video_drvdata(file);
 
-	if (vb2_is_busy(&cam->queue))
+	if (vb2_is_busy(&cam->queue) || cam->stats.streaming)
 		return -EBUSY;
 
-	cam->mode = mtk_cam_find_mode(cam, f->fmt.pix.width, f->fmt.pix.height);
-	return mtk_cam_get_fmt(file, priv, f);
+	mtk_cam_choose_fmt(cam, &f->fmt.pix);
+	/*
+	 * CAMSV writes the vb2 allocation directly. CAM_A writes a private
+	 * packed image and the CPU expands it into this queue. Keep that
+	 * intermediate buffer cached for metering, autofocus and DIP input.
+	 * The queue lock and busy check above exclude live allocations.
+	 */
+	cam->queue.mem_ops = f->fmt.pix.pixelformat == V4L2_PIX_FMT_SGRBG10 ?
+			     &vb2_vmalloc_memops : &vb2_dma_contig_memops;
+	cam->pix = f->fmt.pix;
+	/* RRZO scales after SENINF. The bridge and sensor stay full size. */
+	if (cam->pix.width == 1280 && cam->pix.height == 960)
+		cam->mode = mtk_cam_find_mode(cam, 2304, 1728);
+	else
+		cam->mode = mtk_cam_find_mode(cam, cam->pix.width, cam->pix.height);
+	return 0;
 }
 
 static const struct v4l2_ioctl_ops mtk_cam_ioctls = {
@@ -782,6 +1094,167 @@ static const struct v4l2_file_operations mtk_cam_fops = {
 	.mmap = vb2_fop_mmap,
 	.unlocked_ioctl = video_ioctl2,
 };
+
+static int mtk_stats_queue_setup(struct vb2_queue *q, unsigned int *nbufs,
+				 unsigned int *planes, unsigned int sizes[],
+				 struct device *alloc_devs[])
+{
+	if (*planes)
+		return *planes == 1 && sizes[0] >= MT6763_STATS_BYTES ? 0 : -EINVAL;
+
+	*planes = 1;
+	sizes[0] = MT6763_STATS_BYTES;
+	return 0;
+}
+
+static int mtk_stats_prepare(struct vb2_buffer *vb)
+{
+	if (vb2_plane_size(vb, 0) < MT6763_STATS_BYTES || !vb2_plane_vaddr(vb, 0))
+		return -EINVAL;
+
+	vb2_set_plane_payload(vb, 0, MT6763_STATS_BYTES);
+	return 0;
+}
+
+static void mtk_stats_queue(struct vb2_buffer *vb)
+{
+	struct mtk_cam *cam = vb2_get_drv_priv(vb->vb2_queue);
+	struct mtk_cam_buf *buf = container_of(to_vb2_v4l2_buffer(vb), struct mtk_cam_buf, vb);
+
+	spin_lock(&cam->qlock);
+	list_add_tail(&buf->list, &cam->stats.buffers);
+	spin_unlock(&cam->qlock);
+}
+
+static void mtk_stats_return(struct mtk_cam *cam, enum vb2_buffer_state state)
+{
+	struct mtk_cam_buf *buf, *tmp;
+	LIST_HEAD(buffers);
+
+	spin_lock(&cam->qlock);
+	cam->stats.streaming = false;
+	list_splice_init(&cam->stats.buffers, &buffers);
+	spin_unlock(&cam->qlock);
+
+	list_for_each_entry_safe(buf, tmp, &buffers, list) {
+		list_del(&buf->list);
+		vb2_buffer_done(&buf->vb.vb2_buf, state);
+	}
+}
+
+static int mtk_stats_start(struct vb2_queue *q, unsigned int count)
+{
+	struct mtk_cam *cam = vb2_get_drv_priv(q);
+	const struct mt6763_isp_ops *ops;
+	int ret = -EPIPE;
+
+	/* Configure statistics before the first image, never midway through a job. */
+	if (cam->streaming || cam->paused) {
+		ret = -EBUSY;
+		goto fail;
+	}
+	if (!cam->sensor || cam->pix.pixelformat != V4L2_PIX_FMT_SGRBG10)
+		goto fail;
+
+	ops = mtk_cam_lock_isp(cam->hw);
+	if (ops) {
+		ret = ops->statistics ? 0 : -EOPNOTSUPP;
+		mtk_cam_unlock_isp(cam->hw);
+	}
+	if (ret)
+		goto fail;
+
+	spin_lock(&cam->qlock);
+	cam->stats.streaming = true;
+	spin_unlock(&cam->qlock);
+	return 0;
+
+fail:
+	mtk_stats_return(cam, VB2_BUF_STATE_QUEUED);
+	return ret;
+}
+
+static void mtk_stats_stop(struct vb2_queue *q)
+{
+	mtk_stats_return(vb2_get_drv_priv(q), VB2_BUF_STATE_ERROR);
+}
+
+static const struct vb2_ops mtk_stats_ops = {
+	.queue_setup = mtk_stats_queue_setup,
+	.buf_prepare = mtk_stats_prepare,
+	.buf_queue = mtk_stats_queue,
+	.start_streaming = mtk_stats_start,
+	.stop_streaming = mtk_stats_stop,
+};
+
+static int mtk_stats_enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *fmt)
+{
+	if (fmt->index)
+		return -EINVAL;
+	fmt->pixelformat = V4L2_META_FMT_MT6763_3A;
+	return 0;
+}
+
+static int mtk_stats_fmt(struct file *file, void *priv, struct v4l2_format *f)
+{
+	f->fmt.meta = (struct v4l2_meta_format) {
+		.dataformat = V4L2_META_FMT_MT6763_3A,
+		.buffersize = MT6763_STATS_BYTES,
+	};
+	return 0;
+}
+
+static const struct v4l2_ioctl_ops mtk_stats_ioctls = {
+	.vidioc_querycap = mtk_cam_querycap,
+	.vidioc_enum_fmt_meta_cap = mtk_stats_enum_fmt,
+	.vidioc_g_fmt_meta_cap = mtk_stats_fmt,
+	.vidioc_s_fmt_meta_cap = mtk_stats_fmt,
+	.vidioc_try_fmt_meta_cap = mtk_stats_fmt,
+	.vidioc_reqbufs = vb2_ioctl_reqbufs,
+	.vidioc_create_bufs = vb2_ioctl_create_bufs,
+	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
+	.vidioc_querybuf = vb2_ioctl_querybuf,
+	.vidioc_remove_bufs = vb2_ioctl_remove_bufs,
+	.vidioc_qbuf = vb2_ioctl_qbuf,
+	.vidioc_dqbuf = vb2_ioctl_dqbuf,
+	.vidioc_expbuf = vb2_ioctl_expbuf,
+	.vidioc_streamon = vb2_ioctl_streamon,
+	.vidioc_streamoff = vb2_ioctl_streamoff,
+};
+
+static int mtk_cam_register_stats(struct mtk_cam *cam)
+{
+	struct video_device *video = &cam->stats.video;
+	struct vb2_queue *q = &cam->stats.queue;
+	int ret;
+
+	INIT_LIST_HEAD(&cam->stats.buffers);
+	q->type = V4L2_BUF_TYPE_META_CAPTURE;
+	q->io_modes = VB2_MMAP;
+	q->drv_priv = cam;
+	q->ops = &mtk_stats_ops;
+	q->mem_ops = &vb2_vmalloc_memops;
+	q->buf_struct_size = sizeof(struct mtk_cam_buf);
+	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+	q->lock = &cam->hw->lock;
+	q->min_queued_buffers = 1;
+	q->dev = cam->dev;
+	ret = vb2_queue_init(q);
+	if (ret)
+		return ret;
+
+	snprintf(video->name, sizeof(video->name), "mt6763-isp-stats%u", cam->port);
+	video->v4l2_dev = &cam->hw->v4l2;
+	video->fops = &mtk_cam_fops;
+	video->ioctl_ops = &mtk_stats_ioctls;
+	video->release = video_device_release_empty;
+	video->lock = &cam->hw->lock;
+	video->queue = q;
+	video->device_caps = V4L2_CAP_META_CAPTURE | V4L2_CAP_STREAMING;
+	video_set_drvdata(video, cam);
+
+	return video_register_device(video, VFL_TYPE_VIDEO, -1);
+}
 
 static void mtk_cam_bridge_set_state(struct v4l2_subdev_state *state,
 				     const struct mtk_cam_mode *mode)
@@ -871,7 +1344,7 @@ static int mtk_cam_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
 	if (sub->type != V4L2_EVENT_FRAME_SYNC || sub->id)
 		return -EINVAL;
 
-	return v4l2_event_subscribe(fh, sub, 8, NULL);
+	return v4l2_event_subscribe(fh, sub, 32, NULL);
 }
 
 static const struct v4l2_subdev_core_ops mtk_cam_bridge_core_ops = {
@@ -997,6 +1470,8 @@ static void mtk_cam_unbind(struct v4l2_async_notifier *nf, struct v4l2_subdev *s
 	struct mtk_cam *cam = container_of(nf, struct mtk_cam, notifier);
 
 	guard(mutex)(&cam->hw->lock);
+	if (cam->stats.streaming)
+		vb2_queue_error(&cam->stats.queue);
 	if (cam->streaming || cam->paused) {
 		vb2_queue_error(&cam->queue);
 		mtk_cam_stop_streaming(&cam->queue);
@@ -1048,6 +1523,9 @@ static int mtk_cam_parse_endpoint(struct mtk_cam *cam, struct fwnode_handle *end
 	if (!cam->num_modes)
 		goto free_endpoint;
 	cam->mode = &cam->modes[0];
+	cam->pix.width = cam->mode->width;
+	cam->pix.height = cam->mode->height;
+	mtk_cam_choose_fmt(cam, &cam->pix);
 
 	for (i = 0; i < bus->num_data_lanes; i++) {
 		u32 lane = bus->data_lanes[i];
@@ -1095,9 +1573,12 @@ static void mtk_cam_release(struct v4l2_device *v4l2)
 		v4l2_subdev_cleanup(&cam->bridge);
 		media_entity_cleanup(&cam->bridge.entity);
 		media_entity_cleanup(&cam->video.entity);
+		media_entity_cleanup(&cam->stats.video.entity);
 		kfree(cam);
 	}
 
+	put_device(hw->isp);
+	mutex_destroy(&hw->isp_lock);
 	media_device_cleanup(&hw->media);
 	mutex_destroy(&hw->lock);
 	kfree(hw);
@@ -1115,9 +1596,13 @@ static void mtk_cam_unregister(struct mtk_cam_hw *hw)
 
 		v4l2_async_nf_unregister(&cam->notifier);
 		v4l2_async_nf_cleanup(&cam->notifier);
+		if (video_is_registered(&cam->stats.video))
+			vb2_video_unregister_device(&cam->stats.video);
 		if (video_is_registered(&cam->video))
 			vb2_video_unregister_device(&cam->video);
 	}
+	if (hw->isp_link)
+		device_link_del(hw->isp_link);
 	v4l2_device_unregister(&hw->v4l2);
 	media_device_unregister(&hw->media);
 	free_irq(hw->irq, hw);
@@ -1183,7 +1668,25 @@ static int mtk_cam_add_port(struct platform_device *pdev, struct mtk_cam_hw *hw,
 	if (ret)
 		return ret;
 
-	return mtk_cam_register_video(cam);
+	ret = mtk_cam_register_video(cam);
+	if (ret || !hw->isp)
+		return ret;
+
+	return mtk_cam_register_stats(cam);
+}
+
+static struct device *mtk_cam_find_isp(struct device *dev)
+{
+	struct device_node *np __free(device_node) =
+		of_parse_phandle(dev->of_node, "mediatek,isp", 0);
+	struct platform_device *pdev;
+
+	if (!np || !of_device_is_available(np) ||
+	    !of_device_is_compatible(np, "mediatek,mt6763-isp"))
+		return NULL;
+
+	pdev = of_find_device_by_node(np);
+	return pdev ? &pdev->dev : NULL;
 }
 
 static int mtk_cam_probe(struct platform_device *pdev)
@@ -1249,6 +1752,23 @@ static int mtk_cam_probe(struct platform_device *pdev)
 		goto put_clks;
 	}
 
+	mutex_init(&hw->isp_lock);
+	hw->isp = mtk_cam_find_isp(dev);
+	if (hw->isp) {
+		/* Quiesce the camera before suspending its optional ISP. */
+		hw->isp_link = device_link_add(dev, hw->isp, DL_FLAG_STATELESS);
+		if (!hw->isp_link) {
+			ret = -EINVAL;
+			goto unregister;
+		}
+	}
+
+	/* A continuous capture may outlive a flush of the system workqueue. */
+	hw->capture_wq = devm_alloc_ordered_workqueue(dev, "mt6763-camera", 0);
+	if (!hw->capture_wq) {
+		ret = -ENOMEM;
+		goto unregister;
+	}
 	fwnode_graph_for_each_endpoint_scoped(dev_fwnode(dev), endpoint) {
 		ret = mtk_cam_add_port(pdev, hw, endpoint);
 		if (ret)
@@ -1329,7 +1849,7 @@ static int mtk_cam_resume(struct device *dev)
 	spin_lock(&cam->qlock);
 	cam->streaming = true;
 	spin_unlock(&cam->qlock);
-	schedule_work(&cam->work);
+	queue_work(cam->hw->capture_wq, &cam->work);
 	return 0;
 }
 
@@ -1352,5 +1872,6 @@ static struct platform_driver mtk_cam_driver = {
 };
 module_platform_driver(mtk_cam_driver);
 
-MODULE_DESCRIPTION("MediaTek MT6763 SENINF and CAMSV capture");
+MODULE_IMPORT_NS("DMA_BUF");
+MODULE_DESCRIPTION("MediaTek MT6763 SENINF, CAMSV and CAM_A capture");
 MODULE_LICENSE("GPL");
