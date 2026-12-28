@@ -30,6 +30,19 @@ properties:
   power-domains:
     maxItems: 1
 
+  mboxes:
+    maxItems: 1
+
+  mediatek,gce-events:
+    description: Frame completion event for DIP command queue thread 0
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    maxItems: 1
+
+  mediatek,gce-client-reg:
+    description: Command engine, subsystem number, register offset and length
+    $ref: /schemas/types.yaml#/definitions/phandle-array
+    maxItems: 1
+
   iommus:
     items:
       - description: Image input (IMGI)
@@ -40,6 +53,11 @@ properties:
       - description: Read port (RP)
       - description: Write port (WR)
       - description: Read port (RB)
+
+dependencies:
+  mboxes: ["mediatek,gce-events", "mediatek,gce-client-reg"]
+  mediatek,gce-events: [mboxes]
+  mediatek,gce-client-reg: [mboxes]
 
 required:
   - compatible
@@ -54,6 +72,7 @@ additionalProperties: false
 examples:
   - |
     #include <dt-bindings/clock/mediatek,mt6763-clk.h>
+    #include <dt-bindings/gce/mediatek,mt6763-gce.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
     #include <dt-bindings/memory/mediatek,mt6763-memory-port.h>
     #include <dt-bindings/power/mediatek,mt6763-power.h>
@@ -72,4 +91,7 @@ examples:
                  <&iommu MT6763_M4U_PORT_CAM_RP>,
                  <&iommu MT6763_M4U_PORT_CAM_WR>,
                  <&iommu MT6763_M4U_PORT_CAM_RB>;
+        mboxes = <&gce 7 0>;
+        mediatek,gce-events = <CMDQ_EVENT_DIP_CQ_THREAD0_FRAME_DONE>;
+        mediatek,gce-client-reg = <&gce SUBSYS_1502XXXX 0x2000 0x3000>;
     };
