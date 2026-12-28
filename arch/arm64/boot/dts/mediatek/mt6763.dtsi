@@ -616,6 +616,9 @@
 				 <&iommu MT6763_M4U_PORT_CAM_RP>,
 				 <&iommu MT6763_M4U_PORT_CAM_WR>,
 				 <&iommu MT6763_M4U_PORT_CAM_RB>;
+			mboxes = <&gce 7 0>;
+			mediatek,gce-events = <CMDQ_EVENT_DIP_CQ_THREAD0_FRAME_DONE>;
+			mediatek,gce-client-reg = <&gce SUBSYS_1502XXXX 0x2000 0x3000>;
 			status = "disabled";
 		};
 
@@ -742,7 +745,8 @@
 
 		cam_a: image-processor@1a004000 {
 			compatible = "mediatek,mt6763-isp";
-			reg = <0 0x1a004000 0 0x1000>;
+			reg = <0 0x1a004000 0 0x1000>,
+			      <0 0x1a003000 0 0x1000>;
 			interrupts = <GIC_SPI 236 IRQ_TYPE_LEVEL_LOW>;
 			clocks = <&camsys CLK_CAMSYS_CAM_CGPDN>,
 				 <&camsys CLK_CAMSYS_CAMTG_CGPDN>;
@@ -780,6 +784,7 @@
 				      "cam-seninf", "camsv0";
 			power-domains = <&spm MT6763_POWER_DOMAIN_CAM>;
 			iommus = <&iommu MT6763_M4U_PORT_CAM_SV0>;
+			mediatek,isp = <&cam_a>;
 			status = "disabled";
 		};
 
