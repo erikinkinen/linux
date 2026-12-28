@@ -84,14 +84,18 @@ config VIDEO_MEDIATEK_DIP_MT6763
 	  will be called mtk-dip-mt6763.
 
 config VIDEO_MEDIATEK_ISP_MT6763
-	tristate "MediaTek MT6763 main camera ISP bring-up"
+	tristate "MediaTek MT6763 main camera ISP"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
 	depends on VIDEO_DEV && OF && PM
 	depends on MTK_IOMMU || COMPILE_TEST
 	help
-	  Identify the first-pass CAM_A image processor, check its idle
-	  status and optionally verify the local reset during probe.
-	  The separate CAMSV sensor capture path handles streaming.
+	  Enable the CAM_A first-pass processor for RAW10 capture via
+	  the MT6763 SENINF driver. It shares the sensor and multiplexer
+	  with CAMSV0 and has its own timing generator, IRQ and image DMA.
+	  A separate queue supplies exposure, white balance and focus
+	  statistics. Systems with a CAM_UNI register bank also expose
+	  resized RAW10 previews. Use capture=0, statistics=0 or resize=0
+	  to disable the corresponding feature for diagnostics.
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-isp-mt6763.
