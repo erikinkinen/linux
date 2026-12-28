@@ -73,14 +73,20 @@ config VIDEO_MEDIATEK_CAM_MT6763
 	  will be called mtk-cam-mt6763.
 
 config VIDEO_MEDIATEK_DIP_MT6763
-	tristate "MediaTek MT6763 digital image processor bring-up"
+	tristate "MediaTek MT6763 digital image processor"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
-	depends on VIDEO_DEV && OF && PM
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV && OF && PM
+	depends on MTK_CMDQ
 	depends on MTK_IOMMU || COMPILE_TEST
+	select MEDIA_CONTROLLER
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
 	help
-	  Check the MT6763 camera second-pass processor's clock, local
-	  arbiter and registers. Verify idle command queue lengths and
-	  DMA FIFO settings. No frame processing or video nodes yet.
+	  Enable the MT6763 second-pass processor and its optional V4L2
+	  memory-to-memory interface. DIP reads Bayer or YUYV frames via
+	  IMGI and writes packed YUYV via IMG3O. The command engine
+	  sequences the tiles and signals frame completion. Set process=0
+	  to disable the memory-to-memory interface for diagnostics.
 
 	  To compile this driver as a module, choose M here. The module
 	  will be called mtk-dip-mt6763.
