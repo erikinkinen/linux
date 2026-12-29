@@ -66,6 +66,7 @@ MODULE_PARM_DESC(stage_timing, "Sample VDEC buffer and hardware timings in micro
 #define AVC_CUR_PIC_NUM		0x20a4
 #define AVC_REF_PIC_NUM		0x20a8
 #define AVC_RESET_LIST		0x2228
+#define AVC_PRED_WEIGHTS	0x2230
 #define AVC_CABAC_INIT		0x2234
 #define AVC_START		0x2238
 #define AVC_STATUS		0x225c
@@ -87,6 +88,7 @@ MODULE_PARM_DESC(stage_timing, "Sample VDEC buffer and hardware timings in micro
 #define MISC_MV_END		0x5058
 #define MISC_INT		0x50a4
 #define MISC_INT_DONE		BIT(16)
+#define MISC_WEIGHT_CTRL	0x50f0
 #define MISC_BREAK		0x5100
 #define MISC_BREAK_ACK		0x5104
 
@@ -140,10 +142,24 @@ struct avc_frame {
 	u32 params;
 	u32 frame_num;
 	u32 poc;
-	u32 ref_distance;
-	u32 ref_num;
-	u64 ref_ts;
+	u32 weight_start;
+	u32 weight_end;
+	bool idr;
 	bool predicted;
+	bool b_slice;
+	bool spatial;
+	bool save_mv;
+	u8 count[2];
+	u8 list[2][16];
+	unsigned int num_refs;
+	struct {
+		u64 ts;
+		u32 pic_num;
+		u32 poc;
+		u32 y_dma;
+		u32 mv_dma;
+		u32 index;
+	} ref[MT6763_MAX_REFS];
 };
 
 struct avc_bits {
@@ -198,17 +214,173 @@ static int get_se(struct avc_bits *b)
 	return code & 1 ? (code + 1) / 2 : -(code / 2);
 }
 
+/* Progressive short-term list initialization, H.264 section 8.2.4. */
+static bool before(const struct v4l2_h264_dpb_entry *a,
+		   const struct v4l2_h264_dpb_entry *b, int poc, bool b_slice, bool l1)
+{
+	int x = a->top_field_order_cnt, y = b->top_field_order_cnt;
+
+	if (!b_slice)
+		return (int)a->pic_num > (int)b->pic_num;
+	if ((x < poc) != (y < poc))
+		return (x < poc) != l1;
+	return x < poc ? x > y : x < y;
+}
+
+static int init_lists(struct avc_frame *f, const struct v4l2_ctrl_h264_decode_params *dec,
+		      unsigned int limit)
+{
+	u32 max_pic_num = BIT(f->frame_bits);
+	unsigned int i, j, l, refs = 0;
+
+	for (i = 0; i < ARRAY_SIZE(dec->dpb); i++) {
+		const struct v4l2_h264_dpb_entry *entry = &dec->dpb[i];
+		u32 age = (f->frame_num - entry->frame_num) & (max_pic_num - 1);
+
+		if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE))
+			continue;
+		if (f->idr || refs >= limit ||
+		    entry->flags != (V4L2_H264_DPB_ENTRY_FLAG_VALID |
+				     V4L2_H264_DPB_ENTRY_FLAG_ACTIVE) ||
+		    entry->fields != V4L2_H264_FRAME_REF ||
+		    entry->top_field_order_cnt != entry->bottom_field_order_cnt ||
+		    entry->frame_num >= max_pic_num || !age ||
+		    entry->pic_num != f->frame_num - age)
+			return -EINVAL;
+		for (j = 0; j < refs; j++) {
+			const struct v4l2_h264_dpb_entry *r = &dec->dpb[f->list[0][j]];
+
+			if (entry->frame_num == r->frame_num ||
+			    entry->reference_ts == r->reference_ts ||
+			    (f->b_slice && entry->top_field_order_cnt == r->top_field_order_cnt))
+				return -EINVAL;
+		}
+		for (l = 0; l <= f->b_slice; l++) {
+			u8 *list = f->list[l];
+
+			for (j = refs; j; j--) {
+				if (!before(entry, &dec->dpb[list[j - 1]],
+					    dec->top_field_order_cnt, f->b_slice, l))
+					break;
+				list[j] = list[j - 1];
+			}
+			list[j] = i;
+		}
+		refs++;
+	}
+	if (f->b_slice && refs > 1 && !memcmp(f->list[0], f->list[1], refs)) {
+		u8 tmp = f->list[1][0];
+
+		f->list[1][0] = f->list[1][1];
+		f->list[1][1] = tmp;
+	}
+	return refs;
+}
+
+static int edit_list(struct avc_bits *b, struct avc_frame *f,
+		     const struct v4l2_ctrl_h264_decode_params *dec, unsigned int l,
+		     unsigned int available)
+{
+	unsigned int i, j, idx, n = f->count[l];
+	u32 pred = f->frame_num, mask = BIT(f->frame_bits) - 1;
+	u8 *list = f->list[l];
+
+	if (get_bits(b, 1)) {
+		for (i = 0; ; i++) {
+			u32 idc = get_ue(b), delta;
+
+			if (idc == 3)
+				break;
+			if (i >= n || idc > 1)
+				return -EINVAL;
+			delta = get_ue(b) + 1;
+			if (delta > mask + 1)
+				return -EINVAL;
+			pred = (idc ? pred + delta : pred - delta) & mask;
+			for (idx = 0; idx < ARRAY_SIZE(dec->dpb); idx++)
+				if ((dec->dpb[idx].flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE) &&
+				    dec->dpb[idx].frame_num == pred)
+					break;
+			if (idx == ARRAY_SIZE(dec->dpb))
+				return -EINVAL;
+			/* The same picture may appear twice with different weights. */
+			for (j = i; j < available && list[j] != idx; j++)
+				;
+			if (j == ARRAY_SIZE(f->list[l]))
+				j--;
+			else if (j == available)
+				available++;
+			memmove(list + i + 1, list + i, j - i);
+			list[i] = idx;
+		}
+	}
+	if (available < n)
+		return -EINVAL;
+
+	/* Deduplicate both lists into bounded private DMA slots. */
+	for (i = 0; i < n; i++) {
+		const struct v4l2_h264_dpb_entry *r = &dec->dpb[list[i]];
+
+		for (j = 0; j < f->num_refs; j++)
+			if (f->ref[j].ts == r->reference_ts)
+				break;
+		if (j >= ARRAY_SIZE(f->ref))
+			return -EINVAL;
+		if (j == f->num_refs) {
+			f->ref[j].ts = r->reference_ts;
+			f->ref[j].pic_num = r->pic_num & GENMASK(18, 0);
+			f->ref[j].poc = r->top_field_order_cnt & GENMASK(17, 0);
+			f->num_refs++;
+		}
+		list[i] = j;
+	}
+	return 0;
+}
+
+static unsigned int header_bits(const struct avc_bits *b)
+{
+	/* Four-byte prefix and NAL header, excluding emulation prevention. */
+	return 40 + b->pos - b->skipped;
+}
+
+static int parse_weights(struct avc_bits *b, struct avc_frame *f)
+{
+	unsigned int i, l, c;
+
+	f->weight_start = header_bits(b);
+	if (get_ue(b) > 7 || get_ue(b) > 7)
+		return -EINVAL;
+	for (l = 0; l <= f->b_slice; l++) {
+		for (i = 0; i < f->count[l]; i++) {
+			for (c = 0; c < 2; c++) {
+				unsigned int j;
+
+				if (!get_bits(b, 1))
+					continue;
+				for (j = 0; j < 2 * (c + 1); j++) {
+					int v = get_se(b);
+
+					if (v < -128 || v > 127)
+						return -EINVAL;
+				}
+			}
+		}
+	}
+	f->weight_end = header_bits(b);
+	return 0;
+}
+
 static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps,
 		       const struct v4l2_ctrl_h264_decode_params *dec,
-		       const u8 *nal, unsigned int size)
+		       const u8 *nal, unsigned int size, unsigned int refs)
 {
 	struct avc_bits b = { .src = nal + 1, .size = size - 1 };
-	unsigned int type, deblock = 0, ref = dec->nal_ref_idc;
+	unsigned int type, deblock = 0, ref = dec->nal_ref_idc, cabac = 0;
 	int delta, alpha = 0, beta = 0;
 	unsigned int i;
 
 	/* Exactly one complete slice. Reject embedded NALs and invalid escapes. */
-	if (*nal != (ref << 5 | (f->predicted ? 1 : 5)))
+	if (*nal != (ref << 5 | (f->idr ? 5 : 1)))
 		return -EINVAL;
 	for (i = 3; i < size; i++) {
 		if (nal[i - 1] || nal[i - 2])
@@ -219,41 +391,52 @@ static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps
 	if (get_ue(&b))
 		return -EINVAL;
 	type = get_ue(&b);
-	if (type > 9 || type % 5 != (f->predicted ? 0 : 2) ||
+	if (type > 9 || type % 5 != (f->predicted ? f->b_slice : 2) ||
 	    get_ue(&b) != pps->pic_parameter_set_id ||
 	    get_bits(&b, f->frame_bits) != f->frame_num)
 		return -EINVAL;
+	if (f->idr && get_ue(&b) != dec->idr_pic_id)
+		return -EINVAL;
+	if (f->poc_bits && get_bits(&b, f->poc_bits) != dec->pic_order_cnt_lsb)
+		return -EINVAL;
 
+	if (f->b_slice)
+		f->spatial = get_bits(&b, 1);
 	if (f->predicted) {
-		/* A slice can override a two-entry PPS with one active L0 slot. */
-		if (get_bits(&b, 1)) {
-			if (get_ue(&b))
-				return -EINVAL;
-			f->lists = 0;
-		} else if (f->lists) {
-			return -EINVAL;
-		}
+		bool override = get_bits(&b, 1);
 
-		/* Resolve a single short-term list edit before programming VLD. */
-		if (get_bits(&b, 1)) {
-			u32 idc = get_ue(&b);
-			u32 delta_minus1 = get_ue(&b);
-			u32 max_pic_num = BIT(f->frame_bits);
+		for (i = 0; i <= f->b_slice; i++) {
+			u32 n = override ? get_ue(&b) : (f->lists >> (i * 5)) & 31;
 
-			if (idc > 1 || delta_minus1 >= max_pic_num - 1 || get_ue(&b) != 3)
+			if (n >= ARRAY_SIZE(f->list[i]))
 				return -EINVAL;
-			f->ref_distance = delta_minus1 + 1;
-			if (idc == 1)
-				f->ref_distance = max_pic_num - f->ref_distance;
+			f->count[i] = n + 1;
 		}
-		if (ref && get_bits(&b, 1))
-			return -EINVAL;
-	} else {
-		if (get_ue(&b) != dec->idr_pic_id)
-			return -EINVAL;
-		if (f->poc_bits && get_bits(&b, f->poc_bits) != dec->pic_order_cnt_lsb)
-			return -EINVAL;
+		for (i = 0; i <= f->b_slice; i++)
+			if (edit_list(&b, f, dec, i, refs))
+				return -EINVAL;
+		if (f->b_slice ? pps->weighted_bipred_idc == 1 :
+		    (pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED))
+			if (parse_weights(&b, f))
+				return -EINVAL;
+	}
+	if (f->idr) {
 		if (get_bits(&b, 2) & 1)
+			return -EINVAL;
+	} else if (ref && get_bits(&b, 1)) {
+		/* Userspace applies marking to its DPB after this picture. */
+		for (i = 0; ; i++) {
+			u32 op = get_ue(&b);
+
+			if (!op)
+				break;
+			if (i >= 16 || op != 1 || get_ue(&b) >= BIT(f->frame_bits))
+				return -EINVAL;
+		}
+	}
+	if (f->predicted && (f->pps & AVC_PPS_CABAC)) {
+		cabac = get_ue(&b);
+		if (cabac > 2)
 			return -EINVAL;
 	}
 
@@ -275,7 +458,7 @@ static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps
 
 	if (b.invalid || b.pos + 1 >= b.size * 8)
 		return -EINVAL;
-	f->header_bits = 40 + b.pos - b.skipped;
+	f->header_bits = header_bits(&b);
 	if (f->pps & AVC_PPS_CABAC) {
 		/* The hardware consumes the alignment bits during CABAC init. */
 		while (b.pos % 8)
@@ -285,55 +468,7 @@ static int parse_slice(struct avc_frame *f, const struct v4l2_ctrl_h264_pps *pps
 			return -EINVAL;
 	}
 	f->params = (delta & 0x7f) | (deblock << 7) | ((alpha & 0xf) << 9) |
-		    ((beta & 0xf) << 13) | (ref << 17) | (!f->predicted << 19);
-	return 0;
-}
-
-/*
- * The DPB lives in CAPTURE buffers. For a progressive P picture only the
- * first L0 entry reaches MC. Pick the most recent short-term picture by
- * default, or the one named by the slice. Compare ages before truncating
- * wrapped PicNum values for the hardware.
- */
-static int select_reference(struct avc_frame *f, const struct v4l2_ctrl_h264_decode_params *dec,
-			    unsigned int limit)
-{
-	const struct v4l2_h264_dpb_entry *first = NULL, *selected = NULL;
-	u32 max_pic_num = BIT(f->frame_bits);
-	u32 nearest = max_pic_num;
-	unsigned int i, refs = 0;
-
-	for (i = 0; i < ARRAY_SIZE(dec->dpb); i++) {
-		const struct v4l2_h264_dpb_entry *entry = &dec->dpb[i];
-		u32 age;
-
-		if (!(entry->flags & V4L2_H264_DPB_ENTRY_FLAG_ACTIVE))
-			continue;
-		refs++;
-		if (!f->predicted || refs > limit ||
-		    entry->flags != (V4L2_H264_DPB_ENTRY_FLAG_VALID |
-				     V4L2_H264_DPB_ENTRY_FLAG_ACTIVE) ||
-		    entry->fields != V4L2_H264_FRAME_REF)
-			return -EINVAL;
-		if (first && (first->frame_num == entry->frame_num ||
-			      first->reference_ts == entry->reference_ts))
-			return -EINVAL;
-		first = entry;
-		age = (f->frame_num - entry->frame_num) & (max_pic_num - 1);
-		if (entry->frame_num >= max_pic_num || !age ||
-		    entry->pic_num != f->frame_num - age)
-			return -EINVAL;
-		if (f->ref_distance ? age == f->ref_distance : age < nearest) {
-			nearest = age;
-			selected = entry;
-		}
-	}
-	if (!f->predicted)
-		return 0;
-	if (!selected)
-		return -EINVAL;
-	f->ref_num = selected->pic_num & GENMASK(18, 0);
-	f->ref_ts = selected->reference_ts;
+		    ((beta & 0xf) << 13) | (ref << 17) | (f->idr << 19) | (cabac << 20);
 	return 0;
 }
 
@@ -346,20 +481,26 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 			     V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE;
 	int ret;
 
-	/* Also accept self-contained High profile IDRs with CABAC and 8x8 transforms. */
-	if (sps->profile_idc == 100) {
-		if (dec->flags != V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC ||
-		    sps->pic_order_cnt_type || (pps->flags & modes) != modes)
+	f->idr = dec->flags == V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC;
+	f->b_slice = dec->flags == V4L2_H264_DECODE_PARAM_FLAG_BFRAME;
+	f->predicted = f->b_slice || dec->flags == V4L2_H264_DECODE_PARAM_FLAG_PFRAME;
+	if (dec->flags && !f->predicted && !f->idr)
+		return -EINVAL;
+	if (sps->profile_idc == 66) {
+		if (f->b_slice || pps->weighted_bipred_idc ||
+		    (pps->flags & (modes | V4L2_H264_PPS_FLAG_WEIGHTED_PRED)))
 			return -EINVAL;
-	} else if (sps->profile_idc != 66 || (pps->flags & modes)) {
+	} else if (sps->profile_idc == 77) {
+		if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE)
+			return -EINVAL;
+	} else if (sps->profile_idc != 100) {
 		return -EINVAL;
 	}
+	f->save_mv = sps->profile_idc != 66 && dec->nal_ref_idc;
 
 	if (sps->chroma_format_idc != 1 ||
 	    sps->bit_depth_luma_minus8 || sps->bit_depth_chroma_minus8 ||
-	    (sps->max_num_ref_frames != 1 &&
-	     (sps->max_num_ref_frames != 2 || sps->profile_idc != 66 ||
-	      sps->pic_order_cnt_type != 2)) ||
+	    sps->max_num_ref_frames > ARRAY_SIZE(dec->dpb) ||
 	    sps->log2_max_frame_num_minus4 > 12 ||
 	    sps->flags != (V4L2_H264_SPS_FLAG_FRAME_MBS_ONLY |
 			   V4L2_H264_SPS_FLAG_DIRECT_8X8_INFERENCE))
@@ -370,15 +511,16 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 	if (sps->pic_width_in_mbs_minus1 + 1 != f->width / 16 ||
 	    sps->pic_height_in_map_units_minus1 + 1 != f->height / 16)
 		return -EINVAL;
-	f->predicted = dec->flags == V4L2_H264_DECODE_PARAM_FLAG_PFRAME;
-	f->sps = 0x342001 | (sps->log2_max_frame_num_minus4 << 2);
+	f->sps = 0x340001 | (sps->log2_max_frame_num_minus4 << 2) |
+		 (sps->max_num_ref_frames << 13);
 	if (sps->pic_order_cnt_type == 2) {
 		f->sps |= 2 << 6;
-	} else if (!sps->pic_order_cnt_type && !f->predicted) {
-		if (sps->log2_max_pic_order_cnt_lsb_minus4 > 12 ||
-		    dec->top_field_order_cnt != dec->pic_order_cnt_lsb)
+	} else if (!sps->pic_order_cnt_type) {
+		if (sps->log2_max_pic_order_cnt_lsb_minus4 > 12)
 			return -EINVAL;
 		f->poc_bits = sps->log2_max_pic_order_cnt_lsb_minus4 + 4;
+		if ((dec->top_field_order_cnt & (BIT(f->poc_bits) - 1)) != dec->pic_order_cnt_lsb)
+			return -EINVAL;
 		f->sps |= sps->log2_max_pic_order_cnt_lsb_minus4 << 8;
 	} else {
 		return -EINVAL;
@@ -388,20 +530,24 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 
 	/* Intra pictures do not consume either default prediction list. */
 	if (pps->seq_parameter_set_id != sps->seq_parameter_set_id ||
-	    pps->num_slice_groups_minus1 || pps->weighted_bipred_idc ||
-	    pps->num_ref_idx_l0_default_active_minus1 > 1 ||
-	    pps->num_ref_idx_l1_default_active_minus1 > 1 ||
-	    pps->flags & ~(modes | V4L2_H264_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT |
+	    pps->num_slice_groups_minus1 || pps->weighted_bipred_idc > 2 ||
+	    pps->pic_init_qp_minus26 < -26 || pps->pic_init_qp_minus26 > 25 ||
+	    abs(pps->chroma_qp_index_offset) > 12 || abs(pps->second_chroma_qp_index_offset) > 12 ||
+	    pps->num_ref_idx_l0_default_active_minus1 > 15 ||
+	    pps->num_ref_idx_l1_default_active_minus1 > 15 ||
+	    pps->flags & ~(modes | V4L2_H264_PPS_FLAG_WEIGHTED_PRED |
+			   V4L2_H264_PPS_FLAG_DEBLOCKING_FILTER_CONTROL_PRESENT |
 			   V4L2_H264_PPS_FLAG_CONSTRAINED_INTRA_PRED))
 		return -EINVAL;
 	f->lists = pps->num_ref_idx_l0_default_active_minus1 |
 		   (pps->num_ref_idx_l1_default_active_minus1 << 5);
-	if (f->predicted && pps->num_ref_idx_l1_default_active_minus1)
-		return -EINVAL;
 
-	f->pps = ((pps->pic_init_qp_minus26 & 0x3f) << 5) |
+	f->pps = (pps->weighted_bipred_idc << 3) |
+		 ((pps->pic_init_qp_minus26 & 0x3f) << 5) |
 		 ((pps->chroma_qp_index_offset & 0x1f) << 11) |
 		 ((pps->second_chroma_qp_index_offset & 0x1f) << 19);
+	if (pps->flags & V4L2_H264_PPS_FLAG_WEIGHTED_PRED)
+		f->pps |= BIT(2);
 	if (pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE)
 		f->pps |= AVC_PPS_CABAC;
 	if (pps->flags & V4L2_H264_PPS_FLAG_TRANSFORM_8X8_MODE)
@@ -416,14 +562,13 @@ static int avc_params(struct mt6763_ctx *ctx, struct avc_frame *f, unsigned int 
 	if (dec->top_field_order_cnt != dec->bottom_field_order_cnt ||
 	    f->frame_num >= BIT(f->frame_bits) || dec->nal_ref_idc > 3)
 		return -EINVAL;
-	if (!f->predicted && (dec->flags != V4L2_H264_DECODE_PARAM_FLAG_IDR_PIC ||
-			      !dec->nal_ref_idc || f->frame_num))
+	if (f->idr && (!dec->nal_ref_idc || f->frame_num))
 		return -EINVAL;
 
-	ret = parse_slice(f, pps, dec, ctx->vdec->workbuf + FIFO_OFFSET + 4, bytes - 4);
-	if (ret)
+	ret = init_lists(f, dec, sps->max_num_ref_frames);
+	if (ret < 0)
 		return ret;
-	return select_reference(f, dec, sps->max_num_ref_frames);
+	return parse_slice(f, pps, dec, ctx->vdec->workbuf + FIFO_OFFSET + 4, bytes - 4, ret);
 }
 
 static int wait_sram(void __iomem *base)
@@ -497,13 +642,12 @@ static int vld_fetch(void __iomem *base, dma_addr_t dma)
 	return readl(base + AVC_PEEK) == 1 ? 0 : -EIO;
 }
 
-static int setup_reference(void __iomem *base, const struct avc_frame *f, u32 y, u32 mv)
+static int setup_reference(void __iomem *base, const struct avc_frame *f)
 {
-	unsigned int i;
+	unsigned int i, l;
 	u32 status;
 	int ret;
 
-	/* Every entry addresses the same private short-term reference. */
 	writel(0, base + 0x1564);
 	writel(1, base + AVC_RESET_LIST);
 	ret = readl_poll_timeout(base + AVC_RESET_LIST, status, !(status & BIT(0)), 2, 2000);
@@ -512,15 +656,50 @@ static int setup_reference(void __iomem *base, const struct avc_frame *f, u32 y,
 
 	writel(BIT(f->frame_bits), base + AVC_MAX_PIC_NUM);
 	writel(f->frame_num, base + AVC_CUR_PIC_NUM);
-	for (i = 0; i < 32; i++) {
-		writel(y, base + MC_REF_Y(i));
-		writel(mv >> 4, base + MV_REF(i));
-		writel(0, base + 0x3000 + 4 * i);
+	/* Unused indices must never point to a previous context's scratch. */
+	for (i = 0; i < 32; i++)
+		writel(f->ref[0].mv_dma >> 4, base + MV_REF(i));
+
+	/* The three banks are P list 0, B list 0 and B list 1. Each bank
+	 * has 32 picture addresses and 16 pairs of field attributes.
+	 */
+	for (l = 0; l <= f->b_slice; l++) {
+		u32 bank = (l + f->b_slice) * 0x80;
+
+		for (i = 0; i < 32; i++) {
+			unsigned int slot = i < f->count[l] ? f->list[l][i] : 0;
+
+			writel(f->ref[slot].y_dma, base + MC_REF_Y(i) + bank);
+			writel(0, base + 0x3000 + bank + i * 4);
+		}
+		for (i = 0; i < f->count[l]; i++) {
+			unsigned int slot = f->list[l][i];
+			u32 param = BIT(21) | (f->ref[slot].index << 23);
+			u32 mv = f->ref[slot].mv_dma >> 4;
+
+			writel(f->ref[slot].pic_num, base + AVC_REF_PIC_NUM + bank + i * 4);
+			if (f->b_slice)
+				param |= f->ref[slot].poc;
+			writel(param, base + 0x3000 + bank + i * 8);
+			writel(param | BIT(22), base + 0x3004 + bank + i * 8);
+			if (l) {
+				/* Reduced MV mode, bottom field starts 32 bytes later. */
+				writel(mv, base + MV_REF(2 * i));
+				writel(mv + 2, base + MV_REF(2 * i + 1));
+			}
+		}
 	}
-	writel(f->ref_num, base + AVC_REF_PIC_NUM);
-	writel(BIT(21), base + 0x3000);
-	writel(BIT(21) | BIT(22), base + 0x3004);
 	return 0;
+}
+
+static void shift_bits(void __iomem *base, unsigned int bits)
+{
+	while (bits) {
+		unsigned int n = min(bits, 32U);
+
+		readl(base + AVC_SHIFT(n));
+		bits -= n;
+	}
 }
 
 static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
@@ -530,19 +709,9 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	u32 mb_cols = f->width / 16, mb_rows = f->height / 16;
 	u32 dma = vdec->dma, luma = dma + g->out_offset, mv = dma + MV_OFFSET;
 	u32 chroma = luma + f->y_size, end = chroma + f->y_size / 2;
-	unsigned int bits = f->header_bits;
 	u32 val;
 	int ret;
 
-	/* Each read advances by 1 to 32 RBSP bits. */
-	while (bits) {
-		unsigned int n = min(bits, 32U);
-
-		readl(base + AVC_SHIFT(n));
-		bits -= n;
-	}
-
-	/* Progressive, 4:2:0, eight bits, one reference. */
 	writel(f->sps, base + AVC_SPS);
 	writel((mb_rows - 1) << 16 | (mb_cols - 1), base + TOP_PIC_MBS);
 	writel(0, base + 0x900);
@@ -550,14 +719,38 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	writel(f->lists, base + AVC_PPS_LISTS);
 	writel(readl(base + AVC_FIRST_MB) & ~GENMASK(16, 0), base + AVC_FIRST_MB);
 	val = readl(base + AVC_SLICE_TYPE) & GENMASK(12, 0);
-	writel(f->predicted ? val : val | (2 << 13), base + AVC_SLICE_TYPE);
 	if (f->predicted) {
-		ret = setup_reference(base, f, dma + g->ref_offset, dma + g->ref_mv_offset);
+		val |= (f->b_slice << 13) | (f->spatial << 19) | ((f->count[0] - 1) << 20);
+		if (f->b_slice)
+			val |= (f->count[1] - 1) << 25;
+	} else {
+		val |= 2 << 13;
+	}
+	writel(val, base + AVC_SLICE_TYPE);
+	if (f->predicted) {
+		ret = setup_reference(base, f);
 		if (ret)
 			return ret;
 	} else {
-		writel(0, base + AVC_CUR_PIC_NUM);
+		writel(f->frame_num, base + AVC_CUR_PIC_NUM);
 	}
+
+	/* VLD consumes explicit weight tables itself. Advance only through
+	 * the header on either side, leaving CABAC alignment to the engine.
+	 */
+	if (f->weight_end) {
+		u32 ctrl = readl(base + MISC_WEIGHT_CTRL);
+
+		shift_bits(base, f->weight_start);
+		writel(ctrl | BIT(0), base + MISC_WEIGHT_CTRL);
+		writel(1, base + AVC_PRED_WEIGHTS);
+		/* WEIGHTS reads as nonzero on completion, unlike RESET_LIST. */
+		ret = readl_poll_timeout(base + AVC_PRED_WEIGHTS, val, val, 2, 2000);
+		writel(ctrl & ~BIT(0), base + MISC_WEIGHT_CTRL);
+		if (ret)
+			return ret;
+	}
+	shift_bits(base, f->header_bits - f->weight_end);
 	writel(f->poc, base + MV_TOP_POC);
 	writel(f->poc, base + MV_BOTTOM_POC);
 	writel(f->poc, base + MV_POC);
@@ -599,7 +792,7 @@ static int program_frame(struct mt6763_vdec *vdec, const struct avc_frame *f)
 	writel(readl(base + 0x15e4) | BIT(12), base + 0x15e4);
 	writel(readl(base + 0x1920) | BIT(24), base + 0x1920);
 	writel((readl(base + 0x1768) & ~GENMASK(2, 0)) | 4, base + 0x1768);
-	writel(readl(base + 0x50f0) | BIT(0), base + 0x50f0);
+	writel(readl(base + MISC_WEIGHT_CTRL) | BIT(0), base + MISC_WEIGHT_CTRL);
 	writel(mb_rows * mb_cols, base + TOP_MB_COUNT);
 	writel(U32_MAX, base + 0x850);
 	writel(dma + VLD_WRAP_OFFSET, base + MC_VLD_WRAP);
@@ -780,19 +973,53 @@ suspend:
 }
 
 static int avc_reference(struct mt6763_ctx *ctx, struct vb2_buffer *dst,
-			 const struct avc_frame *f)
+			 struct avc_frame *f)
 {
+	struct mt6763_vdec *vdec = ctx->vdec;
+	const struct mt6763_geometry *g = vdec->geometry;
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
-	struct vb2_buffer *ref = vb2_find_buffer(q, f->ref_ts);
-	u8 *frame = ctx->vdec->workbuf + ctx->vdec->geometry->ref_offset;
-	unsigned int size = f->y_size;
+	unsigned int span = g->out_offset - g->ref_offset;
+	unsigned int i, size = f->y_size;
 
-	if (!ref || ref == dst || ref->state == VB2_BUF_STATE_ACTIVE ||
-	    ref->state == VB2_BUF_STATE_ERROR || ref->num_planes != 2 ||
-	    vb2_plane_size(ref, 0) < size || vb2_plane_size(ref, 1) < size / 2)
-		return -EINVAL;
-	memcpy(frame, vb2_plane_vaddr(ref, 0), size);
-	memcpy(frame + size, vb2_plane_vaddr(ref, 1), size / 2);
+	for (i = 0; i < f->num_refs; i++) {
+		struct vb2_buffer *ref = vb2_find_buffer(q, f->ref[i].ts);
+		u8 *frame = vdec->workbuf + g->ref_offset;
+		u8 *mv = vdec->workbuf + g->ref_mv_offset;
+		u32 dma = vdec->dma + g->ref_offset;
+		u32 mv_dma = vdec->dma + g->ref_mv_offset;
+
+		if (!ref || ref == dst || ref->state == VB2_BUF_STATE_ACTIVE ||
+		    ref->state == VB2_BUF_STATE_ERROR || ref->num_planes != 2 ||
+		    vb2_plane_size(ref, 0) < size || vb2_plane_size(ref, 1) < size / 2 ||
+		    ref->index >= 32)
+			return -EINVAL;
+		if (i) {
+			int ret = mt6763_vdec_extra(vdec, i - 1, &frame, &dma);
+
+			if (ret)
+				return ret;
+			memset(frame, 0, span + g->mv_size + 2 * SZ_4K);
+			memset(frame, GUARD, SZ_4K);
+			frame += SZ_4K;
+			dma += SZ_4K;
+			mv = frame + span;
+			mv_dma = dma + span;
+			memset(frame + size * 3 / 2, GUARD, SZ_4K);
+			memset(mv + g->mv_size, GUARD, SZ_4K);
+		}
+		if (f->b_slice) {
+			void *saved = mt6763_vdec_mv(ref, false);
+
+			if (!saved)
+				return -EINVAL;
+			memcpy(mv, saved, g->mv_size);
+		}
+		memcpy(frame, vb2_plane_vaddr(ref, 0), size);
+		memcpy(frame + size, vb2_plane_vaddr(ref, 1), size / 2);
+		f->ref[i].y_dma = dma;
+		f->ref[i].mv_dma = mv_dma;
+		f->ref[i].index = ref->index;
+	}
 	return 0;
 }
 
@@ -832,6 +1059,7 @@ int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_b
 	const struct mt6763_geometry *g = vdec->geometry;
 	struct avc_frame frame = {};
 	u8 *buf = vdec->workbuf;
+	void *mv = NULL;
 	bool sample = READ_ONCE(stage_timing) &&
 		      (ctx->sequence[1] == 1 || !(ctx->sequence[1] % 16));
 	ktime_t start, prepared, synced, done, readable;
@@ -859,6 +1087,11 @@ int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_b
 			return ret;
 	}
 
+	if (frame.save_mv) {
+		mv = mt6763_vdec_mv(dst, true);
+		if (!mv)
+			return -ENOMEM;
+	}
 	bytes = frame.y_size;
 	for (i = 0; i < ARRAY_SIZE(guard); i++)
 		memset(buf + guard[i], GUARD, SZ_4K);
@@ -888,10 +1121,21 @@ int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_b
 	for (i = 0; i < ARRAY_SIZE(guard); i++)
 		if (memchr_inv(buf + guard[i], GUARD, SZ_4K))
 			goto overrun;
+	for (i = 1; i < frame.num_refs; i++) {
+		u8 *extra = vdec->extra[i - 1].cpu;
+		u8 *end = extra + SZ_4K + g->out_offset - g->ref_offset + g->mv_size;
+
+		if (memchr_inv(extra, GUARD, SZ_4K) ||
+		    memchr_inv(extra + SZ_4K + bytes * 3 / 2, GUARD, SZ_4K) ||
+		    memchr_inv(end, GUARD, SZ_4K))
+			goto overrun;
+	}
 	if (memchr_inv(buf + g->out_offset + bytes * 3 / 2, GUARD, SZ_4K))
 		goto overrun;
 	if (ret)
 		return ret;
+	if (mv)
+		memcpy(mv, buf + MV_OFFSET, g->mv_size);
 	memcpy(vb2_plane_vaddr(dst, 0), buf + g->out_offset, bytes);
 	memcpy(vb2_plane_vaddr(dst, 1), buf + g->out_offset + bytes, bytes / 2);
 	if (sample)

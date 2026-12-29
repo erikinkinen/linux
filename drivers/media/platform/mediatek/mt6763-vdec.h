@@ -13,6 +13,7 @@
 
 #define MT6763_VGA_WIDTH	640
 #define MT6763_VGA_HEIGHT	480
+#define MT6763_MAX_REFS		4
 #define MT6763_MAX_SLICE	SZ_256K
 #define MT6763_MM21_HEIGHT(h)	ALIGN((h), 32)
 
@@ -46,6 +47,11 @@ struct mt6763_vdec {
 	atomic_t irq_armed; /* One disable per enable, by worker or handler. */
 	wait_queue_head_t picture_wait;
 	bool picture_done;
+	/* The first reference already has space in the main mapping. */
+	struct {
+		u8 *cpu;
+		dma_addr_t dma;
+	} extra[MT6763_MAX_REFS - 1];
 	u8 *workbuf;
 	struct sg_table *work_sgt;
 	dma_addr_t dma;
@@ -64,6 +70,8 @@ struct mt6763_ctx {
 	u32 sequence[2];
 };
 
+void *mt6763_vdec_mv(struct vb2_buffer *vb, bool write);
+int mt6763_vdec_extra(struct mt6763_vdec *vdec, unsigned int slot, u8 **cpu, u32 *dma);
 irqreturn_t mt6763_h264_irq(int irq, void *data);
 int mt6763_h264_run(struct mt6763_ctx *ctx, struct vb2_buffer *src, struct vb2_buffer *dst);
 

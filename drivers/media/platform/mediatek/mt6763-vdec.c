@@ -154,6 +154,7 @@ static const struct v4l2_ioctl_ops vdec_ioctls = {
 	.vidioc_s_fmt_vid_out_mplane = vdec_set_fmt,
 	.vidioc_reqbufs = v4l2_m2m_ioctl_reqbufs,
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
+	.vidioc_expbuf = v4l2_m2m_ioctl_expbuf,
 	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
 	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
@@ -210,10 +211,45 @@ static int vdec_prepare(struct vb2_buffer *vb)
 	return 0;
 }
 
+/* Co-located motion vectors belong to the decoded picture. Unlike the
+ * CAPTURE planes, they are never mapped into userspace or used for DMA.
+ */
+struct mt6763_capture {
+	struct v4l2_m2m_buffer m2m;
+	void *mv;
+	bool mv_valid;
+};
+
+static struct mt6763_capture *to_capture(struct vb2_buffer *vb)
+{
+	return container_of(to_vb2_v4l2_buffer(vb), struct mt6763_capture, m2m.vb);
+}
+
+void *mt6763_vdec_mv(struct vb2_buffer *vb, bool write)
+{
+	struct mt6763_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
+	struct mt6763_capture *capture = to_capture(vb);
+
+	if (!write)
+		return capture->mv_valid ? capture->mv : NULL;
+	if (!capture->mv)
+		capture->mv = kvmalloc(ctx->vdec->geometry->mv_size, GFP_KERNEL_ACCOUNT);
+	capture->mv_valid = !!capture->mv;
+	return capture->mv;
+}
+
+static void vdec_cleanup(struct vb2_buffer *vb)
+{
+	if (!V4L2_TYPE_IS_OUTPUT(vb->type))
+		kvfree(to_capture(vb)->mv);
+}
+
 static void vdec_queue(struct vb2_buffer *vb)
 {
 	struct mt6763_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 
+	if (!V4L2_TYPE_IS_OUTPUT(vb->type))
+		to_capture(vb)->mv_valid = false;
 	v4l2_m2m_buf_queue(ctx->fh.m2m_ctx, to_vb2_v4l2_buffer(vb));
 }
 
@@ -254,6 +290,7 @@ static const struct vb2_ops vdec_vb2_ops = {
 	.buf_out_validate = vdec_validate_field,
 	.buf_prepare = vdec_prepare,
 	.buf_queue = vdec_queue,
+	.buf_cleanup = vdec_cleanup,
 	.buf_request_complete = vdec_request_complete,
 	.start_streaming = vdec_start,
 	.stop_streaming = vdec_stop,
@@ -273,7 +310,8 @@ static int vdec_init_queues(void *priv, struct vb2_queue *src, struct vb2_queue 
 		q->io_modes = VB2_MMAP;
 		q->drv_priv = ctx;
 		q->ops = &vdec_vb2_ops;
-		q->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
+		q->buf_struct_size = q == src ? sizeof(struct v4l2_m2m_buffer) :
+						sizeof(struct mt6763_capture);
 		q->mem_ops = &vb2_vmalloc_memops;
 		q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 		q->lock = &ctx->vdec->lock;
@@ -305,8 +343,11 @@ static int vdec_setup_request(struct mt6763_ctx *ctx, struct media_request *req)
 	hdl = v4l2_ctrl_request_hdl_find(req, &ctx->ctrls);
 	if (!hdl)
 		return -EINVAL;
-	complete = v4l2_ctrl_request_hdl_ctrl_find(hdl, ctx->sps->id) &&
-		   v4l2_ctrl_request_hdl_ctrl_find(hdl, ctx->pps->id) &&
+	/* The SPS can be set once per sequence. Request setup preserves
+	 * controls omitted by a client. Validate the current SPS against the
+	 * negotiated dimensions and this picture's PPS for every slice.
+	 */
+	complete = v4l2_ctrl_request_hdl_ctrl_find(hdl, ctx->pps->id) &&
 		   v4l2_ctrl_request_hdl_ctrl_find(hdl, ctx->decode->id);
 	v4l2_ctrl_request_hdl_put(hdl);
 	if (!complete)
@@ -498,6 +539,34 @@ static int vdec_alloc_cached(struct device *dev, struct mt6763_vdec *vdec)
 free_dma:
 	dma_free_noncontiguous(dev, size, sgt, DMA_BIDIRECTIONAL);
 	return ret;
+}
+
+/* One worker per engine. Allocate additional reference slots only on demand.
+ * Keep these mappings alive through a failed drain, like the main buffer.
+ */
+int mt6763_vdec_extra(struct mt6763_vdec *vdec, unsigned int slot, u8 **cpu, u32 *dma)
+{
+	const struct mt6763_geometry *g = vdec->geometry;
+	unsigned int size = g->out_offset - g->ref_offset + g->mv_size + 2 * SZ_4K;
+	dma_addr_t addr;
+	u8 *buf;
+
+	if (slot >= ARRAY_SIZE(vdec->extra))
+		return -EINVAL;
+	if (!vdec->extra[slot].cpu) {
+		buf = dmam_alloc_coherent(vdec->dev, size, &addr, GFP_KERNEL);
+		if (!buf)
+			return -ENOMEM;
+		if (!IS_ALIGNED(addr, SZ_4K) || addr > U32_MAX - (size - 1)) {
+			dmam_free_coherent(vdec->dev, size, buf, addr);
+			return -ERANGE;
+		}
+		vdec->extra[slot].cpu = buf;
+		vdec->extra[slot].dma = addr;
+	}
+	*cpu = vdec->extra[slot].cpu;
+	*dma = vdec->extra[slot].dma;
+	return 0;
 }
 
 static int vdec_init_irq(struct platform_device *pdev, struct mt6763_vdec *vdec)
