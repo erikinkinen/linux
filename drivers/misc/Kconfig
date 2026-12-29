@@ -50,6 +50,18 @@ config AD525X_DPOT_SPI
 	  To compile this driver as a module, choose M here: the
 	  module will be called ad525x_dpot-spi.
 
+config FOCALTECH_FT9362
+	tristate "FocalTech FT9362 SPI fingerprint sensor"
+	depends on SPI_MASTER && OF && GPIOLIB && PINCTRL
+	help
+	  Capture images and manage power, reset and interrupts for a
+	  FocalTech FT9362 fingerprint reader on SPI. The root-only
+	  device provides raw samples to userspace for matching.
+	  Enable this on boards where Linux owns the sensor bus.
+
+	  To compile this driver as a module, choose M here. The module
+	  will be called focaltech-ft9362.
+
 config DUMMY_IRQ
 	tristate "Dummy IRQ handler"
 	help

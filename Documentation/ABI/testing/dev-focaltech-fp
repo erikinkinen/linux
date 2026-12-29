@@ -1,0 +1,34 @@
+What:		/dev/focaltech_fp
+Date:		December 2026
+Contact:	linux-spi@vger.kernel.org
+Description:
+		Root-only, exclusive image acquisition for a single FT9362 on
+		a Linux-owned SPI bus. The interface in linux/focaltech_fp.h
+		is for a biometric service. Samples are sensitive and are
+		accessible in normal Linux memory. Neither the device nor
+		the driver stores a template or returns a match result.
+
+		Open the device read-only. Opening it does not power the
+		reader. A second open fails with EBUSY.
+
+		FT9362_IOC_START powers up the reader, resets it and checks
+		the SPI mode and chip identity. A different chip returns
+		ENODEV. Repeated START during acquisition has no effect.
+
+		FT9362_IOC_GET_INFO returns struct ft9362_info with chip ID,
+		width and height. The reserved field is zero.
+
+		A blocking read captures one frame. Leave the sensor clear
+		for the first read of a session, which also calibrates the
+		analog offset. Each frame has 80 consecutive rows of 64
+		native-endian unsigned 16-bit samples, in the range 0 to
+		4095, without padding. A read of zero bytes returns zero.
+		A smaller nonzero buffer than FT9362_FRAME_BYTES fails with
+		EINVAL. Nonblocking acquisition returns EAGAIN.
+
+		FT9362_IOC_STOP releases power and discards calibration.
+		Close, suspend, transfer failures and scan timeouts also
+		stop the session. After suspend, userspace must explicitly
+		restart acquisition. Reads and GET_INFO while stopped fail
+		with EPIPE. After removal the descriptor returns ENODEV.
+Users:		libfprint
