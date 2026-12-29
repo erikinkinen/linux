@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* MediaTek MT6763 intra-only H.264 encoder */
+/* MediaTek MT6763 H.264 encoder */
 
 #include <linux/clk.h>
 #include <linux/completion.h>
@@ -7,6 +7,7 @@
 #include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/iopoll.h>
+#include <linux/math64.h>
 #include <linux/module.h>
 #include <linux/mux/consumer.h>
 #include <linux/platform_device.h>
@@ -31,7 +32,9 @@
 #define VENC_MAX_HEIGHT		(extended_geometry ? 1080U : 480U)
 #define VENC_STEP		(extended_geometry ? 2U : 16U)
 #define VENC_DEFAULT_FPS	30U
-#define VENC_QP			22U
+#define VENC_MIN_QP		8
+#define VENC_MAX_QP		51
+#define VENC_MAX_GOP		300
 #define VENC_LEVEL		(extended_geometry ? 40U : 30U)
 
 #define AVC_MODE		0x00
@@ -39,6 +42,9 @@
 #define AVC_SEARCH		0x08
 #define AVC_PREDICTION		0x0c
 #define AVC_PICTURE		0x10
+#define AVC_PICTURE_BASE	0x108400
+#define AVC_PICTURE_IDR		0x3006
+#define AVC_PREV_P		BIT(8)
 #define AVC_IDR_PIC_ID		BIT(3)
 #define AVC_FRAME_NUM		0x14
 #define AVC_POC			0x18
@@ -90,6 +96,33 @@ static u32 venc_slot_size(u32 width, u32 height)
 	return max_t(u32, SZ_512K, ALIGN(luma * 3 / 2 + SZ_4K, SZ_64K));
 }
 
+/* Snapshot the controls for each OUTPUT buffer at QBUF, including buttons. */
+struct venc_params {
+	struct v4l2_fract interval;
+	u32 gop;
+	u32 bitrate;
+	u32 i_qp;
+	u32 p_qp;
+	bool rc;
+	bool force_idr;
+};
+
+struct venc_buffer {
+	struct v4l2_m2m_buffer m2m;
+	struct venc_params params;
+};
+
+struct venc_frame {
+	struct v4l2_fract interval;
+	u64 job;
+	u32 num;
+	u32 gop;
+	u32 qp;
+	bool idr_id;
+	s32 target;
+	s32 debt;
+};
+
 struct venc_dev {
 	struct device *dev;
 	struct clk *clk;
@@ -101,9 +134,10 @@ struct venc_dev {
 	u8 *workbuf;
 	dma_addr_t dma;
 	bool broken;
+	u64 job;
 
 	struct mutex lock; /* Serializes ioctls, queue release and suspend. */
-	struct mutex drain_lock; /* Serializes commands and timing changes with jobs. */
+	struct mutex drain_lock; /* Serializes commands with job completion. */
 	struct v4l2_device v4l2;
 	struct video_device vdev;
 	struct v4l2_m2m_dev *m2m;
@@ -118,6 +152,8 @@ struct venc_ctx {
 	struct v4l2_pix_format dst;
 	u32 sequence[2];
 	struct v4l2_fract interval;
+	struct venc_params pending;
+	struct venc_frame frame;
 };
 
 static const struct v4l2_event venc_eos = { .type = V4L2_EVENT_EOS };
@@ -147,7 +183,7 @@ static void venc_put_ue(struct venc_rbsp *rbsp, u32 value)
 }
 
 /*
- * VENC produces an Annex B IDR slice, but no parameter sets. Emit a
+ * VENC produces Annex B slices, but no parameter sets. Emit a
  * High profile SPS and PPS before every independently usable
  * picture. At most 148 bits follow level_idc including the crop offsets.
  */
@@ -236,30 +272,37 @@ static irqreturn_t venc_irq(int irq, void *data)
 static void venc_configure(struct venc_ctx *ctx)
 {
 	struct venc_dev *venc = ctx->venc;
+	struct venc_frame *frame = &ctx->frame;
 	void __iomem *base = venc->regs;
 	u32 cols = DIV_ROUND_UP(ctx->src.width, 16);
 	u32 rows = DIV_ROUND_UP(ctx->src.height, 16);
 	u32 luma = cols * rows * 256;
 	u32 slot = ctx->dst.sizeimage;
 	u32 dma = venc->dma;
+	u32 picture = AVC_PICTURE_BASE;
+	u32 period = frame->gop <= 30 ? frame->gop : 0;
 	unsigned int i;
 
-	/* One progressive, fixed-QP IDR per submission. */
-	writel((VENC_QP << 26) | (30 << 14) | 30, base + AVC_SEQUENCE);
-	writel(0x626e5fae, base + AVC_SEARCH);
+	/* Fixed QP per picture. The intra and inter QPs live in different words. */
+	writel((frame->qp << 26) | (period << 14) | frame->gop, base + AVC_SEQUENCE);
+	writel(0x626e03ae | (frame->qp << 10), base + AVC_SEARCH);
 	writel(0x924e0000, base + AVC_PREDICTION);
 	writel((rows * cols << 16) | (rows << 8) | cols, base + AVC_SIZE);
 	writel((cols << 21) | (cols << 11), base + AVC_PITCH);
 	writel(AVC_CABAC | AVC_HIGH_PROFILE | (VENC_LEVEL << 22) | AVC_TRANSFORM_8X8,
 	       base + AVC_PROFILE);
 	writel(0x1f4, base + 0x12c);
-	writel(0x10b406 | ((ctx->sequence[1] & 1) ? AVC_IDR_PIC_ID : 0), base + AVC_PICTURE);
-	writel(0, base + AVC_FRAME_NUM);
-	writel(0, base + AVC_POC);
+	if (!frame->num)
+		picture |= AVC_PICTURE_IDR | (frame->idr_id ? AVC_IDR_PIC_ID : 0);
+	else if (frame->num > 1)
+		picture |= AVC_PREV_P;
+	writel(picture, base + AVC_PICTURE);
+	writel(frame->num, base + AVC_FRAME_NUM);
+	writel(frame->num, base + AVC_POC);
 	writel(0, base + AVC_SLICE);
 	writel(0, base + AVC_RC_CTRL);
 	writel(30 << 16, base + AVC_RC_RATE);
-	writel((51 << 8) | 8, base + AVC_QP_LIMITS);
+	writel((VENC_MAX_QP << 8) | VENC_MIN_QP, base + AVC_QP_LIMITS);
 	writel(0x800, base + AVC_RC_CONFIG);
 	writel(0, base + 0x124);
 	writel(BIT(16), base + 0x128);
@@ -269,8 +312,14 @@ static void venc_configure(struct venc_ctx *ctx)
 	writel((dma + slot) >> 4, base + AVC_INPUT_Y);
 	writel((dma + slot + luma) >> 4, base + AVC_INPUT_C);
 	writel(0, base + AVC_INPUT_V);
-	for (i = 0; i < 6; i++)
-		writel((dma + (i + 2) * slot) >> 4, base + AVC_WORK(i));
+	/* Swap the Y/UV pairs together and the two motion-vector slots separately. */
+	for (i = 0; i < 6; i++) {
+		unsigned int index = i;
+
+		if (frame->num & 1)
+			index ^= i < 4 ? 2 : 1;
+		writel((dma + (index + 2) * slot) >> 4, base + AVC_WORK(i));
+	}
 
 	writel(AVC_EVENTS, base + AVC_IRQ_ENABLE);
 	writel(0x0200bfe0, base + AVC_MODE);
@@ -401,21 +450,80 @@ static void venc_copy_input(struct venc_ctx *ctx, const u8 *src)
 	}
 }
 
-static int venc_run(struct venc_ctx *ctx, struct vb2_buffer *src, struct vb2_buffer *dst)
+static void venc_select_frame(struct venc_ctx *ctx, const struct venc_params *p)
+{
+	struct venc_frame *f = &ctx->frame;
+	s32 target = 0;
+
+	/*
+	 * Only the last successfully completed job owns the reference slots.
+	 * An intervening job (even a failed one) starts a new closed GOP.
+	 * The serial worker is the sole writer of the device job number.
+	 */
+	if (!f->job || f->job != ctx->venc->job || p->force_idr ||
+	    f->num + 1 >= p->gop || f->gop != p->gop ||
+	    f->interval.numerator != p->interval.numerator ||
+	    f->interval.denominator != p->interval.denominator)
+		f->num = 0;
+	else
+		f->num++;
+
+	if (p->rc)
+		target = div_u64((u64)p->bitrate * p->interval.numerator,
+				 p->interval.denominator);
+	if (!target || !f->job || target != f->target) {
+		f->qp = f->num ? p->p_qp : p->i_qp;
+		f->debt = 0;
+	}
+	f->interval = p->interval;
+	f->gop = p->gop;
+	f->target = target;
+	ctx->venc->job++;
+}
+
+/*
+ * Frame-level VBR. Carry excess bits across pictures, including parameter
+ * sets, and bound the history to eight frames to recover after a scene cut.
+ * Adjust QP by at most four units per picture. With a 25 Mbit/s maximum
+ * at 1 fps, even the largest history and access unit fit in signed 32 bits.
+ */
+static void venc_update_rate(struct venc_frame *f, u32 bytes)
+{
+	s32 target = f->target;
+	s32 error, delta;
+
+	if (!target)
+		return;
+
+	error = (s32)(bytes * 8) - target;
+	f->debt = clamp(f->debt + error, -8 * target, 8 * target);
+	error += f->debt / 4;
+	if (abs(error) < target / 8)
+		return;
+	delta = abs(error) > target ? 4 : abs(error) > target / 2 ? 2 : 1;
+	if (error < 0)
+		delta = -delta;
+	f->qp = clamp((s32)f->qp + delta, VENC_MIN_QP, VENC_MAX_QP);
+}
+
+static int venc_run(struct venc_ctx *ctx, const struct venc_params *params,
+		    struct vb2_buffer *src, struct vb2_buffer *dst)
 {
 	struct venc_dev *venc = ctx->venc;
+	struct venc_frame *frame = &ctx->frame;
 	u8 *out = vb2_plane_vaddr(dst, 0);
 	u8 *buf = venc->workbuf;
 	u32 slot = ctx->dst.sizeimage;
-	unsigned int i, len;
+	unsigned int i, len = 0;
 	u32 count;
 	int ret;
 
 	if (venc->broken)
 		return -EIO;
 
-	/* Isolate successive contexts and guard the end of each slot. */
-	memset(buf, 0, VENC_SLOTS * slot);
+	/* Preserve reconstructed planes only for the owner of the last job. */
+	venc_select_frame(ctx, params);
+	memset(buf, 0, frame->num ? slot : VENC_SLOTS * slot);
 	venc_copy_input(ctx, vb2_plane_vaddr(src, 0));
 	for (i = slot - SZ_4K; i < VENC_SLOTS * slot; i += slot)
 		memset(buf + i, VENC_GUARD, SZ_4K);
@@ -431,14 +539,18 @@ static int venc_run(struct venc_ctx *ctx, struct vb2_buffer *src, struct vb2_buf
 	}
 	if (ret)
 		return ret;
-	if (count < 6 || get_unaligned_be32(buf) != 1 || (buf[4] & 0x1f) != 5)
+	if (count < 6 || get_unaligned_be32(buf) != 1 ||
+	    (buf[4] & 0x1f) != (frame->num ? 1 : 5))
 		return -EBADMSG;
 
-	mutex_lock(&venc->drain_lock);
-	len = venc_headers(out, ctx->src.width, ctx->src.height, ctx->interval);
-	mutex_unlock(&venc->drain_lock);
+	if (!frame->num) {
+		len = venc_headers(out, ctx->src.width, ctx->src.height, frame->interval);
+		frame->idr_id = !frame->idr_id;
+	}
 	memcpy(out + len, buf, count);
 	vb2_set_plane_payload(dst, 0, len + count);
+	venc_update_rate(frame, len + count);
+	frame->job = venc->job;
 	return 0;
 }
 
@@ -449,14 +561,16 @@ static void venc_work(struct work_struct *work)
 	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
 	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(m2m);
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(m2m);
+	struct venc_buffer *in = container_of(src, struct venc_buffer, m2m.vb);
 	int ret;
 
-	ret = venc_run(ctx, &src->vb2_buf, &dst->vb2_buf);
+	ret = venc_run(ctx, &in->params, &src->vb2_buf, &dst->vb2_buf);
 	src->sequence = ctx->sequence[0]++;
 	dst->sequence = ctx->sequence[1]++;
 	v4l2_m2m_buf_copy_metadata(src, dst);
+	dst->flags &= ~(V4L2_BUF_FLAG_KEYFRAME | V4L2_BUF_FLAG_PFRAME | V4L2_BUF_FLAG_BFRAME);
 	if (!ret)
-		dst->flags |= V4L2_BUF_FLAG_KEYFRAME;
+		dst->flags |= ctx->frame.num ? V4L2_BUF_FLAG_PFRAME : V4L2_BUF_FLAG_KEYFRAME;
 
 	mutex_lock(&venc->drain_lock);
 	if (v4l2_m2m_is_last_draining_src_buf(m2m, src)) {
@@ -538,6 +652,7 @@ static int venc_start_streaming(struct vb2_queue *vq, unsigned int count)
 
 	v4l2_m2m_update_start_streaming_state(ctx->fh.m2m_ctx, vq);
 	ctx->sequence[!V4L2_TYPE_IS_OUTPUT(vq->type)] = 0;
+	ctx->frame.job = 0;
 	return 0;
 }
 
@@ -580,7 +695,7 @@ static int venc_queue_init(void *priv, struct vb2_queue *src, struct vb2_queue *
 
 		q->io_modes = VB2_MMAP;
 		q->drv_priv = ctx;
-		q->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
+		q->buf_struct_size = sizeof(struct venc_buffer);
 		q->ops = &venc_queue_ops;
 		q->mem_ops = &vb2_vmalloc_memops;
 		q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
@@ -713,10 +828,8 @@ static int venc_set_parm(struct file *file, void *fh, struct v4l2_streamparm *pa
 		frame = (struct v4l2_fract) { num, den };
 	}
 
-	/* Publish a coherent interval to the worker emitting the next SPS. */
-	mutex_lock(&ctx->venc->drain_lock);
+	/* Serialized with QBUF. Existing queued pictures keep their interval. */
 	ctx->interval = frame;
-	mutex_unlock(&ctx->venc->drain_lock);
 	return venc_get_parm(file, fh, parm);
 }
 
@@ -724,6 +837,7 @@ static int venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd
 {
 	struct venc_ctx *ctx = file_to_ctx(file);
 	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
+	bool stopped;
 	int ret;
 
 	ret = v4l2_m2m_ioctl_try_encoder_cmd(file, fh, cmd);
@@ -734,10 +848,13 @@ static int venc_encoder_cmd(struct file *file, void *fh, struct v4l2_encoder_cmd
 		return 0;
 
 	mutex_lock(&ctx->venc->drain_lock);
+	stopped = v4l2_m2m_has_stopped(m2m);
 	ret = v4l2_m2m_ioctl_encoder_cmd(file, fh, cmd);
 	if (!ret && cmd->cmd == V4L2_ENC_CMD_STOP && v4l2_m2m_has_stopped(m2m))
 		v4l2_event_queue_fh(&ctx->fh, &venc_eos);
 	if (!ret && cmd->cmd == V4L2_ENC_CMD_START) {
+		if (stopped)
+			ctx->frame.job = 0;
 		vb2_clear_last_buffer_dequeued(v4l2_m2m_get_dst_vq(m2m));
 		v4l2_m2m_try_schedule(m2m);
 	}
@@ -777,6 +894,36 @@ static int venc_set_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	return 0;
 }
 
+static int venc_qbuf(struct file *file, void *fh, struct v4l2_buffer *buf)
+{
+	struct venc_ctx *ctx = file_to_ctx(file);
+	struct venc_buffer *in;
+	struct vb2_buffer *vb;
+	int ret;
+
+	if (buf->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+		return v4l2_m2m_ioctl_qbuf(file, fh, buf);
+
+	/* vb2 can defer buf_queue() for several buffers until STREAMON. */
+	vb = vb2_get_buffer(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx), buf->index);
+	if (!vb || vb->state != VB2_BUF_STATE_DEQUEUED)
+		return -EINVAL;
+	in = container_of(to_vb2_v4l2_buffer(vb), struct venc_buffer, m2m.vb);
+	mutex_lock(ctx->ctrls.lock);
+	in->params = ctx->pending;
+	in->params.interval = ctx->interval;
+	ctx->pending.force_idr = false;
+	mutex_unlock(ctx->ctrls.lock);
+
+	ret = v4l2_m2m_ioctl_qbuf(file, fh, buf);
+	if (ret && in->params.force_idr) {
+		mutex_lock(ctx->ctrls.lock);
+		ctx->pending.force_idr = true;
+		mutex_unlock(ctx->ctrls.lock);
+	}
+	return ret;
+}
+
 static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 	.vidioc_g_parm = venc_get_parm,
 	.vidioc_s_parm = venc_set_parm,
@@ -796,12 +943,46 @@ static const struct v4l2_ioctl_ops venc_ioctl_ops = {
 	.vidioc_querybuf = v4l2_m2m_ioctl_querybuf,
 	.vidioc_prepare_buf = v4l2_m2m_ioctl_prepare_buf,
 	.vidioc_create_bufs = v4l2_m2m_ioctl_create_bufs,
-	.vidioc_qbuf = v4l2_m2m_ioctl_qbuf,
+	.vidioc_qbuf = venc_qbuf,
 	.vidioc_dqbuf = v4l2_m2m_ioctl_dqbuf,
 	.vidioc_streamon = v4l2_m2m_ioctl_streamon,
 	.vidioc_streamoff = v4l2_m2m_ioctl_streamoff,
 	.vidioc_subscribe_event = venc_subscribe,
 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
+};
+
+static int venc_set_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct venc_ctx *ctx = container_of(ctrl->handler, struct venc_ctx, ctrls);
+	struct venc_params *p = &ctx->pending;
+
+	switch (ctrl->id) {
+	case V4L2_CID_MPEG_VIDEO_GOP_SIZE:
+		p->gop = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME:
+		p->force_idr = true;
+		break;
+	case V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE:
+		p->rc = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_BITRATE:
+		p->bitrate = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP:
+		p->i_qp = ctrl->val;
+		break;
+	case V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP:
+		p->p_qp = ctrl->val;
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops venc_ctrl_ops = {
+	.s_ctrl = venc_set_ctrl,
 };
 
 static int venc_init_ctrls(struct venc_ctx *ctx)
@@ -813,7 +994,7 @@ static int venc_init_ctrls(struct venc_ctx *ctx)
 					      V4L2_MPEG_VIDEO_H264_LEVEL_3_0;
 	struct v4l2_ctrl *ctrl;
 
-	v4l2_ctrl_handler_init(hdl, 6);
+	v4l2_ctrl_handler_init(hdl, 12);
 	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_PROFILE,
 			       profile, BIT_ULL(profile) - 1, profile);
 	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_LEVEL,
@@ -821,12 +1002,28 @@ static int venc_init_ctrls(struct venc_ctx *ctx)
 	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE,
 			       entropy, BIT_ULL(entropy) - 1, entropy);
 	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM, 0, 1, 1, 1);
-	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_MPEG_VIDEO_GOP_SIZE, 1, 1, 1, 1);
-	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP,
-			  VENC_QP, VENC_QP, 1, VENC_QP);
+	v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_MPEG_VIDEO_B_FRAMES, 0, 0, 1, 0);
+	v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
+			       V4L2_MPEG_VIDEO_BITRATE_MODE_VBR, 0,
+			       V4L2_MPEG_VIDEO_BITRATE_MODE_VBR);
 	list_for_each_entry(ctrl, &hdl->ctrls, node)
 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
-	return hdl->error;
+
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_GOP_SIZE,
+			  1, VENC_MAX_GOP, 1, 30);
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME,
+			  0, 0, 0, 0);
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE,
+			  0, 1, 1, 1);
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_BITRATE,
+			  64000, extended_geometry ? 25000000 : 12500000, 1, 4000000);
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP,
+			  VENC_MIN_QP, VENC_MAX_QP, 1, 22);
+	v4l2_ctrl_new_std(hdl, &venc_ctrl_ops, V4L2_CID_MPEG_VIDEO_H264_P_FRAME_QP,
+			  VENC_MIN_QP, VENC_MAX_QP, 1, 23);
+	if (hdl->error)
+		return hdl->error;
+	return v4l2_ctrl_handler_setup(hdl);
 }
 
 static int venc_open(struct file *file)
@@ -1061,5 +1258,5 @@ static struct platform_driver venc_driver = {
 };
 module_platform_driver(venc_driver);
 
-MODULE_DESCRIPTION("MediaTek MT6763 intra-only H.264 encoder");
+MODULE_DESCRIPTION("MediaTek MT6763 H.264 encoder");
 MODULE_LICENSE("GPL");
