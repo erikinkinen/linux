@@ -299,6 +299,23 @@
 	status = "okay";
 };
 
+&spi0 {
+	status = "okay";
+
+	fingerprint@0 {
+		compatible = "focaltech,ft9362";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		interrupt-parent = <&pio>;
+		interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&pio 80 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pio 18 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&fp_idle_pins>;
+		pinctrl-1 = <&fp_active_pins>;
+	};
+};
+
 &pio {
 	/* CMMCLK0 is shared by the main and auxiliary rear sensors. */
 	pinctrl-names = "default";
@@ -310,6 +327,45 @@
 				 <MT6763_GPIO107__FUNC_GPIO107>;
 			bias-disable;
 			output-low;
+		};
+	};
+
+	fp_active_pins: fp-active-pins {
+		pins-irq {
+			pinmux = <MT6763_GPIO8__FUNC_GPIO8>;
+			input-enable;
+			bias-disable;
+		};
+
+		pins-spi {
+			pinmux = <MT6763_GPIO85__FUNC_SPI0_MI>,
+				 <MT6763_GPIO86__FUNC_SPI0_CSB>,
+				 <MT6763_GPIO88__FUNC_SPI0_CLK>;
+			input-enable;
+			bias-pull-up;
+		};
+
+		pins-mosi {
+			pinmux = <MT6763_GPIO87__FUNC_SPI0_MO>;
+			bias-pull-down;
+		};
+	};
+
+	fp_idle_pins: fp-idle-pins {
+		pins-irq {
+			pinmux = <MT6763_GPIO8__FUNC_GPIO8>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		pins-spi {
+			pinmux = <MT6763_GPIO85__FUNC_GPIO85>,
+				 <MT6763_GPIO86__FUNC_GPIO86>,
+				 <MT6763_GPIO87__FUNC_GPIO87>,
+				 <MT6763_GPIO88__FUNC_GPIO88>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-down;
 		};
 	};
 
