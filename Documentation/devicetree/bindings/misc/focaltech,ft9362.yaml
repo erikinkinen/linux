@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/focaltech,ft9362.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech FT9362 SPI fingerprint reader
+
+maintainers:
+  - Erik Inkinen <erik.inkinen@erikinkinen.fi>
+
+description:
+  The FT9362 connects to an SPI controller and has separate power,
+  reset and interrupt lines. The bus pins are held inactive while
+  the sensor is unpowered.
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: focaltech,ft9362
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: Rising edge of the sensor interrupt line
+
+  enable-gpios:
+    maxItems: 1
+    description: Active-high power switch
+
+  reset-gpios:
+    maxItems: 1
+    description: Active-low hardware reset
+
+  pinctrl-names:
+    items:
+      - const: default
+      - const: active
+
+  pinctrl-0:
+    description: Bus and interrupt pins held low while the sensor is off
+
+  pinctrl-1:
+    description: Active SPI and interrupt pin configuration
+
+required:
+  - compatible
+  - reg
+  - spi-max-frequency
+  - interrupts
+  - enable-gpios
+  - reset-gpios
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        fingerprint@0 {
+            compatible = "focaltech,ft9362";
+            reg = <0>;
+            spi-max-frequency = <1000000>;
+            interrupt-parent = <&pio>;
+            interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+            enable-gpios = <&pio 80 GPIO_ACTIVE_HIGH>;
+            reset-gpios = <&pio 18 GPIO_ACTIVE_LOW>;
+            pinctrl-names = "default", "active";
+            pinctrl-0 = <&fp_idle_pins>;
+            pinctrl-1 = <&fp_active_pins>;
+        };
+    };
