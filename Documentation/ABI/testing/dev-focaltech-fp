@@ -26,9 +26,15 @@ Description:
 		A smaller nonzero buffer than FT9362_FRAME_BYTES fails with
 		EINVAL. Nonblocking acquisition returns EAGAIN.
 
-		FT9362_IOC_STOP releases power and discards calibration.
+		FT9362_IOC_STOP ends acquisition and discards calibration.
 		Close, suspend, transfer failures and scan timeouts also
 		stop the session. After suspend, userspace must explicitly
 		restart acquisition. Reads and GET_INFO while stopped fail
 		with EPIPE. After removal the descriptor returns ENODEV.
+
+		While acquisition is stopped the device may independently
+		detect contact for the wake key. This mode uses aggregate
+		capacitance measurements. It neither captures an image nor
+		grants access to this interface. The SPI device's standard
+		power/wakeup attribute controls wake from system sleep.
 Users:		libfprint

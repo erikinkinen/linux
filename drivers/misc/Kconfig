@@ -52,11 +52,12 @@ config AD525X_DPOT_SPI
 
 config FOCALTECH_FT9362
 	tristate "FocalTech FT9362 SPI fingerprint sensor"
-	depends on SPI_MASTER && OF && GPIOLIB && PINCTRL
+	depends on SPI_MASTER && OF && GPIOLIB && PINCTRL && INPUT
 	help
 	  Capture images and manage power, reset and interrupts for a
 	  FocalTech FT9362 fingerprint reader on SPI. The root-only
 	  device provides raw samples to userspace for matching.
+	  A separate wake key uses the sensor's finger detector.
 	  Enable this on boards where Linux owns the sensor bus.
 
 	  To compile this driver as a module, choose M here. The module

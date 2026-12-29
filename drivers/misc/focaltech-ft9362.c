@@ -6,6 +6,7 @@
 #include <linux/focaltech_fp.h>
 #include <linux/fs.h>
 #include <linux/gpio/consumer.h>
+#include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/kref.h>
 #include <linux/miscdevice.h>
@@ -13,10 +14,13 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pinctrl/consumer.h>
+#include <linux/pm_wakeup.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
+#include <linux/suspend.h>
 #include <linux/uaccess.h>
 #include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define FT9362_ID		0x9362
 #define FT9362_REG_ID		0x9a8b
@@ -26,7 +30,15 @@
 #define FT9362_REG_SCAN		0x9800
 #define FT9362_REG_DAC		0x9801
 #define FT9362_REG_FIFO		0x9a05
+#define FT9362_REG_DETECT	0x9881
+#define FT9362_REG_TRIGGER	0x9885
+#define FT9362_DOWN		BIT(1)
+#define FT9362_UP		BIT(2)
+#define FT9362_ADC_DONE		BIT(3)
+#define FT9362_FAULT		0x0610
 #define FT9362_SCAN_DONE	BIT(5)
+#define FT9362_CHANNELS		4
+#define FT9362_SFR_BANK		0x9a
 #define FT9362_SFR_MODE		0x80
 #define FT9362_SFR_SPI		0xc6
 #define FT9362_HEADER		6
@@ -44,6 +56,8 @@ struct ft9362 {
 	struct pinctrl_state *idle;
 	struct pinctrl_state *active;
 	struct completion ready;
+	struct input_dev *input;
+	struct work_struct work;
 	struct mutex lock; /* Serializes file operations with suspend and unbind. */
 	u8 *tx;
 	u8 *rx;
@@ -51,6 +65,11 @@ struct ft9362 {
 	u8 dac;
 	bool opened;
 	bool powered;
+	bool listening;
+	bool detecting;
+	bool down;
+	bool suspended;
+	bool irq_wake;
 	bool cleanup_pending;
 	bool dead;
 };
@@ -73,7 +92,10 @@ static irqreturn_t ft9362_irq(int irq, void *data)
 {
 	struct ft9362 *fp = data;
 
-	complete(&fp->ready);
+	if (READ_ONCE(fp->detecting))
+		schedule_work(&fp->work);
+	else
+		complete(&fp->ready);
 	return IRQ_HANDLED;
 }
 
@@ -188,7 +210,7 @@ static int ft9362_identify(struct ft9362 *fp)
 	return 0;
 }
 
-static int ft9362_image_mode(struct ft9362 *fp, u8 dac)
+static int ft9362_configure(struct ft9362 *fp, u8 dac)
 {
 	/* Volatile image mode settings for the 64 x 80 array, 2 MHz scan. */
 	static const struct {
@@ -204,7 +226,6 @@ static int ft9362_image_mode(struct ft9362 *fp, u8 dac)
 		{ 0x92, 0xd0 }, { 0x90, 0x01 },
 	};
 	u16 value;
-	u8 mode;
 	int ret, i;
 
 	ret = ft9362_idle(fp);
@@ -241,6 +262,17 @@ static int ft9362_image_mode(struct ft9362 *fp, u8 dac)
 		if (ret)
 			return ret;
 	}
+	return 0;
+}
+
+static int ft9362_image_mode(struct ft9362 *fp, u8 dac)
+{
+	u8 mode;
+	int ret, i;
+
+	ret = ft9362_configure(fp, dac);
+	if (ret)
+		return ret;
 	ret = ft9362_command(fp, 0xc4);
 	if (ret)
 		return ret;
@@ -348,8 +380,14 @@ static int ft9362_stop(struct ft9362 *fp)
 
 	if (!fp->powered && !fp->cleanup_pending)
 		return 0;
+	if (fp->irq_wake) {
+		disable_irq_wake(fp->spi->irq);
+		fp->irq_wake = false;
+	}
 	if (fp->powered)
 		disable_irq(fp->spi->irq);
+	WRITE_ONCE(fp->detecting, false);
+	fp->down = false;
 	fp->powered = false;
 	fp->dac = 0;
 	ret = gpiod_set_value_cansleep(fp->reset, 1);
@@ -370,7 +408,7 @@ static int ft9362_start(struct ft9362 *fp)
 {
 	int ret;
 
-	if (fp->powered)
+	if (fp->powered && !fp->detecting)
 		return 0;
 	ret = ft9362_stop(fp);
 	if (ret)
@@ -407,6 +445,314 @@ fail:
 	return ret;
 }
 
+/*
+ * Finger detection uses four aggregate capacitance channels. It shares
+ * timing setup with image mode, but never starts a scan or reads the FIFO.
+ */
+static int ft9362_detector_setup(struct ft9362 *fp)
+{
+	static const struct {
+		u16 reg;
+		u16 keep;
+		u16 set;
+	} settings[] = {
+		{ 0x980c, 0, 0 }, /* Calibrate the detector offset first. */
+		{ FT9362_REG_SCAN, 0, 0x07fe },
+		{ 0x9804, 0, 0x27c8 },
+		{ 0x9807, 0, 0x1671 },
+		{ 0x9808, 0, 0x0801 },
+		{ 0x9887, 0, 5 },
+		{ 0x9806, 0xc07f, 0x0980 },
+		{ 0x980a, 0xc000, 0x0987 },
+		{ 0x980b, 0xc000, 0x0491 },
+		{ 0x980d, 0, 0x0384 },
+		{ 0x9888, 0xfc03, 0 },
+		{ 0x9880, 0, 0x2d32 }, /* Release/press thresholds. */
+		{ FT9362_REG_DETECT, 0, 0x0f8e }, /* Manual trigger. */
+		{ 0x9884, 0xfff8, 3 },
+		{ 0x9a8a, 0, 0x00ff },
+		{ FT9362_REG_MASK, 0xff80, FT9362_ADC_DONE },
+	};
+	static const u16 keep[] = { 0xe000, 0xffc0, 0xffff };
+	static const u16 set[] = { 0x0444, 0x0021, 0x00c0 };
+	u16 value;
+	int i, ret, err;
+
+	ret = ft9362_configure(fp, 27);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(settings); i++) {
+		value = 0;
+		if (settings[i].keep) {
+			ret = ft9362_read_reg(fp, settings[i].reg, &value);
+			if (ret)
+				return ret;
+		}
+		value = (value & settings[i].keep) | settings[i].set;
+		ret = ft9362_write(fp, settings[i].reg, value);
+		if (ret)
+			return ret;
+	}
+
+	/* Set the channel geometry in the volatile parameter bank. */
+	ret = ft9362_sfr_write(fp, FT9362_SFR_BANK, 0x5a);
+	if (ret)
+		return ret;
+	for (i = 0; i < ARRAY_SIZE(keep); i++) {
+		ret = ft9362_read_reg(fp, 0x80c0 + i, &value);
+		if (ret)
+			break;
+		ret = ft9362_write(fp, 0x80c0 + i, (value & keep[i]) | set[i]);
+		if (ret)
+			break;
+	}
+	err = ft9362_sfr_write(fp, FT9362_SFR_BANK, 0);
+	return ret ?: err;
+}
+
+static int ft9362_sample(struct ft9362 *fp, u16 bank, u8 dac, u16 *sample)
+{
+	u16 status;
+	int i, ret;
+
+	ret = ft9362_idle(fp);
+	if (ret)
+		return ret;
+	ret = ft9362_write(fp, FT9362_REG_DAC, 0xfc80 | dac);
+	if (ret)
+		return ret;
+	ret = ft9362_write(fp, FT9362_REG_ACK, FT9362_ADC_DONE);
+	if (ret)
+		return ret;
+	ret = ft9362_command(fp, 0xc2);
+	if (ret)
+		return ret;
+	ret = ft9362_write(fp, FT9362_REG_TRIGGER, 1);
+	if (ret)
+		return ret;
+	for (i = 0; i < 5; i++) {
+		ret = ft9362_read_reg(fp, FT9362_REG_STATUS, &status);
+		if (ret)
+			return ret;
+		if (status & FT9362_ADC_DONE)
+			break;
+		usleep_range(1000, 1500);
+	}
+	if (!(status & FT9362_ADC_DONE))
+		return -ETIMEDOUT;
+
+	put_unaligned_be16(bank + 8, fp->tx + 2);
+	put_unaligned_be16(FT9362_CHANNELS - 1, fp->tx + 4);
+	memset(fp->tx + FT9362_HEADER, 0, 2 * FT9362_CHANNELS);
+	ret = ft9362_transfer(fp, 0x04, FT9362_HEADER + 2 * FT9362_CHANNELS);
+	if (ret)
+		return ret;
+	for (i = 0; i < FT9362_CHANNELS; i++) {
+		sample[i] = get_unaligned_be16(fp->rx + FT9362_HEADER + 2 * i);
+		if (sample[i] > 1023)
+			return -ERANGE;
+	}
+	return 0;
+}
+
+static int ft9362_detector_calibrate(struct ft9362 *fp, u16 bank)
+{
+	u16 sample[FT9362_CHANNELS], prev[FT9362_CHANNELS], ref[FT9362_CHANNELS];
+	int low = 0, high = 127, dac = 27, stable = 0;
+	int i, j, ret, err, sum;
+
+	/* Find the first DAC setting above the ten-bit converter midpoint. */
+	while (low < high) {
+		ret = ft9362_sample(fp, bank, dac, sample);
+		if (ret)
+			return ret;
+		sum = 0;
+		for (j = 0; j < FT9362_CHANNELS; j++)
+			sum += sample[j];
+		if (sum / FT9362_CHANNELS > 512)
+			high = dac;
+		else
+			low = dac + 1;
+		dac = (low + high) / 2;
+	}
+
+	ret = ft9362_write(fp, 0x980c, 0x0600);
+	if (ret)
+		return ret;
+	for (i = 0; i < 10 && stable < 3; i++) {
+		ret = ft9362_sample(fp, bank, dac, sample);
+		if (ret)
+			return ret;
+		stable++;
+		for (j = 0; j < FT9362_CHANNELS; j++) {
+			if (i && abs(sample[j] - prev[j]) > 5)
+				stable = 1;
+			prev[j] = sample[j];
+			if (!i || sample[j] < ref[j])
+				ref[j] = sample[j];
+		}
+	}
+	if (stable < 3)
+		return -EAGAIN;
+
+	/* Eight slots, only the first four are in use. */
+	ret = ft9362_idle(fp);
+	if (ret)
+		return ret;
+	for (j = 0; j < FT9362_CHANNELS; j++)
+		if (ref[j] < 300 || ref[j] > 700)
+			return -ERANGE;
+	ret = ft9362_sfr_write(fp, FT9362_SFR_BANK, 0x5a);
+	if (ret)
+		return ret;
+	put_unaligned_be16(bank, fp->tx + 2);
+	put_unaligned_be16(7, fp->tx + 4);
+	memset(fp->tx + FT9362_HEADER, 0, 16);
+	for (j = 0; j < FT9362_CHANNELS; j++)
+		put_unaligned_be16(ref[j] - 30, fp->tx + FT9362_HEADER + 2 * j);
+	ret = ft9362_transfer(fp, 0x05, FT9362_HEADER + 16);
+	err = ft9362_sfr_write(fp, FT9362_SFR_BANK, 0);
+	return ret ?: err;
+}
+
+static int ft9362_arm(struct ft9362 *fp)
+{
+	u16 mask;
+	int ret;
+
+	/* One sample every 16 ms. Alternate down and up to avoid repeats. */
+	ret = ft9362_write(fp, FT9362_REG_DETECT, fp->down ? 0x0f0c : 0x0f8d);
+	if (ret)
+		return ret;
+	ret = ft9362_read_reg(fp, FT9362_REG_MASK, &mask);
+	if (ret)
+		return ret;
+	ret = ft9362_write(fp, FT9362_REG_MASK, (mask & 0xff80) | 0x16);
+	if (ret)
+		return ret;
+	ret = ft9362_write(fp, FT9362_REG_ACK, 0x2f);
+	if (ret)
+		return ret;
+	WRITE_ONCE(fp->detecting, true);
+	return ft9362_command(fp, 0xc2);
+}
+
+static int ft9362_detect(struct ft9362 *fp)
+{
+	u8 revision;
+	int ret;
+
+	if (fp->detecting)
+		return 0;
+	ret = ft9362_start(fp);
+	if (ret)
+		return ret;
+	/* Drop the reset indication before enabling detector interrupts. */
+	ret = ft9362_write(fp, FT9362_REG_ACK, 0xffff);
+	if (!ret)
+		ret = ft9362_sfr_read(fp, 0x9b, &revision);
+	if (!ret)
+		ret = ft9362_detector_setup(fp);
+	if (!ret)
+		ret = ft9362_detector_calibrate(fp, revision >> 2 == 0x13 ? 0x80e0 : 0x80b0);
+	if (!ret)
+		ret = ft9362_arm(fp);
+	if (ret) {
+		dev_warn_ratelimited(fp->misc.parent, "Cannot arm detector: %d\n", ret);
+		ft9362_stop(fp);
+	}
+	return ret;
+}
+
+static void ft9362_event(struct ft9362 *fp)
+{
+	u16 status = 0;
+	int ret;
+
+	ret = ft9362_read_reg(fp, FT9362_REG_STATUS, &status);
+	if (ret)
+		goto fail;
+	if (!status)
+		return;
+	ret = ft9362_write(fp, FT9362_REG_ACK, status);
+	if (ret)
+		goto fail;
+	if (status & FT9362_FAULT) {
+		ret = -EIO;
+		goto fail;
+	}
+	if (!fp->down && (status & FT9362_DOWN)) {
+		fp->down = true;
+		pm_wakeup_event(fp->misc.parent, 2000);
+		input_report_key(fp->input, KEY_WAKEUP, 1);
+		input_sync(fp->input);
+		input_report_key(fp->input, KEY_WAKEUP, 0);
+		input_sync(fp->input);
+	} else if (fp->down && (status & FT9362_UP)) {
+		fp->down = false;
+	}
+	ret = ft9362_idle(fp);
+	if (!ret)
+		ret = ft9362_arm(fp);
+	if (!ret)
+		return;
+fail:
+	dev_warn_ratelimited(fp->misc.parent, "Detector fault (%#x): %d\n", status, ret);
+	ft9362_stop(fp);
+}
+
+static void ft9362_work(struct work_struct *work)
+{
+	struct ft9362 *fp = container_of(work, struct ft9362, work);
+
+	guard(mutex)(&fp->lock);
+	if (fp->dead || !fp->detecting)
+		return;
+
+	/* The SPI controller may be asleep. Resume consumes the latched IRQ. */
+	if (fp->suspended)
+		pm_system_wakeup();
+	else
+		ft9362_event(fp);
+}
+
+static int ft9362_input_open(struct input_dev *input)
+{
+	struct ft9362 *fp = input_get_drvdata(input);
+	int ret = 0;
+
+	guard(mutex)(&fp->lock);
+	if (fp->dead)
+		return -ENODEV;
+	if (!fp->powered && !fp->suspended)
+		ret = ft9362_detect(fp);
+	if (!ret)
+		fp->listening = true;
+	return ret;
+}
+
+static void ft9362_input_close(struct input_dev *input)
+{
+	struct ft9362 *fp = input_get_drvdata(input);
+
+	guard(mutex)(&fp->lock);
+	fp->listening = false;
+	if (fp->detecting && !fp->suspended)
+		ft9362_stop(fp);
+}
+
+static int ft9362_stop_capture(struct ft9362 *fp)
+{
+	int ret;
+
+	if (fp->detecting)
+		return 0;
+	ret = ft9362_stop(fp);
+	if (!ret && fp->listening && !fp->suspended)
+		ft9362_detect(fp);
+	return ret;
+}
+
 static int ft9362_open(struct inode *inode, struct file *file)
 {
 	struct ft9362 *fp = container_of(file->private_data, struct ft9362, misc);
@@ -432,7 +778,7 @@ static int ft9362_close(struct inode *inode, struct file *file)
 
 	scoped_guard(mutex, &fp->lock) {
 		if (!fp->dead)
-			ft9362_stop(fp);
+			ft9362_stop_capture(fp);
 		fp->opened = false;
 	}
 	ft9362_put(fp);
@@ -453,11 +799,13 @@ static long ft9362_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return -ENODEV;
 	switch (cmd) {
 	case FT9362_IOC_START:
+		if (fp->suspended)
+			return -EBUSY;
 		return ft9362_start(fp);
 	case FT9362_IOC_STOP:
-		return ft9362_stop(fp);
+		return ft9362_stop_capture(fp);
 	case FT9362_IOC_GET_INFO:
-		if (!fp->powered)
+		if (!fp->powered || fp->detecting)
 			return -EPIPE;
 		return copy_to_user((void __user *)arg, &info, sizeof(info)) ? -EFAULT : 0;
 	default:
@@ -482,7 +830,7 @@ static ssize_t ft9362_read(struct file *file, char __user *buf, size_t len, loff
 		ret = -ENODEV;
 		goto out;
 	}
-	if (!fp->powered) {
+	if (!fp->powered || fp->detecting) {
 		ret = -EPIPE;
 		goto out;
 	}
@@ -510,6 +858,17 @@ static const struct file_operations ft9362_fops = {
 	.read = ft9362_read,
 };
 
+static void ft9362_shutdown(struct spi_device *spi)
+{
+	struct ft9362 *fp = spi_get_drvdata(spi);
+
+	scoped_guard(mutex, &fp->lock) {
+		fp->dead = true;
+		ft9362_stop(fp);
+	}
+	cancel_work_sync(&fp->work);
+}
+
 static int ft9362_probe(struct spi_device *spi)
 {
 	struct device *dev = &spi->dev;
@@ -525,6 +884,7 @@ static int ft9362_probe(struct spi_device *spi)
 	if (ret)
 		return ret;
 	mutex_init(&fp->lock);
+	INIT_WORK(&fp->work, ft9362_work);
 	init_completion(&fp->ready);
 	spi_set_drvdata(spi, fp);
 	fp->misc.minor = MISC_DYNAMIC_MINOR;
@@ -568,16 +928,25 @@ static int ft9362_probe(struct spi_device *spi)
 			       dev_name(dev), fp);
 	if (ret)
 		return dev_err_probe(dev, ret, "Cannot request sensor IRQ\n");
-	return misc_register(&fp->misc);
-}
-
-static void ft9362_shutdown(struct spi_device *spi)
-{
-	struct ft9362 *fp = spi_get_drvdata(spi);
-
-	guard(mutex)(&fp->lock);
-	fp->dead = true;
-	ft9362_stop(fp);
+	ret = devm_device_init_wakeup(dev);
+	if (ret)
+		return ret;
+	fp->input = devm_input_allocate_device(dev);
+	if (!fp->input)
+		return -ENOMEM;
+	fp->input->name = "FocalTech FT9362 Wakeup";
+	fp->input->id.bustype = BUS_SPI;
+	fp->input->open = ft9362_input_open;
+	fp->input->close = ft9362_input_close;
+	input_set_drvdata(fp->input, fp);
+	input_set_capability(fp->input, EV_KEY, KEY_WAKEUP);
+	ret = input_register_device(fp->input);
+	if (ret)
+		return ret;
+	ret = misc_register(&fp->misc);
+	if (ret)
+		ft9362_shutdown(spi);
+	return ret;
 }
 
 static void ft9362_remove(struct spi_device *spi)
@@ -591,12 +960,51 @@ static void ft9362_remove(struct spi_device *spi)
 static int ft9362_suspend(struct device *dev)
 {
 	struct ft9362 *fp = dev_get_drvdata(dev);
+	int ret = 0;
 
 	guard(mutex)(&fp->lock);
-	return ft9362_stop(fp);
+	/* Image sessions never survive suspend. Do not wake on a release. */
+	if (!device_may_wakeup(dev) || fp->down) {
+		ret = ft9362_stop(fp);
+	} else {
+		if (!fp->detecting) {
+			ret = ft9362_stop(fp);
+			if (ret)
+				return ret;
+			ret = ft9362_detect(fp);
+		}
+		if (!ret)
+			ret = enable_irq_wake(fp->spi->irq);
+		if (ret) {
+			dev_warn_ratelimited(dev, "Wake unavailable: %d\n", ret);
+			ret = ft9362_stop(fp);
+		} else {
+			fp->irq_wake = true;
+		}
+	}
+	fp->suspended = !ret;
+	return ret;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(ft9362_pm, ft9362_suspend, NULL);
+static int ft9362_resume(struct device *dev)
+{
+	struct ft9362 *fp = dev_get_drvdata(dev);
+
+	guard(mutex)(&fp->lock);
+	fp->suspended = false;
+	if (fp->irq_wake) {
+		disable_irq_wake(fp->spi->irq);
+		fp->irq_wake = false;
+		ft9362_event(fp);
+		if (!fp->listening)
+			return ft9362_stop(fp);
+	} else if (fp->listening) {
+		ft9362_detect(fp);
+	}
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(ft9362_pm, ft9362_suspend, ft9362_resume);
 
 static const struct of_device_id ft9362_of_match[] = {
 	{ .compatible = "focaltech,ft9362" },
