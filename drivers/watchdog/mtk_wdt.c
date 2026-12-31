@@ -12,6 +12,7 @@
 #include <dt-bindings/reset/mt2712-resets.h>
 #include <dt-bindings/reset/mediatek,mt6735-wdt.h>
 #include <dt-bindings/reset/mediatek,mt6768-wdt.h>
+#include <dt-bindings/reset/mediatek,mt6789-wdt.h>
 #include <dt-bindings/reset/mediatek,mt6795-resets.h>
 #include <dt-bindings/reset/mediatek,mt6797-wdt.h>
 #include <dt-bindings/reset/mediatek,mt8167-wdt.h>
@@ -126,6 +127,15 @@ static const u8 mt6768_toprgu_sw_rst_tb[] = {
 static const struct mtk_wdt_data mt6768_data = {
 	.toprgu_sw_rst_tb = mt6768_toprgu_sw_rst_tb,
 	.toprgu_sw_rst_num = ARRAY_SIZE(mt6768_toprgu_sw_rst_tb),
+};
+
+static const u8 mt6789_toprgu_sw_rst_tb[] = {
+	[MT6789_TOPRGU_CONN_MCU_RST]	= 12,
+};
+
+static const struct mtk_wdt_data mt6789_data = {
+	.toprgu_sw_rst_tb = mt6789_toprgu_sw_rst_tb,
+	.toprgu_sw_rst_num = ARRAY_SIZE(mt6789_toprgu_sw_rst_tb),
 };
 
 static const struct mtk_wdt_data mt6795_data = {
@@ -654,6 +664,7 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 	{ .compatible = "mediatek,mt6589-wdt", .data = &mt6589_data },
 	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
 	{ .compatible = "mediatek,mt6768-wdt", .data = &mt6768_data },
+	{ .compatible = "mediatek,mt6789-wdt", .data = &mt6789_data },
 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
 	{ .compatible = "mediatek,mt6797-wdt", .data = &mt6797_data },
 	{ .compatible = "mediatek,mt6833-wdt" },
