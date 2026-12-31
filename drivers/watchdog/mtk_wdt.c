@@ -15,6 +15,7 @@
 #include <dt-bindings/reset/mediatek,mt6789-wdt.h>
 #include <dt-bindings/reset/mediatek,mt6795-resets.h>
 #include <dt-bindings/reset/mediatek,mt6797-wdt.h>
+#include <dt-bindings/reset/mediatek,mt6877-wdt.h>
 #include <dt-bindings/reset/mediatek,mt8167-wdt.h>
 #include <dt-bindings/reset/mt7986-resets.h>
 #include <dt-bindings/reset/mt8183-resets.h>
@@ -64,6 +65,7 @@
 #define WDT_SWRST_KEY		0x1209
 
 #define WDT_SWSYSRST		0x18U
+#define WDT_SWSYS_RST_KEY_MASK	GENMASK(31, 24)
 #define WDT_SWSYS_RST_KEY	0x88000000
 
 #define WDT_SWSYSRST_EN		0xfc
@@ -86,13 +88,18 @@ struct mtk_wdt_dev {
 	struct reset_controller_dev rcdev;
 	bool disable_wdt_extrst;
 	bool reset_by_toprgu;
-	bool has_swsysrst_en;
-	const u8 *toprgu_sw_rst_tb;
-	int toprgu_sw_rst_num;
+	const struct mtk_wdt_data *soc;
+};
+
+struct mtk_wdt_reset {
+	u16 reg;
+	u8 bit;
+	u8 delay_us;
 };
 
 struct mtk_wdt_data {
 	const u8 *toprgu_sw_rst_tb;
+	const struct mtk_wdt_reset *reset_map;
 	const int toprgu_sw_rst_num;
 	const bool has_swsysrst_en;
 };
@@ -165,6 +172,16 @@ static const u8 mt6797_toprgu_sw_rst_tb[] = {
 static const struct mtk_wdt_data mt6797_data = {
 	.toprgu_sw_rst_tb = mt6797_toprgu_sw_rst_tb,
 	.toprgu_sw_rst_num = ARRAY_SIZE(mt6797_toprgu_sw_rst_tb),
+};
+
+static const struct mtk_wdt_reset mt6877_resets[] = {
+	[MT6877_TOPRGU_CONN_RST] = { .reg = 0x200, .bit = 12 },
+	[MT6877_TOPRGU_MFG_RST] = { .reg = 0x208, .bit = 2, .delay_us = 10 },
+};
+
+static const struct mtk_wdt_data mt6877_data = {
+	.reset_map = mt6877_resets,
+	.toprgu_sw_rst_num = ARRAY_SIZE(mt6877_resets),
 };
 
 static const struct mtk_wdt_data mt7629_data = {
@@ -252,34 +269,49 @@ static void toprgu_reset_sw_en_unlocked(struct mtk_wdt_dev *data,
 static int toprgu_reset_update(struct reset_controller_dev *rcdev,
 			       unsigned long id, bool assert)
 {
-	unsigned int tmp;
+	struct mtk_wdt_dev *data = container_of(rcdev, struct mtk_wdt_dev, rcdev);
+	const struct mtk_wdt_data *soc = data->soc;
+	unsigned int reg = WDT_SWSYSRST;
+	unsigned int delay_us = 0;
 	unsigned long flags;
-	struct mtk_wdt_dev *data =
-		 container_of(rcdev, struct mtk_wdt_dev, rcdev);
+	u32 tmp;
 
-	if (data->toprgu_sw_rst_tb) {
-		if (id >= data->toprgu_sw_rst_num) {
-			dev_err(rcdev->dev, "Invalid reset ID: %lu (>=%u)\n",
-				id, data->toprgu_sw_rst_num);
-			return -EINVAL;
-		}
-		id = data->toprgu_sw_rst_tb[id];
+	if ((soc->reset_map || soc->toprgu_sw_rst_tb) &&
+	    id >= soc->toprgu_sw_rst_num)
+		return -EINVAL;
+
+	if (soc->reset_map) {
+		const struct mtk_wdt_reset *rst = &soc->reset_map[id];
+
+		reg = rst->reg;
+		delay_us = rst->delay_us;
+		id = rst->bit;
+	} else if (soc->toprgu_sw_rst_tb) {
+		id = soc->toprgu_sw_rst_tb[id];
 	}
 
 	spin_lock_irqsave(&data->lock, flags);
 
-	if (assert && data->has_swsysrst_en)
+	if (assert && soc->has_swsysrst_en)
 		toprgu_reset_sw_en_unlocked(data, id, true);
 
-	tmp = readl(data->wdt_base + WDT_SWSYSRST);
+	tmp = readl(data->wdt_base + reg);
+	if (soc->reset_map)
+		tmp &= ~WDT_SWSYS_RST_KEY_MASK;
 	if (assert)
 		tmp |= BIT(id);
 	else
 		tmp &= ~BIT(id);
 	tmp |= WDT_SWSYS_RST_KEY;
-	writel(tmp, data->wdt_base + WDT_SWSYSRST);
+	writel(tmp, data->wdt_base + reg);
 
-	if (!assert && data->has_swsysrst_en)
+	if (delay_us) {
+		/* Flush the write before timing the reset edge. */
+		readl(data->wdt_base + reg);
+		udelay(delay_us);
+	}
+
+	if (!assert && soc->has_swsysrst_en)
 		toprgu_reset_sw_en_unlocked(data, id, false);
 
 	spin_unlock_irqrestore(&data->lock, flags);
@@ -609,9 +641,7 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 
 	wdt_data = of_device_get_match_data(dev);
 	if (wdt_data) {
-		mtk_wdt->toprgu_sw_rst_num = wdt_data->toprgu_sw_rst_num;
-		mtk_wdt->toprgu_sw_rst_tb = wdt_data->toprgu_sw_rst_tb;
-		mtk_wdt->has_swsysrst_en = wdt_data->has_swsysrst_en;
+		mtk_wdt->soc = wdt_data;
 
 		err = toprgu_register_reset_controller(pdev,
 						       wdt_data->toprgu_sw_rst_num);
@@ -668,6 +698,7 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
 	{ .compatible = "mediatek,mt6797-wdt", .data = &mt6797_data },
 	{ .compatible = "mediatek,mt6833-wdt" },
+	{ .compatible = "mediatek,mt6877-wdt", .data = &mt6877_data },
 	{ .compatible = "mediatek,mt6895-wdt" },
 	{ .compatible = "mediatek,mt7629-wdt", .data = &mt7629_data },
 	{ .compatible = "mediatek,mt7986-wdt", .data = &mt7986_data },
